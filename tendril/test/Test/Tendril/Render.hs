@@ -150,12 +150,14 @@ layoutCases =
     testCase "a box at the right edge moves left to fit" $
       rowsOf (layout Clusters (offset 6) Doc {lines = [text "abcdef"], boxes = [Box (At 0 (offset 5)) plain [text "XY"]]}) @?= ["abcdXY"],
     testCase "a box wider than the grid is cut to it" $
-      rowsOf (layout Clusters (offset 4) Doc {lines = [], boxes = [Box (At 1 (offset 0)) plain [text "abcdef"]]}) @?= ["    ", "abcd"],
+      rowsOf (layout Clusters (offset 4) Doc {lines = [], boxes = [Box (At 0 (offset 0)) plain [text "abcdef"]]}) @?= ["abcd"],
     testCase "a box below a missing cursor goes below the last row" $
       rowsOf (layout Clusters (offset 4) Doc {lines = [text "ab"], boxes = [Box BelowCursor plain [text "m"]]}) @?= ["ab  ", "m   "],
     testCase "a box over half a wide character blanks the other half" $
       rowsOf (layout Clusters (offset 6) Doc {lines = [text "\x5BBD\x5BBD\x5BBD"], boxes = [Box (At 0 (offset 1)) plain [text "ab"]]})
         @?= [" ab \x5BBD"],
+    testCase "regression 48: a box at a row past the last starts on the row below it" $
+      rowsOf (layout Clusters (offset 2) Doc {lines = [text "a"], boxes = [Box (At maxBound (offset 0)) plain [text "b"]]}) @?= ["a ", "b "],
     testCase "regression 46: a box with no lines adds no rows" $
       rowsOf (layout Clusters (offset 2) Doc {lines = [text "a"], boxes = [Box (At 5 (offset 0)) plain []]}) @?= ["a "]
   ]

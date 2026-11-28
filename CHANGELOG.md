@@ -277,6 +277,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
     It now adds none (regression 46).
   - `osc8` sent a URI's non-ASCII code points as raw UTF-8, but OSC 8 carries only bytes 32 to
     126. Everything from DEL up is now percent-encoded (regression 47).
+  - A box anchored at a row far past the grid's last allocated a blank row for each row before
+    it, without bound. Such a box now starts on the row below the last (regression 48).
 - Also changed in that review: `peakWidth` measures a cluster in one pass with `clusterWidth`,
   not once for each prefix, which was quadratic in the cluster's length.
 

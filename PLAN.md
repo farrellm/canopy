@@ -344,6 +344,12 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
 - Property: render A, then diff A→B, equals render B from scratch, as ghostty screens.
   **The other half of M2's exit condition.** M2.9's `paint` is the render from scratch, and its
   property's generators and `Test.Tendril.Render.Host` serve this one.
+- A grid taller than the screen (DESIGN.md §5.6): the diff takes the screen's height and draws a
+  window of the grid that high holding the cursor's row, its offset kept beside the previous grid
+  and moved only when the cursor would leave it. M2.9's `paint` scrolls the grid's first rows into
+  the host's scrollback, out of reach, and puts the cursor too low (found in review of M2.9). The
+  property generates grids taller than the host and checks the cursor and that the scrollback
+  gains nothing.
 
 ### M2.11 Editor core
 

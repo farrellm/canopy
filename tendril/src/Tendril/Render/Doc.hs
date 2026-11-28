@@ -57,6 +57,7 @@ data Anchor
     -- row, at the first column, if the document has no cursor.
     BelowCursor
   | -- | At a row and column of the laid-out grid, moved left to fit the width.
+    -- A row past the last is the row below the last.
     At Word (Offset 'Column)
   deriving stock (Eq, Show)
 

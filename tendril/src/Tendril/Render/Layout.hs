@@ -201,7 +201,9 @@ drawBox mode w cursor rows b = foldl' overlay grown (zip [top ..] boxRows)
         _ -> kept
     fitBox cs = cs <> replicate (fromIntegral bw - length cs) (blank b.fill)
     (top, left0) = case b.anchor of
-      At r c -> (r, fromOffset c)
+      -- A row past the last is the one below it, so a box adds no more
+      -- rows than it has lines.
+      At r c -> (min r (fromIntegral (Seq.length rows)), fromOffset c)
       BelowCursor -> case cursor of
         Just p -> (p.row + 1, fromOffset p.col)
         Nothing -> (fromIntegral (Seq.length rows), 0)

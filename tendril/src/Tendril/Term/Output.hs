@@ -32,6 +32,11 @@ import Tendril.Text.Units (fromOffset)
 -- trailing cells that are blank and plain are erased, not written. Then the
 -- cursor is moved to the grid's cursor and shown, or hidden if the grid has
 -- none. The host's style and link are reset first and left reset.
+--
+-- The grid must have no more rows than the host has from the region's first
+-- row down: a row scrolled off the top is out of reach of the cursor, and
+-- left in the host's scrollback. M2.10's diff draws a window of the grid as
+-- high as the screen.
 paint :: Grid -> ByteString
 paint g = toStrict . B.toLazyByteString $ "\ESC[0m" <> osc8 Nothing <> rows <> place
   where

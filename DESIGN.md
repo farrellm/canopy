@@ -1359,6 +1359,14 @@ data Surface = Surface
   (its URI's controls percent-encoded), trailing blank plain cells erased with `EL` rather than
   written (never from the last column, which a pending wrap would erase), rows joined by CR LF, and
   the cursor moved to the grid's and shown, or hidden. M2.10 adds the diff and 2026 around it.
+- **The live region is never taller than the screen** (M2.10). A grid taller than the rows below
+  the region's top would scroll its first rows into the host's scrollback, out of the cursor's
+  reach, so every redraw would leave a stale copy there and the cursor would land too low. `paint`
+  requires a grid that fits; the diff takes the screen's height and draws a window of the grid
+  that high, holding the cursor's row, and its offset is renderer state beside the previous grid,
+  moved only when the cursor would leave the window, as prompt_toolkit and reedline do. Layout does
+  not know the screen's height. A box anchored at a row past the grid's last starts on the row
+  below it, so a grid has at most its lines' rows and its boxes' (regression 48).
 - `Diff` compares the new grid with the previous one and emits the minimal VT; `Output` emits it
   wrapped in synchronized-output mode (2026) when the host supports it, so the user never sees a half
   frame.
