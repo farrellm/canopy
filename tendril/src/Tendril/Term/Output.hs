@@ -33,7 +33,7 @@ import Tendril.Text.Units (fromOffset)
 -- cursor is moved to the grid's cursor and shown, or hidden if the grid has
 -- none. The host's style and link are reset first and left reset.
 paint :: Grid -> ByteString
-paint g = toStrict . B.toLazyByteString $ "\ESC[0m" <> rows <> place
+paint g = toStrict . B.toLazyByteString $ "\ESC[0m" <> osc8 Nothing <> rows <> place
   where
     rs = toList g.rows
     width = fromOffset g.width
@@ -97,12 +97,13 @@ sgr s = "\ESC[" <> mconcat (intersperse ";" ("0" : params)) <> "m"
       Rgb r g b -> [role <> ";2;" <> B.word8Dec r <> ";" <> B.word8Dec g <> ";" <> B.word8Dec b]
 
 -- | Start a link, or end one. A URI's control characters are
--- percent-encoded, so none ends the sequence early.
+-- percent-encoded, so none ends the sequence early, and so is anything
+-- outside ASCII, since OSC 8 carries only bytes 32 to 126.
 osc8 :: Maybe Text -> Builder
 osc8 uri = "\ESC]8;;" <> foldMap escape (maybe "" T.unpack uri) <> "\ESC\\"
   where
     escape c
-      | c < ' ' || (c >= '\DEL' && c <= '\x9F') = foldMap percent (BS.unpack (TE.encodeUtf8 (T.singleton c)))
+      | c < ' ' || c >= '\DEL' = foldMap percent (BS.unpack (TE.encodeUtf8 (T.singleton c)))
       | otherwise = B.charUtf8 c
     -- Upper-case hex digits, as RFC 3986 asks.
     percent b = "%" <> B.string7 (map toUpper (T.unpack (T.justifyRight 2 '0' (toText (showHex b "")))))

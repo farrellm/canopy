@@ -49,21 +49,28 @@ textWidth mode = offset . sum . measure
 -- >>> map (fromOffset . clusterWidth) ["e\x0301", "\x1F44D\x1F3FD", "\x2764", "\x2764\xFE0F", "a\xFE0F"]
 -- [1,2,1,2,1]
 clusterWidth :: Text -> Offset 'Column
-clusterWidth t = offset . fromIntegral $ case T.uncons t of
+clusterWidth = offset . fromIntegral . walkWidth (\_ w -> w)
+
+-- | The widths a cluster has as each of its code points is read, folded
+-- with the first argument from its first code point's width: the last of
+-- them is 'clusterWidth', and the largest 'peakWidth'.
+walkWidth :: (Int -> Int -> Int) -> Text -> Int
+walkWidth f t = case T.uncons t of
   Nothing -> 0
-  Just (c, rest) -> go (width c) c (toString rest)
+  Just (c, rest) -> go (width c) (width c) c (toString rest)
   where
-    go w prev = \case
-      [] -> w
+    go acc w prev = \case
+      [] -> acc
       c : cs
         -- A variation selector chooses the width after a base, and is
         -- ignored after anything else, which stays the one it follows.
         | c == '\xFE0F' || c == '\xFE0E' ->
             if emojiVariationBase prev
-              then go (if c == '\xFE0F' then 2 else 1) c cs
-              else go w prev cs
-        | zeroWidthInCluster c -> go w c cs
-        | otherwise -> go 2 c cs
+              then let w' = if c == '\xFE0F' then 2 else 1 in go (f acc w') w' c cs
+              else go acc w prev cs
+        | zeroWidthInCluster c -> go acc w c cs
+        | otherwise -> go (f acc 2) 2 c cs
+{-# INLINE walkWidth #-}
 
 -- | The most cells a cluster takes in grapheme-cluster mode while the host
 -- reads it, one code point at a time: a VS15 can make a cluster narrow after
@@ -73,7 +80,7 @@ clusterWidth t = offset . fromIntegral $ case T.uncons t of
 -- >>> map (fromOffset . peakWidth) ["\x231A\xFE0E", "\x0600\x231A\xFE0E", "e\x0301"]
 -- [2,2,1]
 peakWidth :: Text -> Offset 'Column
-peakWidth t = foldl' max (offset 0) [clusterWidth (T.take n t) | n <- [1 .. T.length t]]
+peakWidth = offset . fromIntegral . walkWidth max
 
 -- | The pieces the host draws a text in, each in cells of its own, with
 -- their widths, in order. In grapheme-cluster mode they are its clusters,

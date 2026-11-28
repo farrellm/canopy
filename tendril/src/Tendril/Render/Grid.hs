@@ -103,7 +103,8 @@ instance HasField "cursor" Grid (Maybe GridPos) where
 -- text, a width that is not the cell's, a join to the cell before it, a
 -- wide character made narrow in the last column, which the host wraps), a
 -- wide glyph whose tail is missing
--- or past the width, and a tail with no wide glyph before it. A space is
+-- or past the width, and a tail with no wide glyph before it. A tail takes
+-- its wide glyph's style, as the host gives it. A space is
 -- blank too, since the host draws them alike. A short row is
 -- filled with blank cells and a long one is cut. A cursor outside the grid is
 -- none.
@@ -124,8 +125,9 @@ grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor 
         Wide t
           | col + 1 < width,
             fits prev t 2,
-            Cell WideTail s : rest' <- rest ->
-              Cell (Wide t) c.style : Cell WideTail s : go (col + 2) (Just t) rest'
+            Cell WideTail _ : rest' <- rest ->
+              -- The host writes the tail in the head's style.
+              Cell (Wide t) c.style : Cell WideTail c.style : go (col + 2) (Just t) rest'
         Narrow t
           | t /= " ",
             fits prev t 1,

@@ -207,7 +207,10 @@ drawBox mode w cursor rows b = foldl' overlay grown (zip [top ..] boxRows)
         Nothing -> (fromIntegral (Seq.length rows), 0)
     left = fromIntegral (min left0 (w - bw)) :: Int
     height = fromIntegral top + length boxRows
-    grown = rows <> Seq.replicate (max 0 (height - Seq.length rows)) (padRow w [])
+    -- A box with no lines needs no rows.
+    grown
+      | null boxRows = rows
+      | otherwise = rows <> Seq.replicate (max 0 (height - Seq.length rows)) (padRow w [])
     overlay rs (r, cs) =
       Seq.adjust' (\row -> Seq.take left row <> Seq.fromList cs <> Seq.drop (left + length cs) row) (fromIntegral r) rs
     noBreaks (Line is) = Line [Run s (T.replace "\n" "" t) | Run s t <- is]

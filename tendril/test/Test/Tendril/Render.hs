@@ -155,7 +155,9 @@ layoutCases =
       rowsOf (layout Clusters (offset 4) Doc {lines = [text "ab"], boxes = [Box BelowCursor plain [text "m"]]}) @?= ["ab  ", "m   "],
     testCase "a box over half a wide character blanks the other half" $
       rowsOf (layout Clusters (offset 6) Doc {lines = [text "\x5BBD\x5BBD\x5BBD"], boxes = [Box (At 0 (offset 1)) plain [text "ab"]]})
-        @?= [" ab \x5BBD"]
+        @?= [" ab \x5BBD"],
+    testCase "regression 46: a box with no lines adds no rows" $
+      rowsOf (layout Clusters (offset 2) Doc {lines = [text "a"], boxes = [Box (At 5 (offset 0)) plain []]}) @?= ["a "]
   ]
 
 -- * Grid
@@ -186,7 +188,12 @@ gridCases =
     testCase "one column wide in grapheme-cluster mode, a cluster is its first code point" $
       glyphs (grid Clusters (offset 1) [[c (Narrow "e\x0301")]] Nothing) @?= [[Narrow "e"]],
     testCase "a cursor outside the grid is none" $
-      (grid Clusters (offset 2) [[]] (Just (GridPos 0 (offset 2)))).cursor @?= Nothing
+      (grid Clusters (offset 2) [[]] (Just (GridPos 0 (offset 2)))).cursor @?= Nothing,
+    testCase "regression 45: a wide glyph's tail takes its style, as the host draws it" $ do
+      let g = grid Clusters (offset 2) [[Cell (Wide "\x5BBD") plain, Cell WideTail plain {bold = True}]] Nothing
+      map (.style) (concatMap toList (toList g.rows)) @?= [plain, plain]
+      h <- host Clusters 2 2 (paint g)
+      take 1 (hostCells h) @?= map toList (toList g.rows)
   ]
   where
     c g = Cell g plain
@@ -198,10 +205,16 @@ outputCases =
   [ testCase "a link's control characters are percent-encoded" $ do
       let bytes = paint (layout Clusters (offset 4) (doc [styled plain {link = Just "x:\ESC]0;t\a"} "a"]))
       "\ESC]8;;x:%1B]0;t%07\ESC\\" `BS.isInfixOf` bytes @?= True,
+    testCase "regression 47: a link outside ASCII is percent-encoded" $ do
+      let bytes = paint (layout Clusters (offset 4) (doc [styled plain {link = Just "https://\x4F8B.jp/"} "a"]))
+      "\ESC]8;;https://%E4%BE%8B.jp/\ESC\\" `BS.isInfixOf` bytes @?= True,
+    testCase "regression 44: a link left open on the host is ended before painting" $ do
+      h <- host Clusters 4 2 ("\ESC]8;;http://x\ESC\\" <> paint (layout Clusters (offset 4) (doc [text "ab"])))
+      map (.style.link) (concat (take 1 (hostCells h))) @?= replicate 4 Nothing,
     testCase "a row's trailing plain blanks are erased, not written" $
-      paint (layout Clusters (offset 8) (doc [text "ab"])) @?= "\ESC[0mab\ESC[K\ESC[?25l",
+      paint (layout Clusters (offset 8) (doc [text "ab"])) @?= "\ESC[0m\ESC]8;;\ESC\\ab\ESC[K\ESC[?25l",
     testCase "a row drawn to its last column is not erased" $
-      paint (layout Clusters (offset 2) (doc [text "ab"])) @?= "\ESC[0mab\ESC[?25l"
+      paint (layout Clusters (offset 2) (doc [text "ab"])) @?= "\ESC[0m\ESC]8;;\ESC\\ab\ESC[?25l"
   ]
 
 -- * The property

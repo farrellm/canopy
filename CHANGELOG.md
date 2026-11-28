@@ -268,6 +268,17 @@ Written as changes land, not at release (DESIGN.md §2.9).
   selector is in no cell (without mode 2027, any not after a pictograph that is not a modifier
   base); and a glyph joins the cell before it, a blank's space included, when the two segment as
   one.
+- Fixed in review of M2.9, each with a numbered regression case:
+  - `paint` reset the host's SGR but not its OSC 8 link, so a link the output above the region
+    left open made the painted cells links too. It now ends any link first (regression 44).
+  - `grid` let a wide glyph's tail keep a style of its own, but the host draws the tail in its
+    head's style. The tail now takes it (regression 45).
+  - A box with no lines still grew the grid down to its anchor row, so `paint` drew blank rows.
+    It now adds none (regression 46).
+  - `osc8` sent a URI's non-ASCII code points as raw UTF-8, but OSC 8 carries only bytes 32 to
+    126. Everything from DEL up is now percent-encoded (regression 47).
+- Also changed in that review: `peakWidth` measures a cluster in one pass with `clusterWidth`,
+  not once for each prefix, which was quadratic in the cluster's length.
 
 ### M1: ghostty
 
