@@ -249,6 +249,48 @@ Written as changes land, not at release (DESIGN.md §2.9).
     quadratic time. It is now held as a string sequence after an Escape (regression 43).
 - Also changed in that review: the decoder builds alt and shift chords with `Tendril.Keymap`'s
   `withAlt` and `withShift`, and SS3 reads its modifier with the CSI parameters' `decimal`.
+- T4's layout and its screen goldens (M2.9, DESIGN.md §5.6, §11.2, D38): `Tendril.Render.Style`
+  (colours as the host's default, a palette entry or RGB; the SGR attributes; an OSC 8 link),
+  `.Doc` (lines of styled runs with a cursor mark, and boxes anchored below the cursor or at a
+  cell), `.Grid` (abstract rows of cells, made only by `grid`, which blanks whatever the host would
+  draw otherwise) and `.Layout` (wrapping as a terminal does, tabs, controls drawn as `^X` and
+  never sent, boxes moved left to fit). `Tendril.Term.Output`'s `paint` draws a grid whole; the
+  diff and synchronized output are M2.10's. `Tendril.Text.Width` gains `pieces` and `peakWidth`.
+- `tendril-test` paints documents on a headless libghostty-vt terminal: ten goldens of the screen,
+  each row's cells, the styled runs and the cursor (prompt, output above the region, every style,
+  wrapping, clusters with and without mode 2027, controls, a menu, no cursor, an empty document),
+  and a property that a generated document, laid out at any width in either mode and painted,
+  reads back as its grid cell for cell, with its cursor (10,000 cases a run; 600,000 passed).
+- The property found that libghostty-vt 1.0's `print` is not its segmenter (§14.2), confirmed in
+  its source; the layout and `grid` now model each rule: a code point below U+0100 never joins the
+  cell before; a cluster's leading zero-width code points are dropped; one column wide nothing
+  joins; a cluster wide until a VS15 makes it narrow wraps from the last column; a stray variation
+  selector is in no cell (without mode 2027, any not after a pictograph that is not a modifier
+  base); and a glyph joins the cell before it, a blank's space included, when the two segment as
+  one.
+- Fixed in review of M2.9, each with a numbered regression case:
+  - `paint` reset the host's SGR but not its OSC 8 link, so a link the output above the region
+    left open made the painted cells links too. It now ends any link first (regression 44).
+  - `grid` let a wide glyph's tail keep a style of its own, but the host draws the tail in its
+    head's style. The tail now takes it (regression 45).
+  - A box with no lines still grew the grid down to its anchor row, so `paint` drew blank rows.
+    It now adds none (regression 46).
+  - `osc8` sent a URI's non-ASCII code points as raw UTF-8, but OSC 8 carries only bytes 32 to
+    126. Everything from DEL up is now percent-encoded (regression 47).
+  - A box anchored at a row far past the grid's last allocated a blank row for each row before
+    it, without bound. Such a box now starts on the row below the last (regression 48).
+  - `grid` held a link's URI as given, but the host keeps it as OSC 8 carries it, percent-encoded,
+    so a cell linked outside ASCII was not what the host showed. `grid` now holds
+    `Style.linkUri`'s form, which `paint` sends, and the property generates such links
+    (regression 49).
+- Also changed in that review: `peakWidth` measures a cluster in one pass with `clusterWidth`,
+  not once for each prefix, which was quadratic in the cluster's length. The property also checks
+  that the host's row below the grid stays blank.
+- CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
+  restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
+  `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the
+  baseline-CPU build (`build-libghostty.sh --release`, D17, §2.8). No regression case: the fault
+  was the workflow's, and a test cannot pick the runner's CPU.
 
 ### M1: ghostty
 

@@ -1,0 +1,117 @@
+-- | The VT tendril sends the host (DESIGN.md §5.6): a "Tendril.Render.Grid"
+-- drawn as cells, their styles as SGR and their links as OSC 8.
+--
+-- So far this is 'paint', a grid drawn whole from the top of the live
+-- region; the diff from the previous grid, and synchronized output (2026)
+-- around a frame, come next (PLAN.md M2.10).
+module Tendril.Term.Output
+  ( paint,
+    sgr,
+  )
+where
+
+import Data.ByteString.Builder (Builder)
+import Data.ByteString.Builder qualified as B
+import Data.Sequence qualified as Seq
+import Data.Text.Encoding qualified as TE
+import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), glyphText)
+import Tendril.Render.Style (Color (..), Style (..), Underline (..), linkUri, plain)
+import Tendril.Text.Units (fromOffset)
+
+-- $setup
+-- >>> import Data.ByteString.Builder (toLazyByteString)
+-- >>> import Tendril.Render.Style (Style (..), plain, Color (..))
+
+-- | The grid drawn whole, from the host's cursor, which is at the first
+-- column of the row the live region starts on. Each row is drawn below the
+-- one before, scrolling the host if the region reaches its last row; a row's
+-- trailing cells that are blank and plain are erased, not written. Then the
+-- cursor is moved to the grid's cursor and shown, or hidden if the grid has
+-- none. The host's style and link are reset first and left reset.
+--
+-- The grid must have no more rows than the host has from the region's first
+-- row down: a row scrolled off the top is out of reach of the cursor, and
+-- left in the host's scrollback. M2.10's diff draws a window of the grid as
+-- high as the screen.
+paint :: Grid -> ByteString
+paint g = toStrict . B.toLazyByteString $ "\ESC[0m" <> osc8 Nothing <> rows <> place
+  where
+    rs = toList g.rows
+    width = fromOffset g.width
+    rows = mconcat (intersperse "\r\n" (map (drawRow width) rs))
+    lastRow = fromIntegral (max 1 (length rs)) - 1 :: Word
+    place = case g.cursor of
+      Nothing -> "\ESC[?25l"
+      Just p ->
+        csiN (lastRow - p.row) 'A'
+          <> "\r"
+          <> csiN (fromOffset p.col) 'C'
+          <> "\ESC[?25h"
+
+-- | One row, starting and ending in the plain style.
+drawRow :: Word -> Seq Cell -> Builder
+drawRow width cs = drawn <> toPlain final <> erase
+  where
+    trailing = Seq.length (Seq.takeWhileR (== Cell Blank plain) cs)
+    kept = toList (Seq.take (Seq.length cs - trailing) cs)
+    styles = map (.style) kept
+    drawn = mconcat (zipWith (\from c -> transition from c.style <> drawGlyph c.glyph) (plain : styles) kept)
+    final = fromMaybe plain (viaNonEmpty last styles)
+    -- Erasing from the last column would erase that column: a row drawn to
+    -- its end needs none.
+    erase = if trailing > 0 && fromIntegral (length kept) < width then "\ESC[K" else mempty
+    toPlain s = transition s plain
+
+-- | What changes the host's style from one to the other: SGR when the
+-- attributes or colours differ, OSC 8 when the link does. A grid's link is
+-- never empty.
+transition :: Style -> Style -> Builder
+transition from to
+  | from == to = mempty
+  | otherwise = attrs <> links
+  where
+    attrs = if from {link = Nothing} == to {link = Nothing} then mempty else sgr to
+    links = if from.link == to.link then mempty else osc8 to.link
+
+-- | The SGR that sets a style's attributes and colours from any state: a
+-- reset, then what the style has. Its link is OSC 8's, not SGR's.
+--
+-- >>> toLazyByteString (sgr plain {bold = True, foreground = Palette 1, background = Rgb 1 2 3})
+-- "\ESC[0;1;38;5;1;48;2;1;2;3m"
+sgr :: Style -> Builder
+sgr s = "\ESC[" <> mconcat (intersperse ";" ("0" : params)) <> "m"
+  where
+    params =
+      [p | (True, p) <- [(s.bold, "1"), (s.faint, "2"), (s.italic, "3")]]
+        <> underline s.underline
+        <> [p | (True, p) <- [(s.blink, "5"), (s.inverse, "7"), (s.invisible, "8"), (s.strikethrough, "9"), (s.overline, "53")]]
+        <> color "38" s.foreground
+        <> color "48" s.background
+        <> color "58" s.underlineColor
+    underline = \case
+      NoUnderline -> []
+      Single -> ["4"]
+      Double -> ["4:2"]
+      Curly -> ["4:3"]
+      Dotted -> ["4:4"]
+      Dashed -> ["4:5"]
+    color role = \case
+      Default -> []
+      Palette n -> [role <> ";5;" <> B.word8Dec n]
+      Rgb r g b -> [role <> ";2;" <> B.word8Dec r <> ";" <> B.word8Dec g <> ";" <> B.word8Dec b]
+
+-- | Start a link, or end one. Its URI is sent as 'linkUri' has it, with
+-- everything but bytes 32 to 126 percent-encoded, so no control character
+-- ends the sequence early.
+osc8 :: Maybe Text -> Builder
+osc8 uri = "\ESC]8;;" <> foldMap (B.byteString . TE.encodeUtf8 . linkUri) uri <> "\ESC\\"
+
+-- | A glyph's text.
+drawGlyph :: Glyph -> Builder
+drawGlyph = B.byteString . TE.encodeUtf8 . glyphText
+
+-- | @CSI n x@, or nothing when @n@ is 0.
+csiN :: Word -> Char -> Builder
+csiN n x
+  | n == 0 = mempty
+  | otherwise = "\ESC[" <> B.wordDec n <> B.char7 x
