@@ -10,16 +10,12 @@ module Tendril.Term.Output
   )
 where
 
-import Data.ByteString qualified as BS
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as B
-import Data.Char (toUpper)
 import Data.Sequence qualified as Seq
-import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Numeric (showHex)
 import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), glyphText)
-import Tendril.Render.Style (Color (..), Style (..), Underline (..), plain)
+import Tendril.Render.Style (Color (..), Style (..), Underline (..), linkUri, plain)
 import Tendril.Text.Units (fromOffset)
 
 -- $setup
@@ -104,17 +100,11 @@ sgr s = "\ESC[" <> mconcat (intersperse ";" ("0" : params)) <> "m"
       Palette n -> [role <> ";5;" <> B.word8Dec n]
       Rgb r g b -> [role <> ";2;" <> B.word8Dec r <> ";" <> B.word8Dec g <> ";" <> B.word8Dec b]
 
--- | Start a link, or end one. A URI's control characters are
--- percent-encoded, so none ends the sequence early, and so is anything
--- outside ASCII, since OSC 8 carries only bytes 32 to 126.
+-- | Start a link, or end one. Its URI is sent as 'linkUri' has it, with
+-- everything but bytes 32 to 126 percent-encoded, so no control character
+-- ends the sequence early.
 osc8 :: Maybe Text -> Builder
-osc8 uri = "\ESC]8;;" <> foldMap escape (maybe "" T.unpack uri) <> "\ESC\\"
-  where
-    escape c
-      | c < ' ' || c >= '\DEL' = foldMap percent (BS.unpack (TE.encodeUtf8 (T.singleton c)))
-      | otherwise = B.charUtf8 c
-    -- Upper-case hex digits, as RFC 3986 asks.
-    percent b = "%" <> B.string7 (map toUpper (T.unpack (T.justifyRight 2 '0' (toText (showHex b "")))))
+osc8 uri = "\ESC]8;;" <> foldMap (B.byteString . TE.encodeUtf8 . linkUri) uri <> "\ESC\\"
 
 -- | A glyph's text.
 drawGlyph :: Glyph -> Builder

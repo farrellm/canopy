@@ -34,7 +34,7 @@ where
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
-import Tendril.Render.Style (Style (..), plain)
+import Tendril.Render.Style (Style (..), linkUri, plain)
 import Tendril.Text.Unicode.Tables (GraphemeBreak (..), emojiModifierBase, emojiVariationBase, extendedPictographic, graphemeBreak)
 import Tendril.Text.Units (Offset, Unit (..), fromOffset, offset)
 import Tendril.Text.Width (WidthMode (..), peakWidth, pieces)
@@ -105,8 +105,9 @@ instance HasField "cursor" Grid (Maybe GridPos) where
 -- wide character made narrow in the last column, which the host wraps), a
 -- wide glyph whose tail is missing
 -- or past the width, and a tail with no wide glyph before it. A tail takes
--- its wide glyph's style, as the host gives it, and an empty link is
--- none, as OSC 8 has it. A space is
+-- its wide glyph's style, as the host gives it; an empty link is
+-- none, as OSC 8 has it, and any other is its URI as OSC 8 carries it and
+-- the host keeps it ("Tendril.Render.Style.linkUri"). A space is
 -- blank too, since the host draws them alike. A short row is
 -- filled with blank cells and a long one is cut. A cursor outside the grid is
 -- none.
@@ -138,8 +139,11 @@ grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor 
                   not (wrapsNarrow mode width col t) ->
                     Cell (Narrow t) style : go (col + 1) (Just t) rest
               _ -> blank style : go (col + 1) (Just " ") rest
-    -- An empty link is none: OSC 8 ends a link with an empty URI.
-    linked s = if s.link == Just "" then s {link = Nothing} else s
+    -- An empty link is none: OSC 8 ends a link with an empty URI. Any other
+    -- is held as the host keeps it, as OSC 8 carries it.
+    linked s = case s.link of
+      Just "" -> s {link = Nothing}
+      l -> s {link = linkUri <$> l}
     -- What the host keeps of a glyph's text (libghostty-vt 1.0's print).
     -- A variation selector it ignores is in no cell: in grapheme-cluster
     -- mode one after anything but an emoji variation base (D33), and

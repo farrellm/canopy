@@ -199,6 +199,11 @@ gridCases =
       let g = grid Clusters (offset 2) [[Cell (Wide "\x5BBD") plain, Cell WideTail plain {bold = True}]] Nothing
       map (.style) (concatMap toList (toList g.rows)) @?= [plain, plain]
       h <- host Clusters 2 2 (paint g)
+      take 1 (hostCells h) @?= map toList (toList g.rows),
+    testCase "regression 49: a link is held as the host keeps it, percent-encoded" $ do
+      let g = grid Clusters (offset 2) [[Cell (Narrow "a") plain {link = Just "https://\x4F8B.jp/\ESC"}]] Nothing
+      map (.style.link) (concatMap toList (toList g.rows)) @?= [Just "https://%E4%BE%8B.jp/%1B", Nothing]
+      h <- host Clusters 2 2 (paint g)
       take 1 (hostCells h) @?= map toList (toList g.rows)
   ]
   where
@@ -225,17 +230,18 @@ outputCases =
 
 -- * The property
 
--- | Lay a document out, paint it on a host of its width, and read the host
--- back: its cells are the grid's, and its cursor is the grid's.
+-- | Lay a document out, paint it on a host of its width and a row taller,
+-- and read the host back: its cells are the grid's, the row below them still
+-- blank, and its cursor is the grid's.
 hostShowsGrid :: Property
 hostShowsGrid =
   forAllShrink ((,,) <$> elements [Clusters, CodePoints] <*> choose (1, 24) <*> genDoc) shrinkCase $ \(mode, cols, d) ->
     let g = layout mode (offset (fromIntegral cols)) d
         rows = fromIntegral (length g.rows) + 1
-        ours = map toList (toList g.rows)
+        ours = map toList (toList g.rows) <> [replicate (fromIntegral cols) (Cell Blank plain)]
      in ioProperty $ do
           h <- host mode cols rows (paint g)
-          let theirs = take (length ours) (hostCells h)
+          let theirs = hostCells h
               wrong =
                 [ show r <> "," <> show c <> ": " <> cellText a <> " shown as " <> cellText b
                 | (r, ra, rb) <- zip3 [0 :: Int ..] ours theirs,
@@ -287,7 +293,7 @@ genStyle = frequency [(2, pure plain), (3, styled')]
       bg <- genColor
       ul <- genColor
       u <- frequency [(4, pure NoUnderline), (1, elements [minBound .. maxBound])]
-      l <- frequency [(4, pure Nothing), (1, Just <$> elements ["https://example.com/", "file:///tmp/a;b", ""])]
+      l <- frequency [(4, pure Nothing), (1, Just <$> elements ["https://example.com/", "file:///tmp/a;b", "https://\x4F8B.jp/\ESC", ""])]
       Style fg bg ul <$> flag <*> flag <*> flag <*> pure u <*> flag <*> flag <*> flag <*> flag <*> flag <*> pure l
     flag = frequency [(4, pure False), (1, pure True)]
     genColor = frequency [(3, pure Default), (1, Palette <$> arbitrary), (1, Rgb <$> arbitrary <*> arbitrary <*> arbitrary)]

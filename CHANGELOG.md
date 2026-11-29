@@ -279,8 +279,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
     126. Everything from DEL up is now percent-encoded (regression 47).
   - A box anchored at a row far past the grid's last allocated a blank row for each row before
     it, without bound. Such a box now starts on the row below the last (regression 48).
+  - `grid` held a link's URI as given, but the host keeps it as OSC 8 carries it, percent-encoded,
+    so a cell linked outside ASCII was not what the host showed. `grid` now holds
+    `Style.linkUri`'s form, which `paint` sends, and the property generates such links
+    (regression 49).
 - Also changed in that review: `peakWidth` measures a cluster in one pass with `clusterWidth`,
-  not once for each prefix, which was quadratic in the cluster's length.
+  not once for each prefix, which was quadratic in the cluster's length. The property also checks
+  that the host's row below the grid stays blank.
 
 ### M1: ghostty
 

@@ -1356,9 +1356,10 @@ data Surface = Surface
   the segmenter's, which the width oracle checks (§11.2).
 - `Output`'s `paint` draws a grid whole from the host's cursor, at the first column of the region's
   first row: each row's cells with an SGR only where the style changes, OSC 8 where the link does
-  (its URI's controls percent-encoded), trailing blank plain cells erased with `EL` rather than
-  written (never from the last column, which a pending wrap would erase), rows joined by CR LF, and
-  the cursor moved to the grid's and shown, or hidden. M2.10 adds the diff and 2026 around it.
+  (its URI as `linkUri` has it, everything outside bytes 32 to 126 percent-encoded, which is how
+  `grid` holds it, since the host keeps it so), trailing blank plain cells erased with `EL` rather
+  than written (never from the last column, which a pending wrap would erase), rows joined by CR LF,
+  and the cursor moved to the grid's and shown, or hidden. M2.10 adds the diff and 2026 around it.
 - **The live region is never taller than the screen** (M2.10). A grid taller than the rows below
   the region's top would scroll its first rows into the host's scrollback, out of the cursor's
   reach, so every redraw would leave a stale copy there and the cursor would land too low. `paint`

@@ -12,6 +12,7 @@ module Tendril.Render.Style
   ( -- * Styles
     Style (..),
     plain,
+    linkUri,
 
     -- * Colours
     Color (..),
@@ -20,6 +21,11 @@ module Tendril.Render.Style
     Underline (..),
   )
 where
+
+import Data.ByteString qualified as BS
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Numeric (showHex)
 
 -- | A colour, as the host draws it.
 data Color
@@ -101,3 +107,21 @@ plain =
       overline = False,
       link = Nothing
     }
+
+-- | A link's URI as OSC 8 carries it, and so as the host keeps it. OSC 8
+-- carries only bytes 32 to 126, so a control character, DEL and anything
+-- outside ASCII are percent-encoded, each UTF-8 byte in upper-case hex, as
+-- RFC 3986 asks. A URI already in that form is kept as it is.
+--
+-- >>> linkUri "https://\x4F8B.jp/\ESC"
+-- "https://%E4%BE%8B.jp/%1B"
+linkUri :: Text -> Text
+linkUri u
+  | T.all carried u = u
+  | otherwise = T.concatMap escape u
+  where
+    carried c = c >= ' ' && c < '\DEL'
+    escape c
+      | carried c = T.singleton c
+      | otherwise = foldMap percent (BS.unpack (TE.encodeUtf8 (T.singleton c)))
+    percent b = "%" <> T.toUpper (T.justifyRight 2 '0' (toText (showHex b "")))
