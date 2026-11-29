@@ -286,6 +286,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - Also changed in that review: `peakWidth` measures a cluster in one pass with `clusterWidth`,
   not once for each prefix, which was quadratic in the cluster's length. The property also checks
   that the host's row below the grid stays blank.
+- CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
+  restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
+  `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the
+  baseline-CPU build (`build-libghostty.sh --release`, D17, §2.8). No regression case: the fault
+  was the workflow's, and a test cannot pick the runner's CPU.
 
 ### M1: ghostty
 

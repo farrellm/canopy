@@ -315,8 +315,9 @@ The rules, by module name across all packages:
 
 `.github/workflows/ci.yml`, cassini's structure, one GHC:
 
-1. Build libghostty-vt at the pinned release (`scripts/build-libghostty.sh`, §3.1), cached by
-   version; and, from M4.9, the pinned grammars (`scripts/build-grammars.sh`, §9.1), cached by the
+1. Build libghostty-vt at the pinned release (`scripts/build-libghostty.sh --release`, §3.1), cached
+   by version. The cache is restored on runners with other CPUs, so it holds the baseline-CPU build
+   (D17); and, from M4.9, the pinned grammars (`scripts/build-grammars.sh`, §9.1), cached by the
    pins table.
 2. `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
 3. `cabal test ghostty-vt-ffi-test ghostty-effectful-test tree-sitter-ffi-test tree-sitter-effectful-test canopy-test`,
@@ -392,7 +393,8 @@ Distribution packages do not exist yet, so:
   `_deps/ghostty/<version>-baseline/`), as upstream's packaging guide recommends for distribution
   (D17). The default build targets the build machine's CPU, which is right for development; but the
   shipped `canopy` links the library statically (below), and a native build would die with `SIGILL`
-  on an older CPU. The release job uses `--release`.
+  on an older CPU. The release job uses `--release`, and so does CI, whose cached build is restored
+  on runners with other CPUs (§2.8).
 - **Zig 0.17.x.** Each libghostty-vt release requires one Zig minor version (`minimum_zig_version`
   in `build.zig.zon`; 1.0 requires 0.17); the script uses a `zig` 0.17.x on `PATH`, or downloads
   Zig 0.17.1 and checks its sum.
@@ -2964,7 +2966,7 @@ input; a per-session toggle hides them.
 | D14 | libghostty-vt is pinned by release version (`LIBGHOSTTY_VT_VERSION`), built offline from the signed release tarball and its deps tarball, both sha256-pinned; not by commit from a git checkout (M1.11) | §3.1, §3.4 |
 | D15 | The runtime check is exact: the linked library is the pinned release, with every optional feature (`==1.0.0` in `pkgconfig-depends` too), though 1.x makes a newer minor memory-safe (relaxation is D-deferred-11) | §3.1, §3.4 |
 | D16 | The public effectful API follows upstream's renames at a pin bump (`ModeKey` after the `GHOSTTY_MODE_*` names, `CursorSgrStyle`), as §4.4's naming rule already requires | §4.4 |
-| D17 | The release build of libghostty-vt targets the baseline CPU (`build-libghostty.sh --release`, `-Dcpu=baseline`), since releases link it statically | §3.1 |
+| D17 | The release build of libghostty-vt targets the baseline CPU (`build-libghostty.sh --release`, `-Dcpu=baseline`), since releases link it statically; CI uses it too, since its cached build runs on other runners' CPUs | §2.8, §3.1 |
 | D18 | `SEMANTIC_PROMPT` is a C callback that copies the mark into the `USERDATA`, since a call into Haskell per mark was most of a mark's cost; first taken after the Haskell buffer at each OSC stop, then sequenced around it by the C write loop (D19), now by the count it records (D20) | §4.5, §12.3 |
 | D19 | The loop over `vt_write_until`'s OSC stops is C (`gveff_write`): it reads each mark's cursor, and returns to Haskell only when a Haskell callback appended, 256 marks wait, or the input ends, sequencing the marks around the Haskell buffer; since pausing the thread for a `safe` call per stop was the largest cost left. Superseded by D20, which needs no stops | §4.5, §12.3 |
 | D20 | Callbacks read what they need inside themselves (a mark's cursor in C, a title or working directory in Haskell), as the header asks for the title and working directory, and each mark records how many Haskell entries came before it; so `feed` is `vt_write` with no stops. Each `vt_write_until` call per OSC cost the parser its setup. Its 64 KiB slices are superseded by D21 | §4.5, §12.3 |

@@ -40,19 +40,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # 1: libghostty-vt at the pinned release (§3.1), cached by version. The
-      # script fetches its own pinned Zig and the release's two tarballs.
+      # script fetches its own pinned Zig and the release's two tarballs. The
+      # cache is restored on runners with other CPUs, so it holds the
+      # baseline-CPU build (--release, D17): a native one dies with SIGILL.
       - name: Read the libghostty pin
         run: echo "LIBGHOSTTY_VT_VERSION=$(tr -d '[:space:]' < ghostty-vt-ffi/LIBGHOSTTY_VT_VERSION)" >> "$GITHUB_ENV"
 
       - name: Restore libghostty-vt
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: _deps/ghostty/${{ env.LIBGHOSTTY_VT_VERSION }}
-          key: libghostty-vt-${{ runner.os }}-${{ env.LIBGHOSTTY_VT_VERSION }}-${{ hashFiles('scripts/build-libghostty.sh') }}
+          path: _deps/ghostty/${{ env.LIBGHOSTTY_VT_VERSION }}-baseline
+          key: libghostty-vt-baseline-${{ runner.os }}-${{ env.LIBGHOSTTY_VT_VERSION }}-${{ hashFiles('scripts/build-libghostty.sh') }}
 
       - name: Build libghostty-vt
         run: |
-          eval "$(scripts/build-libghostty.sh)"
+          eval "$(scripts/build-libghostty.sh --release)"
           echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
 
