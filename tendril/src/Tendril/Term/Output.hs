@@ -18,7 +18,7 @@ import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Numeric (showHex)
-import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..))
+import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), glyphText)
 import Tendril.Render.Style (Color (..), Style (..), Underline (..), plain)
 import Tendril.Text.Units (fromOffset)
 
@@ -58,21 +58,24 @@ drawRow width cs = drawn <> toPlain final <> erase
   where
     trailing = Seq.length (Seq.takeWhileR (== Cell Blank plain) cs)
     kept = toList (Seq.take (Seq.length cs - trailing) cs)
-    (final, drawn) = foldl' cell (plain, mempty) kept
-    cell (cur, acc) c = (c.style, acc <> transition cur c.style <> drawGlyph c.glyph)
+    styles = map (.style) kept
+    drawn = mconcat (zipWith (\from c -> transition from c.style <> drawGlyph c.glyph) (plain : styles) kept)
+    final = fromMaybe plain (viaNonEmpty last styles)
     -- Erasing from the last column would erase that column: a row drawn to
     -- its end needs none.
     erase = if trailing > 0 && fromIntegral (length kept) < width then "\ESC[K" else mempty
     toPlain s = transition s plain
 
 -- | What changes the host's style from one to the other: SGR when the
--- attributes or colours differ, OSC 8 when the link does.
+-- attributes or colours differ, OSC 8 when the link does. A grid's link is
+-- never empty.
 transition :: Style -> Style -> Builder
-transition from to = attrs <> links
+transition from to
+  | from == to = mempty
+  | otherwise = attrs <> links
   where
     attrs = if from {link = Nothing} == to {link = Nothing} then mempty else sgr to
-    links = if nonEmptyLink from == nonEmptyLink to then mempty else osc8 (nonEmptyLink to)
-    nonEmptyLink s = s.link >>= \l -> l <$ guard (not (T.null l))
+    links = if from.link == to.link then mempty else osc8 to.link
 
 -- | The SGR that sets a style's attributes and colours from any state: a
 -- reset, then what the style has. Its link is OSC 8's, not SGR's.
@@ -113,15 +116,9 @@ osc8 uri = "\ESC]8;;" <> foldMap escape (maybe "" T.unpack uri) <> "\ESC\\"
     -- Upper-case hex digits, as RFC 3986 asks.
     percent b = "%" <> B.string7 (map toUpper (T.unpack (T.justifyRight 2 '0' (toText (showHex b "")))))
 
--- | A glyph's text; a blank is a space, and a tail is drawn by its head.
+-- | A glyph's text.
 drawGlyph :: Glyph -> Builder
-drawGlyph = \case
-  Blank -> " "
-  Narrow t -> text t
-  Wide t -> text t
-  WideTail -> mempty
-  where
-    text = B.byteString . TE.encodeUtf8
+drawGlyph = B.byteString . TE.encodeUtf8 . glyphText
 
 -- | @CSI n x@, or nothing when @n@ is 0.
 csiN :: Word -> Char -> Builder

@@ -65,7 +65,7 @@ hostCells h = map (map cell) h.rows
       G.SpacerTail -> WideTail
       G.SpacerHead -> Blank
       G.Narrow
-        | c.text `elem` ["", " "] -> Blank
+        | blankText c -> Blank
         | otherwise -> Narrow c.text
     style c =
       Style
@@ -142,7 +142,11 @@ widths r cs =
       G.Wide -> '2'
       G.SpacerTail -> '-'
       G.SpacerHead -> '>'
-      G.Narrow -> if c.text `elem` ["", " "] then '.' else '1'
+      G.Narrow -> if blankText c then '.' else '1'
+
+-- | Whether a narrow ghostty cell shows nothing.
+blankText :: G.Cell -> Bool
+blankText c = c.text `elem` ["", " "]
 
 -- | A style's attributes, in words.
 describe :: Style -> Text

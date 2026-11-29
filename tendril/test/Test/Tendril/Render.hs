@@ -82,9 +82,9 @@ goldens =
           Line [Run plain "0123456789", Cursor]
         ],
     -- Clusters as one cell or two, in grapheme-cluster mode.
-    Golden "clusters" Clusters 20 4 "" (doc [text "e\x0301 \x1F469\x200D\x1F4BB \x1F1FA\x1F1F8 \x2764\xFE0F \x1F44D\x1F3FD|", Line [Run plain "\x5BBD", Cursor, Run plain "\x5BBD"]]),
+    Golden "clusters" Clusters 20 4 "" clusterDoc,
     -- The same text without the mode: each code point is drawn alone.
-    Golden "codepoints" CodePoints 20 4 "" (doc [text "e\x0301 \x1F469\x200D\x1F4BB \x1F1FA\x1F1F8 \x2764\xFE0F \x1F44D\x1F3FD|", Line [Run plain "\x5BBD", Cursor, Run plain "\x5BBD"]]),
+    Golden "codepoints" CodePoints 20 4 "" clusterDoc,
     -- Controls are drawn, never sent; a tab moves to the next stop; a
     -- newline in a run breaks the line.
     Golden "controls" Clusters 24 5 "" (doc [Line [Run plain "a\tb\tc", Run plain {bold = True} "\ESC[2J\DEL\x85\x200B!"], Line [Run plain "one\ntwo", Cursor]]),
@@ -109,6 +109,10 @@ goldens =
   ]
 
 -- * Layout
+
+-- | The text of the "clusters" and "codepoints" goldens.
+clusterDoc :: Doc
+clusterDoc = doc [text "e\x0301 \x1F469\x200D\x1F4BB \x1F1FA\x1F1F8 \x2764\xFE0F \x1F44D\x1F3FD|", Line [Run plain "\x5BBD", Cursor, Run plain "\x5BBD"]]
 
 rowsOf :: Grid -> [Text]
 rowsOf g = map rowText (toList g.rows)
@@ -228,7 +232,7 @@ hostShowsGrid =
   forAllShrink ((,,) <$> elements [Clusters, CodePoints] <*> choose (1, 24) <*> genDoc) shrinkCase $ \(mode, cols, d) ->
     let g = layout mode (offset (fromIntegral cols)) d
         rows = fromIntegral (length g.rows) + 1
-        ours = map (map noEmptyLink . toList) (toList g.rows)
+        ours = map toList (toList g.rows)
      in ioProperty $ do
           h <- host mode cols rows (paint g)
           let theirs = take (length ours) (hostCells h)
@@ -243,8 +247,6 @@ hostShowsGrid =
             . counterexample (toString (unlines wrong))
             $ (wrong, h.cursor) === ([], g.cursor)
   where
-    -- An empty link is none: OSC 8 ends a link with an empty URI.
-    noEmptyLink cell = if cell.style.link == Just "" then cell {style = cell.style {link = Nothing}} else cell
     cellText c = show c.glyph <> " " <> describe c.style
 
 shrinkCase :: (WidthMode, Word16, Doc) -> [(WidthMode, Word16, Doc)]
@@ -265,10 +267,10 @@ genDoc :: Gen Doc
 genDoc = Doc <$> resize 4 (listOf genLine) <*> resize 2 (listOf genBox)
 
 genLine :: Gen Line
-genLine = Line <$> resize 4 (listOf (frequency [(6, Run <$> genStyle <*> genRunText), (1, pure Cursor)]))
+genLine = Line <$> resize 4 (listOf (frequency [(6, Run <$> genStyle <*> genInlineText), (1, pure Cursor)]))
 
-genRunText :: Gen Text
-genRunText = oneof [genText, T.pack <$> listOf (elements "ab \t\x5BBD\x0301"), pure "\n"]
+genInlineText :: Gen Text
+genInlineText = oneof [genText, T.pack <$> listOf (elements "ab \t\x5BBD\x0301"), pure "\n"]
 
 genBox :: Gen Box
 genBox =

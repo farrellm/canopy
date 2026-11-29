@@ -27,11 +27,11 @@ import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import Numeric (showHex)
 import Tendril.Render.Doc (Anchor (..), Box (..), Doc (..), Inline (..), Line (..))
-import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), blank, grid)
+import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), blank, grid, wrapsNarrow)
 import Tendril.Render.Style (Style, plain)
 import Tendril.Text.Unicode.Tables (GraphemeBreak (..), graphemeBreak)
 import Tendril.Text.Units (Offset, Unit (..), fromOffset, offset)
-import Tendril.Text.Width (WidthMode (..), peakWidth, pieces)
+import Tendril.Text.Width (WidthMode (..), pieces)
 
 -- $setup
 -- >>> import Tendril.Render.Doc (doc, text, cursorHere)
@@ -81,8 +81,11 @@ logical (Line inlines) = go [] inlines
 -- >>> sanitize "a\ESC[31m\DEL\x85\x200B\tb"
 -- "a^[[31m^?<U+0085>\tb"
 sanitize :: Text -> Text
-sanitize = T.concatMap visible
+sanitize t
+  | T.all kept t = t
+  | otherwise = T.concatMap visible t
   where
+    kept c = c == '\t' || c == '\n' || not (isControl c || graphemeBreak c `elem` [Control, CR, LF])
     visible c
       | c == '\t' || c == '\n' = T.singleton c
       | c == '\DEL' = "^?"
@@ -141,13 +144,7 @@ layoutLine mode w wantCursor items = finish (foldl' place start (zip3 starts sty
             _ | t == "\t" -> tab s (wrapIfFull f')
             0 -> f'
             1
-              -- The host places a cluster by the width it has while it
-              -- reads it, so one that is wide before a VS15 makes it narrow
-              -- wraps from the last column.
-              | f'.col + 1 == w,
-                f'.col > 0,
-                mode == Clusters,
-                peakWidth t >= offset 2 ->
+              | wrapsNarrow mode w f'.col t ->
                   emit [Cell (Narrow t) s] (newRow f' {current = blank plain : f'.current, col = w})
               | otherwise -> emit [Cell (Narrow t) s] (wrapIfFull f')
             _
@@ -195,10 +192,11 @@ drawBox mode w cursor rows b = foldl' overlay grown (zip [top ..] boxRows)
     natural = map (concat . take 1) boxLines
     bw = min w (fromIntegral (foldl' max 0 (map length natural)))
     boxRows = map (fitBox . cut) natural
-    cut cs = case splitAt (fromIntegral bw) cs of
-      (kept, _) -> case unsnoc kept of
-        Just (initial, Cell (Wide _) _) -> initial <> [blank b.fill]
-        _ -> kept
+    cut cs =
+      let kept = take (fromIntegral bw) cs
+       in case unsnoc kept of
+            Just (initial, Cell (Wide _) _) -> initial <> [blank b.fill]
+            _ -> kept
     fitBox cs = cs <> replicate (fromIntegral bw - length cs) (blank b.fill)
     (top, left0) = case b.anchor of
       -- A row past the last is the one below it, so a box adds no more
@@ -209,10 +207,9 @@ drawBox mode w cursor rows b = foldl' overlay grown (zip [top ..] boxRows)
         Nothing -> (fromIntegral (Seq.length rows), 0)
     left = fromIntegral (min left0 (w - bw)) :: Int
     height = fromIntegral top + length boxRows
-    -- A box with no lines needs no rows.
-    grown
-      | null boxRows = rows
-      | otherwise = rows <> Seq.replicate (max 0 (height - Seq.length rows)) (padRow w [])
+    -- The box starts no lower than the row below the last, so one with no
+    -- lines adds none.
+    grown = rows <> Seq.replicate (max 0 (height - Seq.length rows)) (padRow w [])
     overlay rs (r, cs) =
       Seq.adjust' (\row -> Seq.take left row <> Seq.fromList cs <> Seq.drop (left + length cs) row) (fromIntegral r) rs
     noBreaks (Line is) = Line [Run s (T.replace "\n" "" t) | Run s t <- is]

@@ -17,12 +17,13 @@ module Tendril.Render.Grid
   ( -- * Grids
     Grid,
     grid,
-    emptyGrid,
     rowText,
+    wrapsNarrow,
 
     -- * Cells
     Cell (..),
     Glyph (..),
+    glyphText,
     blank,
 
     -- * Positions
@@ -33,7 +34,7 @@ where
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
-import Tendril.Render.Style (Style, plain)
+import Tendril.Render.Style (Style (..), plain)
 import Tendril.Text.Unicode.Tables (GraphemeBreak (..), emojiModifierBase, emojiVariationBase, extendedPictographic, graphemeBreak)
 import Tendril.Text.Units (Offset, Unit (..), fromOffset, offset)
 import Tendril.Text.Width (WidthMode (..), peakWidth, pieces)
@@ -104,7 +105,8 @@ instance HasField "cursor" Grid (Maybe GridPos) where
 -- wide character made narrow in the last column, which the host wraps), a
 -- wide glyph whose tail is missing
 -- or past the width, and a tail with no wide glyph before it. A tail takes
--- its wide glyph's style, as the host gives it. A space is
+-- its wide glyph's style, as the host gives it, and an empty link is
+-- none, as OSC 8 has it. A space is
 -- blank too, since the host draws them alike. A short row is
 -- filled with blank cells and a long one is cut. A cursor outside the grid is
 -- none.
@@ -121,22 +123,23 @@ grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor 
     go :: Word -> Maybe Text -> [Cell] -> [Cell]
     go col prev = \case
       [] -> []
-      c : rest -> case onText kept c.glyph of
-        Wide t
-          | col + 1 < width,
-            fits prev t 2,
-            Cell WideTail _ : rest' <- rest ->
-              -- The host writes the tail in the head's style.
-              Cell (Wide t) c.style : Cell WideTail c.style : go (col + 2) (Just t) rest'
-        Narrow t
-          | t /= " ",
-            fits prev t 1,
-            -- The host places a cluster by the width it has while it reads
-            -- it: one that is wide before a VS15 makes it narrow wraps from
-            -- the last column.
-            col + 1 < width || width == 1 || mode == CodePoints || peakWidth t < offset 2 ->
-              Cell (Narrow t) c.style : go (col + 1) (Just t) rest
-        _ -> blank c.style : go (col + 1) (Just " ") rest
+      c : rest ->
+        let style = linked c.style
+         in case onText kept c.glyph of
+              Wide t
+                | col + 1 < width,
+                  fits prev t 2,
+                  Cell WideTail _ : rest' <- rest ->
+                    -- The host writes the tail in the head's style.
+                    Cell (Wide t) style : Cell WideTail style : go (col + 2) (Just t) rest'
+              Narrow t
+                | t /= " ",
+                  fits prev t 1,
+                  not (wrapsNarrow mode width col t) ->
+                    Cell (Narrow t) style : go (col + 1) (Just t) rest
+              _ -> blank style : go (col + 1) (Just " ") rest
+    -- An empty link is none: OSC 8 ends a link with an empty URI.
+    linked s = if s.link == Just "" then s {link = Nothing} else s
     -- What the host keeps of a glyph's text (libghostty-vt 1.0's print).
     -- A variation selector it ignores is in no cell: in grapheme-cluster
     -- mode one after anything but an emoji variation base (D33), and
@@ -147,7 +150,9 @@ grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor 
     -- code point.
     kept t = case mode of
       Clusters | width == 1 -> T.take 1 t
-      Clusters -> T.pack (afterBase Nothing (toString t))
+      Clusters
+        | T.any selector t -> T.pack (afterBase Nothing (toString t))
+        | otherwise -> t
       CodePoints -> case T.uncons t of
         Just (c0, _) | extendedPictographic c0 && not (emojiModifierBase c0) -> t
         _ -> T.filter (not . selector) t
@@ -172,17 +177,23 @@ onText f = \case
   Wide t -> Wide (f t)
   g -> g
 
--- | A grid with no rows, and no cursor.
-emptyGrid :: WidthMode -> Offset 'Column -> Grid
-emptyGrid mode w = grid mode w [] Nothing
+-- | Whether the host, in the mode, wraps a narrow glyph that comes at the
+-- column of a row of the width instead of drawing it there. It places a
+-- cluster by the width it has while it reads it, so in grapheme-cluster mode
+-- one that is wide before a VS15 makes it narrow wraps from the last column
+-- of a row wider than one.
+wrapsNarrow :: WidthMode -> Word -> Word -> Text -> Bool
+wrapsNarrow mode width col t = mode == Clusters && width > 1 && col + 1 == width && peakWidth t >= offset 2
 
 -- | A row's text, as plain text: a blank is a space and a tail is nothing,
 -- so the text is as wide as the row.
 rowText :: Seq Cell -> Text
-rowText = foldMap glyphText . toList
-  where
-    glyphText c = case c.glyph of
-      Blank -> " "
-      Narrow t -> t
-      Wide t -> t
-      WideTail -> ""
+rowText = foldMap (glyphText . (.glyph)) . toList
+
+-- | What a glyph draws: a blank is a space, and a tail is drawn by its head.
+glyphText :: Glyph -> Text
+glyphText = \case
+  Blank -> " "
+  Narrow t -> t
+  Wide t -> t
+  WideTail -> ""
