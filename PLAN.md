@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), and M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30). M2 has
-started: M2.1–M2.9 are done. Steps
+started: M2.1–M2.10 are done. Steps
 are numbered `M<n>.<k>`
 and are in dependency order within a milestone.
 
@@ -350,6 +350,20 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
   the host's scrollback, out of reach, and puts the cursor too low (found in review of M2.9). The
   property generates grids taller than the host and checks the cursor and that the scrollback
   gains nothing.
+- `Diff` is pure T4 and sends no bytes: `scroll` places the window and `changes` gives each
+  changed row's cells (split across more than four unchanged ones, a wide glyph with its tail,
+  trailing blanks erased); `Output`'s `frame` draws them over a `Region`, the window last drawn
+  and where the host's cursor is, by relative moves, `EL` and `ED`, in 2026 or with the cursor
+  hidden, and sends nothing for no change (DESIGN.md §5.6). `Grid.window` cuts the window. The
+  property draws two to four grids, each like the one before, at any width, height and width mode,
+  and after each frame compares the host with a fresh one painted with that frame's window:
+  cells, cursor and text (so the scrollback stays empty), 10,000 cases a run and 200,000 once. It
+  found a changed wide glyph whose equal tail was left out of its span (regression 50), and that
+  libghostty-vt blanks the cell after a cluster wide until a VS15 in the cluster's style, which a
+  span must then redraw (regression 51). Two
+  screen goldens: a menu closing below output, and a window following the cursor. A resize is
+  the driver's (M2.13–M2.14): a grid of another width is drawn whole. **Done; M2's exit
+  properties both pass.**
 
 ### M2.11 Editor core
 

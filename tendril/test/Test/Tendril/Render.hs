@@ -10,7 +10,7 @@
 -- The property is the goldens' rule in general: whatever document is laid
 -- out, at whatever width and in either width mode, the host shows the grid,
 -- cell for cell, and its cursor.
-module Test.Tendril.Render (tests) where
+module Test.Tendril.Render (tests, genDoc, genLine, genBox) where
 
 import Data.ByteString qualified as BS
 import Data.Text qualified as T

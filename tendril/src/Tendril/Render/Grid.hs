@@ -17,6 +17,7 @@ module Tendril.Render.Grid
   ( -- * Grids
     Grid,
     grid,
+    window,
     rowText,
     wrapsNarrow,
 
@@ -173,6 +174,23 @@ grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor 
       T.all (\ch -> graphemeBreak ch `notElem` [Control, CR, LF]) t
         && pieces mode t == [(t, offset n)]
         && maybe True (\p -> fmap fst (viaNonEmpty last (pieces mode (p <> t))) == Just t) prev
+
+-- | The rows of a grid from the first given, as many as the height, and its
+-- cursor if it is on one of them, moved up with them. Every row of a grid
+-- stands alone, so its rows are a grid too.
+--
+-- >>> import Tendril.Text.Units (offset)
+-- >>> let g = grid Clusters (offset 1) [[Cell (Narrow "a") plain], [Cell (Narrow "b") plain], []] (Just (GridPos 1 (offset 0)))
+-- >>> rowText <$> toList (window 1 2 g).rows
+-- ["b"," "]
+-- >>> (window 1 2 g).cursor
+-- Just (GridPos {row = 0, col = Offset 0})
+window :: Word -> Word -> Grid -> Grid
+window top height (Grid m w rs c) = Grid m w (Seq.take h (Seq.drop t rs)) (c >>= moved)
+  where
+    t = fromIntegral (min top (fromIntegral (Seq.length rs)))
+    h = fromIntegral (min height (fromIntegral (maxBound :: Int)))
+    moved p = p {row = p.row - top} <$ guard (p.row >= top && p.row - top < height)
 
 -- | A glyph with its text changed.
 onText :: (Text -> Text) -> Glyph -> Glyph

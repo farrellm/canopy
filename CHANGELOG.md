@@ -286,6 +286,24 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - Also changed in that review: `peakWidth` measures a cluster in one pass with `clusterWidth`,
   not once for each prefix, which was quadratic in the cluster's length. The property also checks
   that the host's row below the grid stays blank.
+- The diff and frames (M2.10, DESIGN.md §5.6, §11.2): `Tendril.Render.Diff` (`scroll`, the
+  window of a grid taller than the screen, kept until the cursor would leave it; `changes`, each
+  changed row's cells, with trailing blanks erased) and `Tendril.Term.Output`'s `Region` and
+  `frame`, which draw a grid's window over the last by relative cursor moves, `EL` and `ED`, in
+  synchronized output (2026) or with the cursor hidden, and send nothing when nothing changed.
+  `Grid.window` cuts a grid's rows. `tendril-test` gains `Test.Tendril.Render.Diff`: frame cases,
+  two goldens (a menu closing below output; a window following the cursor through ten lines on a
+  four-row screen), and the property that grids drawn one after another, each like the one before
+  and some taller than the screen, leave the host as painting the last window whole does, cells,
+  cursor and scrollback (10,000 cases a run; 200,000 passed).
+- Found by that property, each with a numbered regression case:
+  - A wide glyph whose text changed while its tail stayed equal was drawn without the tail in its
+    span, so the frame miscounted the cursor's column and moved it one cell too far
+    (regression 50).
+  - libghostty-vt's `print` places a cluster that is wide until a VS15 makes it narrow in two
+    cells and then blanks the second in the cluster's style and link (§14.2). `paint` always
+    covered that cell; a span that ended on the cluster left it styled. Such a span now takes
+    the cell after it (regression 51).
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
   restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the
