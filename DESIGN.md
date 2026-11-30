@@ -2863,6 +2863,21 @@ end takes 10–19 µs and allocates 38 KB, down from 56–58 KB. After 5,000 cha
 60–64 µs and allocates 315 KB, down from 416 KB. The other commands are unchanged, and the baseline
 was regenerated for this.
 
+**Frames (M2.10)**, `tendril-bench`'s `Render` group: `frame` alone, the grids laid out beforehand,
+of a REPL session 160 columns wide on a screen 50 rows high, 200 lines of it through a window. The
+frame is unchanged, one cell typed, a new prompt that moves the window down a row (every row of it
+changes), the window from nothing, or a menu of eight rows opening in a session of 30 lines. First
+figures (2026-11-30; GHC 9.12.4, one developer machine):
+
+- Unchanged: 0.3–0.35 ms and 640 KB, though it sends nothing; one cell typed: 0.35–0.4 ms and
+  684 KB; a menu: 0.29 ms and 528 KB. Nearly all of it is comparing the window's rows with the
+  last's, which `Seq`'s `Eq` does through two lists of cells, about 80 bytes a cell.
+- Scrolled a row: 1.4 ms and 3.9 MB; from nothing: 0.9–1.2 ms and 2.7 MB, the cost of drawing
+  every cell. Either is well inside the 4 ms of §12.1's keystroke-to-frame budget.
+
+The menu is in a short session because a box below a prompt on the screen's last row is outside
+the window, which holds only the cursor's row (§5.6).
+
 ---
 
 ## 13. Milestones

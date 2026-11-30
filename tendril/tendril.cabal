@@ -146,10 +146,14 @@ benchmark tendril-bench
   type:             exitcode-stdio-1.0
   hs-source-dirs:   bench
   main-is:          Main.hs
-  other-modules:    Bench.Tendril.Edit
+  other-modules:
+    Bench.Tendril.Edit
+    Bench.Tendril.Render
+
   ghc-options:      -O2 -with-rtsopts=-T
   build-depends:
     , base ^>=4.21.2.0
+    , bytestring ^>=0.12
     , canopy-prelude
     , tasty-bench ^>=0.5.1
     , tendril
