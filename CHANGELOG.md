@@ -304,6 +304,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
     cells and then blanks the second in the cluster's style and link (§14.2). `paint` always
     covered that cell; a span that ended on the cluster left it styled. Such a span now takes
     the cell after it (regression 51).
+  - Found in review: that cell, when it was a wide glyph's head, was drawn without its tail, so
+    the frame miscounted the cursor's column. The cell taken is now checked as the span's end in
+    turn (regression 52).
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
   restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the

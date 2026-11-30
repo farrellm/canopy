@@ -102,7 +102,14 @@ frameCases =
       let g t = layout Clusters (offset 4) (doc [Line [Run plain {bold = True, link = Just "x:"} t, Run plain "b"]])
           gs = [g "a", g "\x231A\xFE0E"]
       h <- host Clusters 4 1 (foldMap fst (frames Synchronized 1 gs))
-      hostCells h @?= maybe [] (map toList . toList . (.rows)) (viaNonEmpty last gs)
+      hostCells h @?= maybe [] (map toList . toList . (.rows)) (viaNonEmpty last gs),
+    testCase "regression 52: a wide glyph after a cluster wide until a VS15 is drawn with its tail" $ do
+      let g t = layout Clusters (offset 6) (doc [Line [Run plain t, Run plain "\x5BBD", Cursor]])
+          gs = [g "a", g "\x231A\xFE0E"]
+      map (length . (.cells)) (changes (viaNonEmpty head gs) (fromMaybe (g "") (viaNonEmpty last gs))) @?= [3]
+      ours <- host Clusters 6 1 (foldMap fst (frames Synchronized 1 gs))
+      theirs <- host Clusters 6 1 (maybe "" paint (viaNonEmpty last gs))
+      (hostCells ours, ours.cursor) @?= (hostCells theirs, theirs.cursor)
   ]
   where
     abc t = layout Clusters (offset 8) (doc [Line [Run plain t, Cursor]])

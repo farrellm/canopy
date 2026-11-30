@@ -93,10 +93,12 @@ changes old new = concat (zipWith rowChanges [0 ..] (toList new.rows))
     -- that cell: a wide glyph's tail, which is equal whenever its style is
     -- (regression 50), and the cell after a narrow cluster that is wide
     -- until a VS15 makes it narrow, which the host blanks in the glyph's
-    -- style and link as it reads the cluster (regression 51).
+    -- style and link as it reads the cluster (regression 51). The cell
+    -- taken may itself be such a glyph, a wide one's head included, so it
+    -- is checked in turn (regression 52).
     withTail cs (s, e) = case Seq.lookup (fromIntegral e) cs of
       Just (Cell (Wide _) _) -> (s, e + 1)
-      Just (Cell (Narrow t) _) | peakWidth t >= offset 2, e + 1 < width -> (s, e + 1)
+      Just (Cell (Narrow t) _) | peakWidth t >= offset 2, e + 1 < width -> withTail cs (s, e + 1)
       _ -> (s, e)
     -- The cells from @s@ to @e@, cut where the row's trailing plain blanks
     -- start, which are erased instead when the span reaches them.
