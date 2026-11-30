@@ -18,14 +18,14 @@ module Tendril.Render.Diff
 where
 
 import Data.Sequence qualified as Seq
-import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..))
-import Tendril.Render.Style (plain)
+import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), trailingBlanks)
 import Tendril.Text.Units (Offset, Unit (..), fromOffset, offset)
 import Tendril.Text.Width (peakWidth)
 
 -- $setup
 -- >>> import Tendril.Render.Grid (grid, rowText)
 -- >>> import Tendril.Text.Width (WidthMode (..))
+-- >>> import Tendril.Render.Style (plain)
 -- >>> let row t = [Cell (Narrow (one c)) plain | c <- toString (t :: Text)]
 
 -- | The first row of the window that a screen this many rows high (at least
@@ -38,8 +38,9 @@ import Tendril.Text.Width (peakWidth)
 -- >>> [scroll 4 top g | top <- [0, 5, 6, 9]]
 -- [4,5,6,6]
 scroll :: Word -> Word -> Grid -> Word
-scroll height top g = min reaches (fromIntegral (length g.rows) - min h (fromIntegral (length g.rows)))
+scroll height top g = min reaches (n - min h n)
   where
+    n = fromIntegral (Seq.length g.rows)
     h = max 1 height
     reaches = case g.cursor of
       Just p
@@ -83,28 +84,33 @@ changes :: Maybe Grid -> Grid -> [Change]
 changes old new = concat (zipWith rowChanges [0 ..] (toList new.rows))
   where
     olds = case old of
-      Just o | o.width == new.width, o.mode == new.mode -> toList o.rows
-      _ -> []
+      Just o | o.width == new.width, o.mode == new.mode -> o.rows
+      _ -> Seq.empty
     width = fromOffset new.width
-    rowChanges r cs = case drop (fromIntegral r) olds of
-      before : _ -> map (span' r cs . withTail cs) (spans (Seq.zipWith (/=) before cs))
-      [] -> [span' r cs (0, width - 1)]
-    -- A span that ends on a glyph the host draws in the next cell too takes
-    -- that cell: a wide glyph's tail, which is equal whenever its style is
-    -- (regression 50), and the cell after a narrow cluster that is wide
-    -- until a VS15 makes it narrow, which the host blanks in the glyph's
-    -- style and link as it reads the cluster (regression 51). The cell
-    -- taken may itself be such a glyph, a wide one's head included, so it
-    -- is checked in turn (regression 52).
+    rowChanges r cs =
+      let trailing = fromIntegral (trailingBlanks cs)
+       in map (span' r cs trailing) $ case Seq.lookup (fromIntegral r) olds of
+            Just before
+              | before == cs -> []
+              | otherwise -> map (withTail cs) (spans (Seq.zipWith (/=) before cs))
+            Nothing -> [(0, width - 1)]
+    -- A span that ends on a glyph the host draws into the next cell too
+    -- takes that cell, and that cell may be such a glyph in turn
+    -- (regression 52): a wide glyph, whose tail is equal whenever its style
+    -- is (regression 50), and a narrow cluster that is wide until a VS15
+    -- makes it narrow, which the host blanks the next cell after in the
+    -- glyph's style and link as it reads the cluster (regression 51).
     withTail cs (s, e) = case Seq.lookup (fromIntegral e) cs of
-      Just (Cell (Wide _) _) -> (s, e + 1)
-      Just (Cell (Narrow t) _) | peakWidth t >= offset 2, e + 1 < width -> withTail cs (s, e + 1)
+      Just c | reachesNext c.glyph, e + 1 < width -> withTail cs (s, e + 1)
       _ -> (s, e)
+    reachesNext = \case
+      Wide _ -> True
+      Narrow t -> peakWidth t >= offset 2
+      _ -> False
     -- The cells from @s@ to @e@, cut where the row's trailing plain blanks
     -- start, which are erased instead when the span reaches them.
-    span' r cs (s, e) =
-      let trailing = fromIntegral (Seq.length (Seq.takeWhileR (== Cell Blank plain) cs))
-          blanks = width - trailing
+    span' r cs trailing (s, e) =
+      let blanks = width - trailing
           end = if e < blanks then e + 1 else max s blanks
        in Change
             { row = r,

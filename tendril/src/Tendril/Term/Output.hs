@@ -1,3 +1,5 @@
+{-# LANGUAGE StrictData #-}
+
 -- | The VT tendril sends the host (DESIGN.md §5.6): a "Tendril.Render.Grid"
 -- drawn as cells, their styles as SGR and their links as OSC 8.
 --
@@ -20,11 +22,12 @@ where
 
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as B
+import Data.ByteString.Lazy qualified as LBS
 import Data.Sequence qualified as Seq
 import Data.Text.Encoding qualified as TE
 import GHC.Records (HasField (..))
 import Tendril.Render.Diff (Change (..), changes, scroll)
-import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), glyphText, window)
+import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), glyphText, trailingBlanks, window)
 import Tendril.Render.Style (Color (..), Style (..), Underline (..), linkUri, plain)
 import Tendril.Text.Units (fromOffset)
 
@@ -85,9 +88,9 @@ data Sync = Synchronized | Unsynchronized
 -- another width or width mode is drawn whole, from where the region's rows
 -- were.
 frame :: Sync -> Word -> Grid -> Region -> (ByteString, Region)
-frame sync height g r = (toStrict (B.toLazyByteString bytes), r')
+frame sync height g r = (toStrict bytes, r')
   where
-    top = scroll height (maybe 0 (const r.top_) r.shown_) g
+    top = scroll height r.top_ g
     w = window top (max 1 height) g
     cs = changes r.shown_ w
     newRows = fromIntegral (length w.rows)
@@ -100,16 +103,18 @@ frame sync height g r = (toStrict (B.toLazyByteString bytes), r')
     want = isJust w.cursor
     draws = not (null cs) || oldRows > newRows
     hide = sync == Unsynchronized && draws && r.visible /= Just False
+    -- Whether the cursor is shown once the frame has hidden it or not.
+    during = if hide then Just False else r.visible
     shows
-      | want = if hide || r.visible /= Just True then "\ESC[?25h" else mempty
-      | otherwise = if not hide && r.visible /= Just False then "\ESC[?25l" else mempty
+      | during == Just want = mempty
+      | want = "\ESC[?25h"
+      | otherwise = "\ESC[?25l"
     reset = if isNothing r.shown_ then "\ESC[0m" <> osc8 Nothing else mempty
     content = reset <> (if hide then "\ESC[?25l" else mempty) <> drawn <> erased <> placed <> shows
-    unchanged = isJust r.shown_ && not draws && r.visible == Just want && (at''.atRow, at''.atCol) == (r.atRow, r.atCol)
     bytes
-      | unchanged = mempty
-      | sync == Synchronized = "\ESC[?2026h" <> content <> "\ESC[?2026l"
-      | otherwise = content
+      | sync == Synchronized && not (LBS.null sent) = "\ESC[?2026h" <> sent <> "\ESC[?2026l"
+      | otherwise = sent
+    sent = B.toLazyByteString content
     r' = at'' {shown_ = Just w, top_ = top, visible = Just want}
 
 -- | The changes drawn in order, each from the plain style to the plain
@@ -120,9 +125,8 @@ draw width cs r0 = foldl' step (mempty, r0) cs
     step (out, a) c =
       let (move, a') = moveTo c.row (fromOffset c.col) a
           end = fromOffset c.col + fromIntegral (Seq.length c.cells)
-       in ( out <> move <> drawCells c.cells <> (if c.erase then "\ESC[K" else mempty),
-            a' {atCol = if end >= width && not c.erase then Nothing else Just end}
-          )
+          a'' = a' {atCol = if end >= width && not c.erase then Nothing else Just end}
+       in a'' `seq` (out <> move <> drawCells c.cells <> (if c.erase then "\ESC[K" else mempty), a'')
 
 -- | Move the host's cursor to a row and column of the region. Down to a row
 -- not yet reached is by newlines, which scroll the host if the region has
@@ -133,12 +137,12 @@ moveTo row col a =
   let below = min row (a.reached - 1)
       -- A newline or two to the first column is shorter than CUD and a
       -- carriage return, and scrolls nothing within the rows reached.
-      newlines = row > below || (col == 0 && row > a.atRow && row - a.atRow <= 2)
+      -- The row the newlines start from, if any are sent.
+      start = if col == 0 && row > a.atRow && row - a.atRow <= 2 then a.atRow else below
       rows
         | row < a.atRow = csiN (a.atRow - row) 'A'
-        | newlines && col == 0 && row - a.atRow <= 2 = mconcat (replicate (fromIntegral (row - a.atRow)) "\r\n")
-        | otherwise = csiN (below - a.atRow) 'B' <> mconcat (replicate (fromIntegral (row - below)) "\r\n")
-      fromCol = if newlines then Just 0 else a.atCol
+        | otherwise = csiN (start - a.atRow) 'B' <> mconcat (replicate (fromIntegral (row - start)) "\r\n")
+      fromCol = if row > start then Just 0 else a.atCol
       cols = case fromCol of
         Just c
           | c == col -> mempty
@@ -178,7 +182,7 @@ paint g = toStrict . B.toLazyByteString $ "\ESC[0m" <> osc8 Nothing <> rows <> p
 drawRow :: Word -> Seq Cell -> Builder
 drawRow width cs = drawCells kept <> erase
   where
-    trailing = Seq.length (Seq.takeWhileR (== Cell Blank plain) cs)
+    trailing = trailingBlanks cs
     kept = Seq.take (Seq.length cs - trailing) cs
     -- Erasing from the last column would erase that column: a row drawn to
     -- its end needs none.
@@ -188,9 +192,8 @@ drawRow width cs = drawCells kept <> erase
 drawCells :: Seq Cell -> Builder
 drawCells cs = drawn <> transition final plain
   where
-    styles = map (.style) (toList cs)
-    drawn = mconcat (zipWith (\from c -> transition from c.style <> drawGlyph c.glyph) (plain : styles) (toList cs))
-    final = fromMaybe plain (viaNonEmpty last styles)
+    drawn = mconcat (zipWith (\from c -> transition from c.style <> drawGlyph c.glyph) (plain : map (.style) (toList cs)) (toList cs))
+    final = maybe plain (.style) (Seq.lookup (Seq.length cs - 1) cs)
 
 -- | What changes the host's style from one to the other: SGR when the
 -- attributes or colours differ, OSC 8 when the link does. A grid's link is

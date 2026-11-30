@@ -19,6 +19,7 @@ module Tendril.Render.Grid
     grid,
     window,
     rowText,
+    trailingBlanks,
     wrapsNarrow,
 
     -- * Cells
@@ -211,6 +212,11 @@ wrapsNarrow mode width col t = mode == Clusters && width > 1 && col + 1 == width
 -- so the text is as wide as the row.
 rowText :: Seq Cell -> Text
 rowText = foldMap (glyphText . (.glyph)) . toList
+
+-- | How many plain blanks a row ends with: what the host is told to erase
+-- rather than draw.
+trailingBlanks :: Seq Cell -> Int
+trailingBlanks = Seq.length . Seq.takeWhileR (== blank plain)
 
 -- | What a glyph draws: a blank is a space, and a tail is drawn by its head.
 glyphText :: Glyph -> Text

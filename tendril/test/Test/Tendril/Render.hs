@@ -10,7 +10,7 @@
 -- The property is the goldens' rule in general: whatever document is laid
 -- out, at whatever width and in either width mode, the host shows the grid,
 -- cell for cell, and its cursor.
-module Test.Tendril.Render (tests, genDoc, genLine, genBox) where
+module Test.Tendril.Render (tests, prompt, rowsOf, cellDiffs, genDoc, genLine, genBox) where
 
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
@@ -242,16 +242,21 @@ hostShowsGrid =
      in ioProperty $ do
           h <- host mode cols rows (paint g)
           let theirs = hostCells h
-              wrong =
-                [ show r <> "," <> show c <> ": " <> cellText a <> " shown as " <> cellText b
-                | (r, ra, rb) <- zip3 [0 :: Int ..] ours theirs,
-                  (c, a, b) <- zip3 [0 :: Int ..] ra rb,
-                  a /= b
-                ]
+              wrong = cellDiffs "shown as" ours theirs
           pure
             . counterexample (show (paint g))
             . counterexample (toString (unlines wrong))
             $ (wrong, h.cursor) === ([], g.cursor)
+
+-- | The cells of two screens that differ, each as its row and column, the
+-- one cell, the words given, and the other.
+cellDiffs :: Text -> [[Cell]] -> [[Cell]] -> [Text]
+cellDiffs as ours theirs =
+  [ show r <> "," <> show c <> ": " <> cellText a <> " " <> as <> " " <> cellText b
+  | (r, ra, rb) <- zip3 [0 :: Int ..] ours theirs,
+    (c, a, b) <- zip3 [0 :: Int ..] ra rb,
+    a /= b
+  ]
   where
     cellText c = show c.glyph <> " " <> describe c.style
 

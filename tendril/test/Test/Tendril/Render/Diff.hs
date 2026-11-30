@@ -13,7 +13,7 @@ module Test.Tendril.Render.Diff (tests) where
 import Data.Text qualified as T
 import Tendril.Render.Diff (Change (..), changes)
 import Tendril.Render.Doc
-import Tendril.Render.Grid (Grid, rowText)
+import Tendril.Render.Grid (Grid)
 import Tendril.Render.Layout (layout)
 import Tendril.Render.Style (Color (..), Style (..), plain)
 import Tendril.Term.Output (Region, Sync (..), frame, paint, region)
@@ -24,7 +24,7 @@ import Test.Tasty (TestTree, adjustOption, testGroup)
 import Test.Tasty.Golden (goldenVsString)
 import Test.Tasty.HUnit (testCase, (@?=))
 import Test.Tasty.QuickCheck (QuickCheckTests (..), testProperty)
-import Test.Tendril.Render (genBox, genDoc, genLine)
+import Test.Tendril.Render (cellDiffs, genBox, genDoc, genLine, prompt, rowsOf)
 import Test.Tendril.Render.Host (Host (cursor), dump, host, hostCells)
 import Test.Tendril.Render.Host qualified as Host
 
@@ -61,7 +61,6 @@ goldens =
     golden "diff-window" 12 4 "" [tall 9, tall 7, tall 2]
   ]
   where
-    prompt = plain {bold = True, foreground = Palette 2}
     input t = doc [Line [Run prompt "> ", Run plain t, Cursor]]
     withMenu = (input "x.lo") {boxes = [Box BelowCursor plain {background = Palette 8} [text "lower", text "lookup"]]}
 
@@ -100,15 +99,15 @@ frameCases =
         @?= map encodeUtf8 ["\ESC[?2026h\ESC[0m\ESC]8;;\ESC\\\x1100\ESC[K\ESC[?25h\ESC[?2026l" :: Text, "\ESC[?2026h\r\x1100\x0301\ESC[?2026l"],
     testCase "regression 51: the cell after a cluster wide until a VS15 is drawn, which the host blanks in its style" $ do
       let g t = layout Clusters (offset 4) (doc [Line [Run plain {bold = True, link = Just "x:"} t, Run plain "b"]])
-          gs = [g "a", g "\x231A\xFE0E"]
-      h <- host Clusters 4 1 (foldMap fst (frames Synchronized 1 gs))
-      hostCells h @?= maybe [] (map toList . toList . (.rows)) (viaNonEmpty last gs),
+          new = g "\x231A\xFE0E"
+      h <- host Clusters 4 1 (foldMap fst (frames Synchronized 1 [g "a", new]))
+      hostCells h @?= map toList (toList new.rows),
     testCase "regression 52: a wide glyph after a cluster wide until a VS15 is drawn with its tail" $ do
       let g t = layout Clusters (offset 6) (doc [Line [Run plain t, Run plain "\x5BBD", Cursor]])
-          gs = [g "a", g "\x231A\xFE0E"]
-      map (length . (.cells)) (changes (viaNonEmpty head gs) (fromMaybe (g "") (viaNonEmpty last gs))) @?= [3]
-      ours <- host Clusters 6 1 (foldMap fst (frames Synchronized 1 gs))
-      theirs <- host Clusters 6 1 (maybe "" paint (viaNonEmpty last gs))
+          (old, new) = (g "a", g "\x231A\xFE0E")
+      map (length . (.cells)) (changes (Just old) new) @?= [3]
+      ours <- host Clusters 6 1 (foldMap fst (frames Synchronized 1 [old, new]))
+      theirs <- host Clusters 6 1 (paint new)
       (hostCells ours, ours.cursor) @?= (hostCells theirs, theirs.cursor)
   ]
   where
@@ -136,12 +135,7 @@ framesShowPaint =
                 let sent = foldMap fst (take k fs)
                 ours <- host mode cols height sent
                 theirs <- host mode cols height (maybe "" paint r.shown)
-                let wrong =
-                      [ show row <> "," <> show col <> ": " <> show a <> " painted as " <> show b
-                      | (row, ra, rb) <- zip3 [0 :: Int ..] (hostCells ours) (hostCells theirs),
-                        (col, a, b) <- zip3 [0 :: Int ..] ra rb,
-                        a /= b
-                      ]
+                let wrong = cellDiffs "painted as" (hostCells ours) (hostCells theirs)
                 pure
                   . counterexample ("frame " <> show k <> ": " <> show sent)
                   . counterexample ("painted: " <> maybe "" (show . paint) r.shown)
@@ -153,7 +147,7 @@ framesShowPaint =
     windowed height g r = case r.shown of
       Nothing -> False
       Just w ->
-        map rowText (toList w.rows) == take (fromIntegral height) (drop (fromIntegral r.top) (map rowText (toList g.rows)))
+        rowsOf w == take (fromIntegral height) (drop (fromIntegral r.top) (rowsOf g))
           && length w.rows == min (fromIntegral height) (length g.rows)
           && isJust w.cursor == isJust g.cursor
 
@@ -165,8 +159,13 @@ genCase = do
   height <- choose (1, 8)
   first' <- genTallDoc
   n <- choose (1, 3)
-  rest <- foldr (\_ acc -> acc >>= \ds -> (: ds) <$> mutate (fromMaybe first' (viaNonEmpty head ds))) (pure []) [1 .. n :: Int]
-  pure (mode, sync, cols, height, first' : reverse rest)
+  rest <- mutations n first'
+  pure (mode, sync, cols, height, first' : rest)
+  where
+    mutations :: Int -> Doc -> Gen [Doc]
+    mutations k d
+      | k <= 0 = pure []
+      | otherwise = mutate d >>= \d' -> (d' :) <$> mutations (k - 1) d'
 
 -- | A document, sometimes taller than the screen.
 genTallDoc :: Gen Doc
