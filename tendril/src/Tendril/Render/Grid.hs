@@ -17,6 +17,7 @@ module Tendril.Render.Grid
   ( -- * Grids
     Grid,
     grid,
+    reaching,
     window,
     rowText,
     trailingBlanks,
@@ -77,24 +78,30 @@ data GridPos = GridPos
   deriving stock (Eq, Ord, Show)
 
 -- | Rows of cells at one width, and the cursor. Read it as @g.width@,
--- @g.mode@, @g.rows@ and @g.cursor@.
-data Grid = Grid WidthMode (Offset 'Column) (Seq (Seq Cell)) (Maybe GridPos)
+-- @g.mode@, @g.rows@, @g.cursor@ and @g.reach@.
+data Grid = Grid WidthMode (Offset 'Column) (Seq (Seq Cell)) (Maybe GridPos) Word
   deriving stock (Eq, Show)
 
 instance HasField "mode" Grid WidthMode where
-  getField (Grid m _ _ _) = m
+  getField (Grid m _ _ _ _) = m
 
 -- | The grid's width, in cells; at least 1.
 instance HasField "width" Grid (Offset 'Column) where
-  getField (Grid _ w _ _) = w
+  getField (Grid _ w _ _ _) = w
 
 -- | The rows, top to bottom, each exactly 'width' cells.
 instance HasField "rows" Grid (Seq (Seq Cell)) where
-  getField (Grid _ _ rs _) = rs
+  getField (Grid _ _ rs _ _) = rs
 
 -- | Where the cursor is, if it is shown: always a cell of the grid.
 instance HasField "cursor" Grid (Maybe GridPos) where
-  getField (Grid _ _ _ c) = c
+  getField (Grid _ _ _ c _) = c
+
+-- | How many rows below the cursor's a window of the grid shows with it,
+-- as many as fit ("Tendril.Render.Diff.scroll"): a box below the cursor.
+-- Always rows of the grid, and none without a cursor.
+instance HasField "reach" Grid Word where
+  getField (Grid _ _ _ _ n) = n
 
 -- | A grid of these rows and cursor, for a host that measures text in the
 -- mode, at the width (1 if it is 0). A glyph's text is what the host keeps
@@ -114,7 +121,7 @@ instance HasField "cursor" Grid (Maybe GridPos) where
 -- filled with blank cells and a long one is cut. A cursor outside the grid is
 -- none.
 grid :: WidthMode -> Offset 'Column -> [[Cell]] -> Maybe GridPos -> Grid
-grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor >>= inside)
+grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor >>= inside) 0
   where
     w = offset (max 1 (fromOffset w0))
     width = fromOffset w
@@ -177,8 +184,9 @@ grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor 
         && maybe True (\p -> fmap fst (viaNonEmpty last (pieces mode (p <> t))) == Just t) prev
 
 -- | The rows of a grid from the first given, as many as the height, and its
--- cursor if it is on one of them, moved up with them. Every row of a grid
--- stands alone, so its rows are a grid too.
+-- cursor if it is on one of them, moved up with them, reaching as far below
+-- it as the rows go. Every row of a grid stands alone, so its rows are a
+-- grid too.
 --
 -- >>> import Tendril.Text.Units (offset)
 -- >>> let g = grid Clusters (offset 1) [[Cell (Narrow "a") plain], [Cell (Narrow "b") plain], []] (Just (GridPos 1 (offset 0)))
@@ -187,11 +195,20 @@ grid mode w0 rows cursor = Grid mode w (Seq.fromList (map fitRow rows)) (cursor 
 -- >>> (window 1 2 g).cursor
 -- Just (GridPos {row = 0, col = Offset 0})
 window :: Word -> Word -> Grid -> Grid
-window top height (Grid m w rs c) = Grid m w (Seq.take h (Seq.drop t rs)) (c >>= moved)
+window top height (Grid m w rs c n) = reaching n (Grid m w (Seq.take h (Seq.drop t rs)) (c >>= moved) 0)
   where
     t = fromIntegral (min top (fromIntegral (Seq.length rs)))
     h = fromIntegral (min height (fromIntegral (maxBound :: Int)))
     moved p = p {row = p.row - top} <$ guard (p.row >= top && p.row - top < height)
+
+-- | A grid whose window shows this many rows below the cursor's with it,
+-- as many as the grid has.
+--
+-- >>> import Tendril.Text.Units (offset)
+-- >>> [(reaching n (grid Clusters (offset 1) (replicate 4 []) c)).reach | n <- [1, 5], c <- [Just (GridPos 1 (offset 0)), Nothing]]
+-- [1,0,2,0]
+reaching :: Word -> Grid -> Grid
+reaching n (Grid m w rs c _) = Grid m w rs c (maybe 0 (\p -> min n (fromIntegral (Seq.length rs) - 1 - p.row)) c)
 
 -- | A glyph with its text changed.
 onText :: (Text -> Text) -> Glyph -> Glyph

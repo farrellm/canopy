@@ -307,6 +307,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - Found in review: that cell, when it was a wide glyph's head, was drawn without its tail, so
     the frame miscounted the cursor's column. The cell taken is now checked as the span's end in
     turn (regression 52).
+  - Found by the frame benchmark: a completion menu below a prompt on the screen's last row was
+    outside the window, which held only the cursor's row. A grid now has a `reach`, the rows of a
+    box below the cursor, which `scroll` keeps in the window with the cursor's row, as many as fit
+    (regression 53, DESIGN.md §5.6).
+- `tendril-bench` gains a `Render` group, `frame` on a 160×50 screen (DESIGN.md §12.3).
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
   restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the

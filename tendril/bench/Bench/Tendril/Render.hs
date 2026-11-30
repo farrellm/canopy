@@ -7,8 +7,8 @@
 -- cell and moves the cursor; @scrolled@ is a new prompt on the line below,
 -- which moves the window down a row and so changes every row of it;
 -- @first@ draws the window from nothing. @menu@ opens a box of eight rows
--- below the cursor in a session of 30 lines, which the screen holds whole:
--- below a prompt on the screen's last row, the window would hide it.
+-- below the cursor in a session of 30 lines, which the screen holds whole,
+-- so the window stays where it is.
 module Bench.Tendril.Render (benchmarks) where
 
 import Data.ByteString qualified as BS

@@ -360,8 +360,10 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
   cells, cursor and text (so the scrollback stays empty), 10,000 cases a run and 200,000 once. It
   found a changed wide glyph whose equal tail was left out of its span (regression 50), and that
   libghostty-vt blanks the cell after a cluster wide until a VS15 in the cluster's style, which a
-  span must then redraw (regression 51). Two
-  screen goldens: a menu closing below output, and a window following the cursor. A resize is
+  span must then redraw (regression 51). A box below the cursor is kept in the window with it,
+  as much as fits (the grid's `reach`, regression 53), which `tendril-bench`'s `Render` group
+  found. Three screen goldens: a menu closing below output, a window following the cursor, and a
+  menu opening below a prompt on the screen's last row. A resize is
   the driver's (M2.13–M2.14): a grid of another width is drawn whole. **Done; M2's exit
   properties both pass.**
 

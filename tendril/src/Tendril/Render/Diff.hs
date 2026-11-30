@@ -23,20 +23,25 @@ import Tendril.Text.Units (Offset, Unit (..), fromOffset, offset)
 import Tendril.Text.Width (peakWidth)
 
 -- $setup
--- >>> import Tendril.Render.Grid (grid, rowText)
+-- >>> import Tendril.Render.Grid (grid, reaching, rowText)
 -- >>> import Tendril.Text.Width (WidthMode (..))
 -- >>> import Tendril.Render.Style (plain)
 -- >>> let row t = [Cell (Narrow (one c)) plain | c <- toString (t :: Text)]
 
 -- | The first row of the window that a screen this many rows high (at least
 -- one) shows of a grid, given the first row of the window it showed before:
--- moved only as far as the cursor needs to be in it, and then up as far as
--- the grid needs to fill it, so a grid that shrank shows no room below its
--- last row while rows above are hidden.
+-- moved only as far as the cursor needs to be in it with the rows below it
+-- that the grid reaches (a menu), as many as fit with the cursor's, and
+-- then up as far as the grid needs to fill it, so a grid that shrank shows
+-- no room below its last row while rows above are hidden.
 --
 -- >>> let g = grid Clusters (offset 1) (replicate 10 []) (Just (GridPos 7 (offset 0)))
 -- >>> [scroll 4 top g | top <- [0, 5, 6, 9]]
 -- [4,5,6,6]
+-- >>> [scroll 4 top (reaching 2 g) | top <- [0, 5, 6, 9]]
+-- [6,6,6,6]
+-- >>> [scroll 2 top (reaching 2 g) | top <- [0, 9]]
+-- [7,7]
 scroll :: Word -> Word -> Grid -> Word
 scroll height top g = min reaches (n - min h n)
   where
@@ -45,8 +50,10 @@ scroll height top g = min reaches (n - min h n)
     reaches = case g.cursor of
       Just p
         | p.row < top -> p.row
-        | p.row - top >= h -> p.row + 1 - h
+        | bottom p - top >= h -> bottom p + 1 - h
       _ -> top
+    -- The last row to show with the cursor's.
+    bottom p = p.row + min g.reach (h - 1)
 
 -- | Cells to draw: from a column of a row of the window, its cells in
 -- order, and then, if 'erase', the rest of the row erased in the plain

@@ -27,7 +27,7 @@ import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import Numeric (showHex)
 import Tendril.Render.Doc (Anchor (..), Box (..), Doc (..), Inline (..), Line (..))
-import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), blank, grid, wrapsNarrow)
+import Tendril.Render.Grid (Cell (..), Glyph (..), Grid, GridPos (..), blank, grid, reaching, wrapsNarrow)
 import Tendril.Render.Style (Style, plain)
 import Tendril.Text.Unicode.Tables (GraphemeBreak (..), graphemeBreak)
 import Tendril.Text.Units (Offset, Unit (..), fromOffset, offset)
@@ -47,8 +47,10 @@ import Tendril.Text.Width (WidthMode (..), pieces)
 -- >>> g.cursor
 -- Just (GridPos {row = 3, col = Offset 2})
 layout :: WidthMode -> Offset 'Column -> Doc -> Grid
-layout mode w0 d = grid mode (offset w) (map toList (toList withBoxes)) cursor
+layout mode w0 d = reaching below (grid mode (offset w) (map toList (toList withBoxes)) cursor)
   where
+    -- A window shows a box below the cursor with it.
+    below = foldl' max 0 [fromIntegral (length b.body) | b <- d.boxes, b.anchor == BelowCursor]
     w = fromOffset (max (offset 1) w0)
     (rows, cursor) = layoutLines mode w (concatMap logical d.lines)
     padded = Seq.fromList (map (padRow w) rows)

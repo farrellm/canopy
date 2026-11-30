@@ -1369,8 +1369,11 @@ data Surface = Surface
   requires a grid that fits; a frame takes the screen's height and draws a window of the grid
   that high (`Grid.window`), holding the cursor's row. `Diff.scroll` places it: its first row is
   kept from the last frame and moved only as far as the cursor needs, as prompt_toolkit and
-  reedline do, then up as far as a grid that shrank needs to fill the window. Layout does not know
-  the screen's height. A box anchored at a row past the grid's last starts on the row below it, so
+  reedline do, then up as far as a grid that shrank needs to fill the window. The cursor needs
+  the rows of a box below it too (a completion menu), as many as fit with its own row: layout
+  records them as the grid's `reach` (`Grid.reaching`), so a menu below a prompt on the screen's
+  last row moves the window down to show it rather than being cut off (regression 53). Layout
+  does not know the screen's height. A box anchored at a row past the grid's last starts on the row below it, so
   a grid has at most its lines' rows and its boxes' (regression 48).
 - **A frame sends what changed** (M2.10). `Diff` is T4 and pure, and emits no bytes: `changes`
   compares the new window with the last, row by row, and gives each changed row's cells from its
@@ -2875,8 +2878,14 @@ figures (2026-11-30; GHC 9.12.4, one developer machine):
 - Scrolled a row: 1.4 ms and 3.9 MB; from nothing: 0.9–1.2 ms and 2.7 MB, the cost of drawing
   every cell. Either is well inside the 4 ms of §12.1's keystroke-to-frame budget.
 
-The menu is in a short session because a box below a prompt on the screen's last row is outside
-the window, which holds only the cursor's row (§5.6).
+The unchanged frame's 640 KB was looked at (2026-11-30). Ticky sees about 20 KB of it in tendril's
+own code; the rest is in `containers`, uncounted: `Seq`'s `==` compares two rows through a list of
+each, about 80 bytes a cell over the window's 8,000. It is short-lived (270 bytes copied), and
+the alternatives measured were no better. Comparing in place by `Seq.index` allocated 16 KB but
+took 1.05 ms rather than 0.3, each index a walk down the tree. A `zipWith` of the two `toList`s,
+or one list folded against the other with `foldr`, allocated 538 KB in the same time: `Seq`'s
+`foldr` builds a closure per element whatever consumes it. So `==` stays. Rows in an array, or a
+per-row fingerprint from layout, would remove it; neither is worth a change of `Grid` yet.
 
 ---
 

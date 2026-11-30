@@ -13,7 +13,7 @@ module Test.Tendril.Render.Diff (tests) where
 import Data.Text qualified as T
 import Tendril.Render.Diff (Change (..), changes)
 import Tendril.Render.Doc
-import Tendril.Render.Grid (Grid)
+import Tendril.Render.Grid (Grid, GridPos (..))
 import Tendril.Render.Layout (layout)
 import Tendril.Render.Style (Color (..), Style (..), plain)
 import Tendril.Term.Output (Region, Sync (..), frame, paint, region)
@@ -58,11 +58,17 @@ goldens =
     golden "diff-menu-closed" 16 6 "earlier\r\n" [withMenu, input "x.lo", input "x.lower"],
     -- Ten lines on a screen four rows high: the window follows the cursor
     -- down and up, and the scrollback keeps nothing of it.
-    golden "diff-window" 12 4 "" [tall 9, tall 7, tall 2]
+    golden "diff-window" 12 4 "" [tall 9, tall 7, tall 2],
+    -- A menu opens below a prompt on the screen's last row: the window
+    -- moves down to show it, and the scrollback keeps nothing of it
+    -- (regression 53).
+    golden "diff-menu-last-row" 16 4 "" [tallInput "x.lo", (tallInput "x.lo") {boxes = [menu]}]
   ]
   where
     input t = doc [Line [Run prompt "> ", Run plain t, Cursor]]
-    withMenu = (input "x.lo") {boxes = [Box BelowCursor plain {background = Palette 8} [text "lower", text "lookup"]]}
+    menu = Box BelowCursor plain {background = Palette 8} [text "lower", text "lookup"]
+    withMenu = (input "x.lo") {boxes = [menu]}
+    tallInput t = doc ([text ("out " <> show i) | i <- [0 .. 5 :: Int]] <> [Line [Run prompt "> ", Run plain t, Cursor]])
 
 -- | Ten numbered lines, the cursor at the end of one of them.
 tall :: Int -> Doc
@@ -84,6 +90,9 @@ frameCases =
         @?= [first1, "\ESC[?2026h\ESC[2D\ESC[?2026l"],
     testCase "the window holds the cursor, and moves only when it would leave" $
       map ((.top) . snd) (frames Synchronized 4 [layout Clusters (offset 12) (tall i) | i <- [9, 7, 6, 2, 3, 9]]) @?= [6, 6, 6, 2, 2, 6],
+    testCase "regression 53: a menu below a prompt on the screen's last row is in the window, as much as fits" $ do
+      let g n = layout Clusters (offset 12) (tall 9) {boxes = [Box BelowCursor plain [text ("m" <> show i) | i <- [1 .. n :: Int]]]}
+      map ((.top) . snd) (frames Synchronized 4 [layout Clusters (offset 12) (tall 9), g 2, g 5, layout Clusters (offset 12) (tall 9)]) @?= [6, 8, 9, 6],
     testCase "a grid that shrinks shows no room below its last row while rows above are hidden" $
       map ((.top) . snd) (frames Synchronized 4 [layout Clusters (offset 12) (tall 9), layout Clusters (offset 12) (doc [text "a", text "b", text "c", Line [Cursor]])])
         @?= [6, 0],
@@ -121,7 +130,8 @@ frameCases =
 -- height. After each frame the host is what painting that frame's window
 -- on a fresh host gives: its cells, its cursor, and its text with the
 -- scrollback, which so stays empty. The window is the grid's rows from its
--- top, as many as fit, and holds the grid's cursor.
+-- top, as many as fit, and holds the grid's cursor and the rows below it
+-- that the grid reaches, as many as fit with it.
 framesShowPaint :: Property
 framesShowPaint =
   forAll genCase $ \(mode, sync, cols, height, ds) ->
@@ -129,6 +139,7 @@ framesShowPaint =
         fs = frames sync (fromIntegral height) gs
      in cover 5 (any ((> 0) . (.top) . snd) fs) "a window below the grid's top"
           . cover 20 (any (\(b, _) -> b == "") (drop 1 fs)) "a frame that sends nothing"
+          . cover 5 (any (\g -> g.reach > 0 && any (\p -> p.row + 1 >= fromIntegral height) g.cursor) gs) "a box below a cursor on the screen's last row or lower"
           . cover 20 (length gs > 2) "three frames or more"
           $ conjoin
             [ ioProperty $ do
@@ -150,6 +161,7 @@ framesShowPaint =
         rowsOf w == take (fromIntegral height) (drop (fromIntegral r.top) (rowsOf g))
           && length w.rows == min (fromIntegral height) (length g.rows)
           && isJust w.cursor == isJust g.cursor
+          && all (\p -> p.row + min g.reach (fromIntegral height - 1) < r.top + fromIntegral height) g.cursor
 
 genCase :: Gen (WidthMode, Sync, Word16, Word16, [Doc])
 genCase = do
