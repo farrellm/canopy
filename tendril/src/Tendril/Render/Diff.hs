@@ -5,8 +5,9 @@
 -- window drawn before it. "Tendril.Term.Output" turns the changes into VT.
 --
 -- The live region is never taller than the screen. A grid taller than it is
--- shown through a window as high as the screen, holding the cursor's row,
--- which moves only when the cursor would leave it ('scroll').
+-- shown through a window as high as the screen, holding the cursor's row
+-- and as much of a box below it as fits, which moves only as far as the
+-- cursor and that box need or a grid that shrank fills it ('scroll').
 module Tendril.Render.Diff
   ( -- * Windows
     scroll,
@@ -58,7 +59,9 @@ scroll height top g = min reaches (n - min h n)
 -- | Cells to draw: from a column of a row of the window, its cells in
 -- order, and then, if 'erase', the rest of the row erased in the plain
 -- style. A change never starts on a wide glyph's tail or ends between a
--- wide glyph and its tail, and erases only from a column before the last.
+-- wide glyph and its tail, and erases only when its cells end before the
+-- last column, so never after a pending wrap (it may erase the last column
+-- itself, from a cursor moved there).
 data Change = Change
   { -- | The row, from the window's first.
     row :: Word,
