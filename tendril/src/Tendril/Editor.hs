@@ -74,7 +74,7 @@ import Tendril.Edit.Motion (Motion (..))
 import Tendril.Edit.Register (Register (..))
 import Tendril.Edit.Selection (Selection (..), region)
 import Tendril.Edit.Undo (Time, Undoable, edit, interrupted, millis, reselect, undoable)
-import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), Mods (..), follow, key, typed, withCtrl)
+import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), Mods (..), follow, key, withCtrl)
 import Tendril.Render.Style (Style)
 import Tendril.Term.Input (InputEvent (..), KeyAction (..), KeyEvent (..), keyText)
 import Tendril.Text.Buffer (Buffer, BufferUnit (..), clusterEnd, clustersBefore, clustersFrom, fromText, isEmpty, lineEnd, lineStart)
@@ -416,7 +416,8 @@ editor km =
 -- dropped. Besides the commands, the editor has these keys of its own:
 --
 -- * C-c interrupts: 'Interrupt', and an empty input.
--- * C-d on an empty input ends it ('EndInput'), whatever it is bound to.
+-- * C-d on an empty input ends it ('EndInput'), where it is bound to
+--   @'Delete' 'NextCluster'@ (as in the Emacs keymap).
 -- * A @'Move' 'LineUp'@ on the first line recalls the previous history
 --   entry, and a @'Move' 'LineDown'@ on the last the next, since they would
 --   not move.
@@ -448,6 +449,9 @@ host p t e s = case e of
 onKey :: Plugins -> Time -> KeyEvent -> EditorState app -> (EditorState app, [Request app])
 onKey p t e s
   | e.action == Release = (s, [])
+  -- A modifier pressed on its own (kitty's report-all-keys) is part of the
+  -- next chord, so it neither ends a prefix nor answers a pending argument.
+  | Modifier _ <- e.chord.key = (s, [])
   | Just a <- s.edAwait = argument a
   | e.chord == control 'c' = (fresh s, [Interrupt])
   | otherwise = case s.edKeys of
@@ -460,16 +464,17 @@ onKey p t e s
   where
     done = s {edAwait = Nothing}
     argument = \case
-      Quoted -> maybe (editorCommand done, []) (\c -> command p t Nothing (Insert (T.singleton c)) done) (quoted e.chord)
-      NameRegister use -> case T.unpack <$> typed e.chord of
+      Quoted -> maybe (editorCommand done, []) (\c -> command p t Nothing (Insert (T.singleton c)) done) (quoted e)
+      NameRegister use -> case T.unpack <$> keyText e of
         Just [c] ->
           command p t Nothing (case use of StoreInRegister -> CopyToRegister (Register c); InsertFromRegister -> InsertRegister (Register c)) done
         _ -> (editorCommand done, [])
 
--- | The character a quoted insert inserts for a chord: the one it types, or
--- the control character it stands for (C-j a line feed, Tab a tab).
-quoted :: KeyChord -> Maybe Char
-quoted c
+-- | The character a quoted insert inserts for a key: the one it types
+-- ('keyText', so a shifted symbol too), or the control character it stands
+-- for (C-j a line feed, Tab a tab).
+quoted :: KeyEvent -> Maybe Char
+quoted e
   | c.mods.alt || c.mods.super = Nothing
   | c.mods.ctrl = case c.key of
       Char ch
@@ -478,14 +483,16 @@ quoted c
         | isAsciiLower ch -> Just (chr (ord ch - 0x60))
         | ch >= 'A' && ch <= '_' -> Just (chr (ord ch - 0x40))
       _ -> Nothing
+  | Just (ch, _) <- T.uncons =<< keyText e = Just ch
   | c.mods.shift = Nothing
   | otherwise = case c.key of
-      Char _ -> fst <$> (T.uncons =<< typed c)
       Tab -> Just '\t'
       Enter -> Just '\r'
       Escape -> Just '\ESC'
       Backspace -> Just '\DEL'
       _ -> Nothing
+  where
+    c = e.chord
 
 -- | A command, from a chord if a key ran it.
 command :: Plugins -> Time -> Maybe KeyChord -> Command app m -> EditorState app -> (EditorState app, [Request app])
@@ -557,7 +564,11 @@ answer p t a s = case a of
   Validated r v -> case s.edHold of
     Just (Hold r' held)
       | r == r' ->
-          let (s', rs) = settle s (decide p t v s {edHold = Nothing})
+          -- An answer during the hold ('Edited', 'Recalled') may have
+          -- changed the text since: then this validity is not its, and the
+          -- validator is asked again about the text there is now.
+          let v' = if current r then v else p.validate s.revision s.state.buffer
+              (s', rs) = settle s (decide p t v' s {edHold = Nothing})
            in foldl' replay (s', rs) held
     _ -> (s, [])
   Recalled q es -> case s.edBrowse of

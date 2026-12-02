@@ -31,8 +31,8 @@ against a libghostty terminal by `Test.Tendril.Render` (M2.9); and the diff with
   `Offset 'Grapheme`: a grapheme offset is counted from the buffer's start. Find boundaries with
   `Tendril.Text.Buffer`'s `clustersFrom`, `clustersBefore`, `floorBoundary` and `ceilingBoundary`,
   which segment from nearby. Never call a `'Grapheme` conversion, `toText` of the whole buffer, or
-  `boundaries` of it on a keystroke's path. `EditState` is abstract, and only `apply` and `restore` move the
-  cursor and anchor. After an edit it moves them forward (insertion) or back (deletion) to a
+  `boundaries` of it on a keystroke's path. `EditState` is abstract, and only `apply`, `restore` and `setSelection`
+  move the cursor and anchor. After an edit it moves them forward (insertion) or back (deletion) to a
   boundary.
 - **Did a command change the text?** Compare `EditState`'s `version`, never the buffers (that is
   `O(n)`). `apply`, `restore` and `withBuffer` move it. Undo goes through `Tendril.Edit.Undo`'s

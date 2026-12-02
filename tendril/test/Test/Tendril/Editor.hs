@@ -26,7 +26,7 @@ import Tendril.Editor
     millis,
     step,
   )
-import Tendril.Keymap (Key (..), KeyChord, bind, key, withAlt, withCtrl)
+import Tendril.Keymap (Key (..), KeyChord, ModifierKey (..), bind, key, withAlt, withCtrl)
 import Tendril.Keymap.Emacs (emacs)
 import Tendril.Term.Input (InputEvent (..), keyEvent)
 import Tendril.Text.Units (offset)
@@ -133,6 +133,23 @@ tests =
         text (fst (run defaultPlugins [Host (Paste "a\r\nb\rc")] start)) @?= "a\nb\nc",
       testCase "C-q inserts the next key's character" $
         text (fst (run defaultPlugins [c 'q', c 'j', c 'q', key' Tab, c 'q', key' (Char 'a')] start)) @?= "\n\ta",
+      testCase "a modifier pressed alone neither ends a prefix nor answers C-q" $ do
+        let shift = key' (Modifier LeftShift)
+        text (fst (run defaultPlugins [c 'q', shift, c 'j'] start)) @?= "\n"
+        let (s, rs) = run defaultPlugins (typing "ab" <> [c 'x', shift, c 'e']) start
+        filter (\case EditExternally {} -> True; _ -> False) rs @?= [EditExternally s.revision "ab"],
+      testCase "a Validated after the text changed in the hold asks again" $ do
+        let calls _ b = if toText b == "new" then Invalid (Diag Nothing "no") else NotReady
+            p = defaultPlugins {validate = calls}
+            (s1, rs1) = run p (typing "ab" <> [c 'x', c 'e', key' Enter]) start
+            r = s1.revision
+        assertBool "holds" s1.holding
+        eRev <- case [r' | EditExternally r' _ <- rs1] of
+          [r'] -> pure r'
+          other -> fail (show other)
+        let s2 = fst (step p (millis 0) (Answer (Edited eRev "new")) s1)
+            (s3, rs3) = step p (millis 0) (Answer (Validated r Complete)) s2
+        (text s3, s3.diagnostic, filter isSubmit rs3) @?= ("new", Just (Diag Nothing "no"), []),
       testCase "registers: C-x r s and C-x r i name the register with the next key" $ do
         let keys =
               typing "ab"
