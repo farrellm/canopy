@@ -70,7 +70,7 @@ module Tendril.Editor
   )
 where
 
-import Data.Char (isAsciiLower, isSpace)
+import Data.Char (isSpace)
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
@@ -79,7 +79,7 @@ import Tendril.Edit.Motion (Motion (..))
 import Tendril.Edit.Register (Register (..))
 import Tendril.Edit.Selection (Selection (..), region)
 import Tendril.Edit.Undo (Time, Undoable, carrying, edit, interrupted, millis, reselect, undoable)
-import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), Mods (..), follow, key, withCtrl)
+import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), controlChar, follow, key, withCtrl)
 import Tendril.Render.Style (Style)
 import Tendril.Term.Input (InputEvent (..), KeyAction (..), KeyEvent (..), keyText)
 import Tendril.Text.Buffer (Buffer, BufferUnit (..), clusterEnd, clustersBefore, clustersFrom, fromText, isEmpty, lineEnd, lineStart)
@@ -497,27 +497,9 @@ registerCommand = \case
 
 -- | The character a quoted insert inserts for a key: the one it types
 -- ('keyText', so a shifted symbol too), or the control character it stands
--- for (C-j a line feed, Tab a tab).
+-- for ('controlChar': C-j a line feed, Tab a tab).
 quoted :: KeyEvent -> Maybe Char
-quoted e
-  | c.mods.alt || c.mods.super = Nothing
-  | c.mods.ctrl = case c.key of
-      Char ch
-        | ch == ' ' || ch == '@' -> Just '\NUL'
-        | ch == '?' -> Just '\DEL'
-        | isAsciiLower ch -> Just (chr (ord ch - 0x60))
-        | ch >= 'A' && ch <= '_' -> Just (chr (ord ch - 0x40))
-      _ -> Nothing
-  | Just (ch, _) <- T.uncons =<< keyText e = Just ch
-  | c.mods.shift = Nothing
-  | otherwise = case c.key of
-      Tab -> Just '\t'
-      Enter -> Just '\r'
-      Escape -> Just '\ESC'
-      Backspace -> Just '\DEL'
-      _ -> Nothing
-  where
-    c = e.chord
+quoted e = (fst <$> (T.uncons =<< keyText e)) <|> controlChar e.chord
 
 -- | A command.
 command :: Plugins -> Time -> Command app m -> EditorState app -> (EditorState app, [Request app])

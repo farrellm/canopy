@@ -48,6 +48,7 @@ module Tendril.Keymap
     withShift,
     withSuper,
     typed,
+    controlChar,
     describe,
 
     -- * Tries
@@ -69,7 +70,7 @@ module Tendril.Keymap
   )
 where
 
-import Data.Char (GeneralCategory (Surrogate), generalCategory, isAsciiUpper, isControl, isUpper, toLower, toUpper)
+import Data.Char (GeneralCategory (Surrogate), generalCategory, isAsciiLower, isAsciiUpper, isControl, isUpper, toLower, toUpper)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
@@ -292,6 +293,38 @@ typed (KeyChord k m) = case k of
     | not (m.ctrl || m.alt || m.shift || m.super || isControl c || generalCategory c == Surrogate) ->
         Just (T.singleton c)
   _ -> Nothing
+
+-- | The control character a chord stands for, the inverse of 'chord' on
+-- them: every C0 control and DEL comes back from its chord. Besides, ctrl
+-- with a capital or @[@ stands for its letter's control, C-\@ for NUL and
+-- C-? for DEL, as in a legacy terminal. Shift is ignored with ctrl, and
+-- alt or super makes it no control character.
+--
+-- >>> controlChar (key (Char '\SOH'))
+-- Just '\SOH'
+-- >>> controlChar (key Tab)
+-- Just '\t'
+-- >>> controlChar (withCtrl (key (Char '?')))
+-- Just '\DEL'
+-- >>> controlChar (key (Char 'a'))
+-- Nothing
+controlChar :: KeyChord -> Maybe Char
+controlChar (KeyChord k m)
+  | m.alt || m.super = Nothing
+  | m.ctrl = case k of
+      Char c
+        | c == ' ' || c == '@' -> Just '\NUL'
+        | c == '?' -> Just '\DEL'
+        | isAsciiLower c -> Just (toEnum (fromEnum c - 0x60))
+        | c >= 'A' && c <= '_' -> Just (toEnum (fromEnum c - 0x40))
+      _ -> Nothing
+  | m.shift = Nothing
+  | otherwise = case k of
+      Tab -> Just '\t'
+      Enter -> Just '\r'
+      Escape -> Just '\ESC'
+      Backspace -> Just '\DEL'
+      _ -> Nothing
 
 -- | A chord in Emacs's notation: @C-@ for ctrl, @M-@ for alt, @S-@ for
 -- shift and @s-@ for super, in Emacs's order, then the key. Emacs reads
