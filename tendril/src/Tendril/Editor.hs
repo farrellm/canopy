@@ -73,7 +73,7 @@ import Tendril.Edit.Command (Command (..), EditState, RegisterUse (..), editStat
 import Tendril.Edit.Motion (Motion (..))
 import Tendril.Edit.Register (Register (..))
 import Tendril.Edit.Selection (Selection (..), region)
-import Tendril.Edit.Undo (Time, Undoable, edit, interrupted, millis, reselect, undoable)
+import Tendril.Edit.Undo (Time, Undoable, carrying, edit, interrupted, millis, reselect, undoable)
 import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), Mods (..), follow, key, withCtrl)
 import Tendril.Render.Style (Style)
 import Tendril.Term.Input (InputEvent (..), KeyAction (..), KeyEvent (..), keyText)
@@ -623,7 +623,7 @@ browse n b s
     target = b.shown + n + maybe 0 snd b.asked
     show' i
       | i == b.shown = s {edUndo = interrupted s.edUndo, edBrowse = Just b}
-      | i == 0 = (newTree (interrupted b.draft) s) {edBrowse = Just b {shown = 0}}
+      | i == 0 = (newTree (interrupted (carrying s.state b.draft)) s) {edBrowse = Just b {shown = 0}}
       | otherwise = case Seq.lookup (i - 1) b.entries of
           Just e -> (newTree (undoable (withBuffer (fromText e) s.state)) s) {edBrowse = Just b {shown = i}}
           Nothing -> s {edBrowse = Just b}

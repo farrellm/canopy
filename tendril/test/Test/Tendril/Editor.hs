@@ -129,6 +129,18 @@ tests =
           [WantHistory q] -> pure q
           other -> fail (show other)
         text (fst (step defaultPlugins (millis 0) (Answer (Recalled q (map HistoryEntry ["a", "b", "c"]))) s1)) @?= "b",
+      testCase "history: a copy made while browsing is still there back in the input" $ do
+        let (s1, rs1) = run defaultPlugins (typing "dr" <> [m 'p']) start
+        q <- case filter isHistory rs1 of
+          [WantHistory q] -> pure q
+          other -> fail (show other)
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "two"])) s1)
+            -- Copy the entry (M-w) and store it in register q, neither of
+            -- which changes its text, then go back to the input and put
+            -- both in.
+            browsing = [c ' ', c 'a', m 'w', c 'e', c ' ', c 'a', c 'x', key' (Char 'r'), key' (Char 's'), key' (Char 'q')]
+            back = [m 'n', c 'y', c 'x', key' (Char 'r'), key' (Char 'i'), key' (Char 'q')]
+        text (fst (run defaultPlugins (browsing <> back) s2)) @?= "drtwotwo",
       testCase "a paste's line breaks are line feeds" $
         text (fst (run defaultPlugins [Host (Paste "a\r\nb\rc")] start)) @?= "a\nb\nc",
       testCase "C-q inserts the next key's character" $

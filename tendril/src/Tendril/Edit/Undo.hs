@@ -41,6 +41,7 @@ module Tendril.Edit.Undo
     edit,
     interrupted,
     reselect,
+    carrying,
 
     -- * Moving in the tree
     undo,
@@ -53,7 +54,7 @@ where
 import Data.IntMap.Strict qualified as IntMap
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
-import Tendril.Edit.Command (Command (..), EditState, Snapshot, apply, interrupt, restore, setSelection, snapshot)
+import Tendril.Edit.Command (Command (..), EditState, Snapshot, apply, interrupt, restore, setSelection, snapshot, withClipboard)
 import Tendril.Edit.Motion (Motion (..))
 import Tendril.Edit.Selection (Selection)
 import Tendril.Text.Grapheme (clusters)
@@ -165,6 +166,13 @@ interrupted u = u {undoState = interrupt u.undoState, undoOpen = Nothing}
 -- the editor's commands the next edit will not join the last step.
 reselect :: Selection -> Undoable -> Undoable
 reselect sel u = u {undoState = setSelection sel u.undoState, undoOpen = Nothing}
+
+-- | The tree with another state's kill ring and registers in its state
+-- ('Tendril.Edit.Command.withClipboard'), for the input the editor puts back
+-- after browsing history: its steps hold only text and cursors, so they keep
+-- what browsing left too.
+carrying :: EditState -> Undoable -> Undoable
+carrying from u = u {undoState = withClipboard from u.undoState}
 
 -- | Back to before the current step, and the cursor to where it was then.
 -- At the start, the state is only 'interrupted'.

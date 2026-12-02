@@ -1316,7 +1316,8 @@ after skipping some (`historyPage`, 64, at a time), and names the revision brows
 an answer for browsing that has ended is dropped. A move past the entries recalled waits for the
 answer and is made when it comes. Browsing ends when the text changes by anything else; a motion in
 a recalled entry keeps it, so `Move LineUp` from its first line recalls the next one back. Moving on
-past the newest entry puts back the input browsing started over, with its undo tree.
+past the newest entry puts back the input browsing started over, with its undo tree, and with the
+kill ring and registers as browsing left them, so a copy made from an entry can be yanked there.
 
 **`NotReady` is for a validator whose state is behind the buffer**, as canopy's tree is while a
 parse is out (§9.1). On `AcceptOrNewline` the editor then asks for `WantValidity` at that revision

@@ -30,6 +30,7 @@ module Tendril.Edit.Command
     EditState,
     editState,
     withBuffer,
+    withClipboard,
     apply,
     interrupt,
     setSelection,
@@ -214,6 +215,16 @@ editState b = EditState b (collapsed (extent b)) Nothing emptyKillRing emptyRegi
 -- version goes on counting.
 withBuffer :: Buffer -> EditState -> EditState
 withBuffer b s = (editState b) {stateKillRing = s.stateKillRing, stateRegisters = s.stateRegisters, stateVersion = s.stateVersion + 1}
+
+-- | The first state with the second's kill ring and registers, and the
+-- rest its own (the input history browsed over, put back as browsing left
+-- them). The text is unchanged, so the version is too.
+--
+-- >>> k = apply (Kill PrevWord) (editState "ab cd")
+-- >>> fmap (\s -> (s.buffer, current s.killRing)) (withClipboard <$> k <*> pure (editState "x"))
+-- Just ("x",Just "cd")
+withClipboard :: EditState -> EditState -> EditState
+withClipboard from s = s {stateKillRing = from.stateKillRing, stateRegisters = from.stateRegisters}
 
 -- | The state after an editing command; or 'Nothing' for a command that is
 -- not an edit: undo and redo ("Tendril.Edit.Undo"'s), and the editor's
