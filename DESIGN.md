@@ -1184,7 +1184,7 @@ holds that neither coercion nor binding a `'ViNormal` command into the Emacs key
   for `$EDITOR`, and Helix's `M-<up>`/`M-<down>` for structural selection. Up and C-p are `Move
   LineUp`, Down and C-n `Move LineDown`; on the first line, or the last, where they do not move, the
   editor recalls history instead (M2.11), as prompt_toolkit and reedline do, and M-p and M-n always
-  recall it. C-d is `DeleteOrEndInput`, readline's `delete-char-or-eof`: it deletes on, and on an
+  recall it. Whether that becomes commands a keymap binds is D-deferred-14. C-d is `DeleteOrEndInput`, readline's `delete-char-or-eof`: it deletes on, and on an
   empty input the editor ends input instead (D40); C-c interrupts, and is the editor's, not a command (M2.11). Registers' commands and
   a quoted insert read their argument from the next key, which a trie of commands cannot say, so
   they are `AskRegister` (C-x r s, C-x r i) and `QuotedInsert` (C-q), and the editor reads the key
@@ -3103,6 +3103,7 @@ input; a per-session toggle hides them.
 | D-deferred-11 | Accept any libghostty-vt `1.y.z` with `y` at least the pin's minor at run time, making `UnknownEnum` a reachable, documented error | A distribution package of libghostty-vt that canopy should link dynamically |
 | D-deferred-12 | Pin Hackage's `index-state` in `cabal.project`, so that the build plan moves only by a commit (§2.8) | CI failing on a commit that changed nothing, because of a new Hackage release |
 | D-deferred-13 | How `Tendril.Text.Buffer` converts to and from `Offset 'Grapheme` without segmenting the whole buffer each time (§5.3): cached cluster boundaries, invalidated from an edit's position, or a cluster count kept in the rope's metric | **Answered 2026-11-15** (D34): neither. The conversion stays whole-buffer (144–151 ms on 1 MiB), and nothing per keystroke makes it. The editor keeps code point offsets on boundaries and segments from a nearby place where segmenting can resume, at 0.4–52 µs an edit or motion on 1 MiB (§12.3) |
+| D-deferred-14 | Whether "up, or history on the first line" (and down on the last) becomes commands a keymap binds (`LineUpOrHistory`, `LineDownOrHistory`), as ending input did (D40), instead of the editor recalling history whenever `Move LineUp` or `Move LineDown` would not move (§5.4, §5.8) | M6.1's vi keymap, or M6.2's user keybindings: a keymap that wants `Move LineUp` to stay put on the first line (vi's `k` in normal mode), or one that wants history on another key |
 
 ---
 

@@ -747,6 +747,8 @@ lists: each feature in them is a CR of its own.
 
 - `Tendril.Keymap.Vi`, `ViNormal`/`ViInsert` commands, cursor shape per mode; tree-sitter text
   objects (`textobjects.scm`) from canopy.
+- Answers D-deferred-14: whether `k` and `j` in normal mode recall history at the first and last
+  line, as `Move LineUp` and `Move LineDown` do in the editor now, or a keymap binds that.
 
 ### M6.2 Helix keymap and user keybindings
 
