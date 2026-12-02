@@ -6,7 +6,7 @@ module Test.Tendril.Keymap (tests) where
 
 import Data.Char (isControl)
 import Data.List (partition)
-import Tendril.Keymap (Conflict (..), Key (..), KeyChord, Lookup (..), Mods (..), bind, chord, conflicts, describe, emptyTrie, key, keymap, keymapWithConflicts, noMods, printableStarts, toBindings, typed, walk, withAlt, withCtrl, withShift, withSuper)
+import Tendril.Keymap (Conflict (..), Key (..), KeyChord, Lookup (..), Mods (..), bind, chord, conflicts, controlChar, describe, emptyTrie, key, keymap, keymapWithConflicts, noMods, printableStarts, toBindings, typed, walk, withAlt, withCtrl, withShift, withSuper)
 import Test.QuickCheck (Gen, choose, conjoin, counterexample, forAll, listOf, (.&&.), (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase, (@?), (@?=))
@@ -16,7 +16,9 @@ tests :: TestTree
 tests =
   testGroup
     "Tendril.Keymap"
-    [ testProperty "a sequence just bound is bound to its value" $
+    [ testCase "every C0 control and DEL comes back from its chord" $
+        [c | c <- ['\NUL' .. '\US'] <> ['\DEL'], controlChar (key (Char c)) /= Just c] @?= [],
+      testProperty "a sequence just bound is bound to its value" $
         forAll genBindings $ \bs ->
           forAll genSeq $ \ks ->
             walk (toList ks) (bind ks 'v' (keymap bs)) === Bound 'v',

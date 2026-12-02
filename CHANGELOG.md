@@ -313,6 +313,22 @@ Written as changes land, not at release (DESIGN.md §2.9).
     box below the cursor, which `scroll` keeps in the window with the cursor's row, as many as fit
     (regression 53, DESIGN.md §5.6).
 - `tendril-bench` gains a `Render` group, `frame` on a 160×50 screen (DESIGN.md §12.3).
+- The editor core (M2.11, DESIGN.md §5.5, §5.8, D39, D40): `Tendril.Editor`'s `step`, one pure
+  function from an input (a host event or an answer) and the editor's state to its next state and
+  its requests, with `Plugins` and their defaults (no highlighting, every input complete, brackets
+  for structural selection). An answer for any revision but the current one is dropped; after
+  `NotReady`, host input and the answers that change the text are held and replayed in order when
+  `Validated` arrives. A `Revision` pairs the edit state's version with a count of undo trees, so
+  recalling history and returning to the input never reuse one. History is browsed by paged
+  queries; C-c interrupts, C-d ends an empty input, and up and down past the first and last lines
+  recall history. `Command` gains `DeleteOrEndInput` (C-d in the Emacs keymap), `QuotedInsert` and
+  `AskRegister`, which read the next key (bound to C-q, C-x r s and C-x r i), and `ReplaceAll`, for
+  the external editor's answer; `Tendril.Edit.Command` gains `setSelection`,
+  `Tendril.Edit.Undo` `reselect`, and `Tendril.Keymap` `controlChar`, `chord`'s inverse on the
+  control characters, which C-q inserts, and `Tendril.Edit.Motion` `onFirstLine` and `onLastLine`,
+  where `LineUp` and `LineDown` stay and the editor recalls history instead. `tendril-test` gains `Test.Tendril.Editor`: unit cases with no
+  thread, and properties over random sessions that revisions only grow, that one revision is one
+  text, and that a stale hint is dropped.
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
   restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the

@@ -6,6 +6,7 @@ import Test.Tendril.Edit.Command qualified
 import Test.Tendril.Edit.KillRing qualified
 import Test.Tendril.Edit.Mode qualified
 import Test.Tendril.Edit.Undo qualified
+import Test.Tendril.Editor qualified
 import Test.Tendril.Keymap qualified
 import Test.Tendril.Keymap.Emacs qualified
 import Test.Tendril.Render qualified
@@ -35,6 +36,7 @@ main =
         Test.Tendril.Edit.Command.tests,
         Test.Tendril.Edit.Mode.tests,
         Test.Tendril.Edit.Undo.tests,
+        Test.Tendril.Editor.tests,
         Test.Tendril.Keymap.tests,
         Test.Tendril.Keymap.Emacs.tests,
         Test.Tendril.Term.Input.tests,

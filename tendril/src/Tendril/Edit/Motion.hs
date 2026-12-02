@@ -7,6 +7,8 @@ module Tendril.Edit.Motion
   ( Motion (..),
     Target (..),
     target,
+    onFirstLine,
+    onLastLine,
   )
 where
 
@@ -84,6 +86,8 @@ target b goal x = \case
      in Target (maybe (extent b) fst (listToMaybe rest)) Nothing
   LineStart -> Target (lineStart b x) Nothing
   LineEnd -> Target (floorBoundary b (lineEnd b x)) Nothing
+  -- The guards are 'onFirstLine' and 'onLastLine', with the line's start
+  -- and end kept for the move (a property holds them together).
   LineUp
     | start == offset 0 -> Target x goal
     | otherwise -> vertical (lineStart b (before start))
@@ -110,6 +114,26 @@ target b goal x = \case
        in fromMaybe e (starts !!? fromIntegral column)
     before o = offset (fromOffset o - 1)
     after o = offset (fromOffset o + 1)
+
+-- | Whether a position is on the text's first line, where 'LineUp' does not
+-- move.
+--
+-- >>> onFirstLine "ab\ncd" (offset 2)
+-- True
+-- >>> onFirstLine "ab\ncd" (offset 3)
+-- False
+onFirstLine :: Buffer -> Offset 'CodePoint -> Bool
+onFirstLine b x = lineStart b x == offset 0
+
+-- | Whether a position is on the text's last line, where 'LineDown' does not
+-- move.
+--
+-- >>> onLastLine "ab\ncd" (offset 2)
+-- False
+-- >>> onLastLine "ab\ncd" (offset 3)
+-- True
+onLastLine :: Buffer -> Offset 'CodePoint -> Bool
+onLastLine b x = lineEnd b x == extent b
 
 -- | Whether a cluster is part of a word: it starts with a letter or a digit.
 isWord :: (Offset 'CodePoint, Text) -> Bool

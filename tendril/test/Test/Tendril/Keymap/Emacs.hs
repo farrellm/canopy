@@ -3,7 +3,7 @@
 -- do.
 module Test.Tendril.Keymap.Emacs (tests) where
 
-import Tendril.Edit.Command (Command (..))
+import Tendril.Edit.Command (Command (..), RegisterUse (..))
 import Tendril.Edit.Motion (Motion (..))
 import Tendril.Keymap (Key (..), KeyChord, Lookup (..), conflicts, describe, key, printableStarts, toBindings, walk, withAlt, withCtrl, withShift)
 import Tendril.Keymap.Emacs (bindings, emacs)
@@ -33,6 +33,7 @@ tests =
                 ([withShift (key ArrowRight)], Select NextCluster),
                 ([c ' '], SetMark),
                 ([key Backspace], Delete PrevCluster),
+                ([c 'd'], DeleteOrEndInput),
                 ([c 'k'], Kill LineEnd),
                 ([withAlt (key Backspace)], Kill PrevWord),
                 ([c 'y'], Yank),
@@ -43,7 +44,10 @@ tests =
                 ([c '?'], Redo),
                 ([key Enter], AcceptOrNewline),
                 ([withAlt (key Enter)], ForceNewline),
-                ([c 'x', c 'e'], EditExternal)
+                ([c 'x', c 'e'], EditExternal),
+                ([c 'q'], QuotedInsert),
+                ([c 'x', key (Char 'r'), key (Char 's')], AskRegister StoreInRegister),
+                ([c 'x', key (Char 'r'), key (Char 'i')], AskRegister InsertFromRegister)
               ]
           ],
       testCase "C-x waits for the next chord" $

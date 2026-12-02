@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), and M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30). M2 has
-started: M2.1–M2.10 are done. Steps
+started: M2.1–M2.11 are done. Steps
 are numbered `M<n>.<k>`
 and are in dependency order within a milestone.
 
@@ -276,7 +276,7 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
   prefix is pending. The Emacs keymap
   binds every command that exists. Up and C-p are `Move LineUp`, and M2.11's editor recalls
   history when one does not move, on the first line (M-p and M-n always do). C-d is `Delete
-  NextCluster`, and M2.11's editor ends input on it when the input is empty; C-c is the editor's,
+  NextCluster` (M2.11 makes it `DeleteOrEndInput`, D40, on which the editor ends an empty input); C-c is the editor's,
   not a command. Registers' commands
   and a quoted insert take the next key as an argument, so they wait for M2.11. Tab's menu and
   C-r's search come with their widgets in M2.12. **Done.**
@@ -374,6 +374,19 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
   (§5.5, §5.8, D25), its `EditState` and undo tree held as `Tendril.Edit.Undo`'s `Undoable`. Pure: it comes before the widgets and the driver, which are built over it.
 - Tests, with no thread: an answer for an old revision is dropped; after a `NotReady`, later input
   is held and replayed in order when `Validated` arrives.
+- `Revision` is the edit state's `version` paired with a count of the undo trees started (one per
+  input, per history entry recalled, and per return to the input browsed over), since a return puts
+  back an older version (D39); a property drives random sessions, history included, and holds that
+  revisions only grow and one revision is one text, and that a hint for any earlier revision is
+  dropped. History is browsed by paged `HistoryQuery`s (64 entries) named by the revision browsing
+  started at; a move past the entries recalled waits for the answer. The editor's keys are in
+  `step`: C-c (`Interrupt`), C-d on an empty input (`EndInput`), up and down past the first and
+  last line (history). `Request` gains `EndInput`, `Interrupt` and a revision on
+  `EditExternally`, answered by `Edited` (one undo step, `ReplaceAll`). The commands M2.6 left
+  for the editor arrive: `QuotedInsert` (C-q) and `AskRegister` (C-x r s, C-x r i) read the next
+  key. `Invalid` keeps the input and shows its reason until the text changes; the default
+  `enclosing` is the nearest brackets. `Plugins` take tendril's `Buffer`, not `text-rope`'s
+  `Rope`. **Done.**
 
 ### M2.12 T3 widgets
 
@@ -734,6 +747,8 @@ lists: each feature in them is a CR of its own.
 
 - `Tendril.Keymap.Vi`, `ViNormal`/`ViInsert` commands, cursor shape per mode; tree-sitter text
   objects (`textobjects.scm`) from canopy.
+- Answers D-deferred-14: whether `k` and `j` in normal mode recall history at the first and last
+  line, as `Move LineUp` and `Move LineDown` do in the editor now, or a keymap binds that.
 
 ### M6.2 Helix keymap and user keybindings
 
