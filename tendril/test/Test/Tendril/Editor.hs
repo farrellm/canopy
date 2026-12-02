@@ -121,28 +121,21 @@ tests =
       testCase "history: an answer for browsing that has ended is dropped" $ do
         let (s1, rs1) = run defaultPlugins [m 'p'] (fst (run defaultPlugins (typing "a") start))
             s2 = fst (run defaultPlugins (typing "b") s1)
-        case filter isHistory rs1 of
-          [WantHistory q] -> text (fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "old"])) s2)) @?= "ab"
-          other -> fail (show other),
+        q <- historyQuery rs1
+        text (fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "old"])) s2)) @?= "ab",
       testCase "history: a motion in a recalled entry goes on browsing" $ do
         let (s1, rs1) = run defaultPlugins [m 'p'] start
-        q <- case filter isHistory rs1 of
-          [WantHistory q] -> pure q
-          other -> fail (show other)
+        q <- historyQuery rs1
         let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "x\ny", HistoryEntry "z"])) s1)
             (s3, rs3) = run defaultPlugins [key' ArrowUp, key' ArrowUp] s2
         (text s2, text s3, filter isHistory rs3) @?= ("x\ny", "z", []),
       testCase "history: moves owed while a query is out are made when it is answered" $ do
         let (s1, rs1) = run defaultPlugins [m 'p', m 'p'] start
-        q <- case filter isHistory rs1 of
-          [WantHistory q] -> pure q
-          other -> fail (show other)
+        q <- historyQuery rs1
         text (fst (step defaultPlugins (millis 0) (Answer (Recalled q (map HistoryEntry ["a", "b", "c"]))) s1)) @?= "b",
       testCase "history: a copy made while browsing is still there back in the input" $ do
         let (s1, rs1) = run defaultPlugins (typing "dr" <> [m 'p']) start
-        q <- case filter isHistory rs1 of
-          [WantHistory q] -> pure q
-          other -> fail (show other)
+        q <- historyQuery rs1
         let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "two"])) s1)
             -- Copy the entry (M-w) and store it in register q, neither of
             -- which changes its text, then go back to the input and put
@@ -158,7 +151,7 @@ tests =
         let shift = key' (Modifier LeftShift)
         text (fst (run defaultPlugins [c 'q', shift, c 'j'] start)) @?= "\n"
         let (s, rs) = run defaultPlugins (typing "ab" <> [c 'x', shift, c 'e']) start
-        filter (\case EditExternally {} -> True; _ -> False) rs @?= [EditExternally s.revision "ab"],
+        filter isExternal rs @?= [EditExternally s.revision "ab"],
       testCase "a Validated after the text changed in the hold asks again" $ do
         let calls _ b = if toText b == "new" then Invalid (Diag Nothing "no") else NotReady
             p = defaultPlugins {validate = calls}
@@ -185,7 +178,7 @@ tests =
             sel s = (s.state.cursor, s.state.selection.anchor)
             up = withAlt (key ArrowUp)
             down = withAlt (key ArrowDown)
-            states = scanl (\s k -> fst (run defaultPlugins [Host (Key (keyEvent k))] s)) s1 [up, up, up, down, down]
+            states = scanl (\s k -> fst (run defaultPlugins [chordI k] s)) s1 [up, up, up, down, down]
         map sel states
           @?= [ (offset 6, Nothing),
                 (offset 8, Just (offset 5)),
@@ -197,7 +190,7 @@ tests =
       testCase "the external editor's text replaces the input, as one step to undo" $ do
         let (s1, rs1) = run defaultPlugins (typing "ab" <> [c 'x', c 'e']) start
             r = s1.revision
-        filter (\case EditExternally {} -> True; _ -> False) rs1 @?= [EditExternally r "ab"]
+        filter isExternal rs1 @?= [EditExternally r "ab"]
         let s2 = fst (step defaultPlugins (millis 0) (Answer (Edited r "new")) s1)
         text s2 @?= "new"
         text (fst (run defaultPlugins [c '_'] s2)) @?= "ab"
@@ -219,7 +212,7 @@ tests =
       testProperty "an answer for any earlier revision is dropped" $
         forAll genSession $ \is ->
           let seen = session is
-              final = fst (finalState is)
+              final = fst (drive is)
               hinted r = (fst (step defaultPlugins (millis 0) (Answer (Hinted r (Just (Hint "h")))) final)).hint
            in conjoin [counterexample (show r) (hinted r === final.hint) | (r, _) <- seen, r /= final.revision]
     ]
@@ -250,9 +243,16 @@ m = chordI . withAlt . key . Char
 typing :: Text -> [EditorInput]
 typing = map (key' . Char) . toString
 
-isSubmit, isHistory :: Request app -> Bool
+isSubmit, isHistory, isExternal :: Request app -> Bool
 isSubmit = \case Submit _ -> True; _ -> False
 isHistory = \case WantHistory _ -> True; _ -> False
+isExternal = \case EditExternally {} -> True; _ -> False
+
+-- | The one history query among requests.
+historyQuery :: [Request app] -> IO HistoryQuery
+historyQuery rs = case [q | WantHistory q <- rs] of
+  [q] -> pure q
+  other -> fail (show other)
 
 isHistoryKey :: EditorInput -> Bool
 isHistoryKey i = i `elem` [key' ArrowUp, key' ArrowDown, m 'p', m 'n']
@@ -281,9 +281,6 @@ historyEntries = ["entry " <> show i <> if even i then "" else "\nline" | i <- [
 -- answering each history query at once.
 session :: [EditorInput] -> [(Revision, Text)]
 session = snd . drive
-
-finalState :: [EditorInput] -> (Ed, ())
-finalState is = (fst (drive is), ())
 
 drive :: [EditorInput] -> (Ed, [(Revision, Text)])
 drive = go start [] . zip [0 :: Word64, 300 ..]

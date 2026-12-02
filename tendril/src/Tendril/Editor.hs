@@ -455,7 +455,7 @@ host p t e s = case e of
   Reply _ -> (s, [])
   Unknown _ -> (s, [])
   where
-    lineFeeds = T.replace "\r" "\n" . T.replace "\r\n" "\n"
+    lineFeeds = T.map (\ch -> if ch == '\r' then '\n' else ch) . T.replace "\r\n" "\n"
 
 -- | A key event.
 onKey :: Plugins -> Time -> KeyEvent -> EditorState app -> (EditorState app, [Request app])
@@ -479,8 +479,14 @@ onKey p t e s
       Quoted -> maybe (editorCommand done, []) (\c -> command p t Nothing (Insert (T.singleton c)) done) (quoted e)
       NameRegister use -> case T.unpack <$> keyText e of
         Just [c] ->
-          command p t Nothing (case use of StoreInRegister -> CopyToRegister (Register c); InsertFromRegister -> InsertRegister (Register c)) done
+          command p t Nothing (registerCommand use (Register c)) done
         _ -> (editorCommand done, [])
+
+-- | What a register named for 'AskRegister' is used for.
+registerCommand :: RegisterUse -> Register -> Command app m
+registerCommand = \case
+  StoreInRegister -> CopyToRegister
+  InsertFromRegister -> InsertRegister
 
 -- | The character a quoted insert inserts for a key: the one it types
 -- ('keyText', so a shifted symbol too), or the control character it stands
@@ -521,7 +527,7 @@ command p t ch cmd s0 = settle s0 $ case cmd of
     edited (s', rs) = (if s'.revision /= s0.revision then s' {edBrowse = Nothing} else s', rs)
     other = \case
       Delete NextCluster | ch == Just (control 'd') && isEmpty buffer -> (s, [EndInput])
-      AcceptOrNewline -> decide p t (p.validate s0.revision buffer) s
+      AcceptOrNewline -> decide t (p.validate s0.revision buffer) s
       ExpandSelection -> expand
       ShrinkSelection -> case s0.edExpanded of
         sel : rest -> (s {edUndo = reselect sel s.edUndo, edExpanded = rest}, [])
@@ -543,7 +549,7 @@ command p t ch cmd s0 = settle s0 $ case cmd of
             Just r'
               | r' /= r && r'.start <= r.start && r.end <= r'.end ->
                   (s {edUndo = reselect (Selection r'.end (Just r'.start)) s.edUndo, edExpanded = sel : s0.edExpanded}, [])
-            _ -> (s {edUndo = reselect sel s.edUndo, edExpanded = s0.edExpanded}, [])
+            _ -> (editorCommand s0, [])
 
 -- | An editing command, run on the undo tree; one that is the editor's is
 -- only an interruption ('command' handles each before this).
@@ -556,8 +562,8 @@ editorCommand :: EditorState app -> EditorState app
 editorCommand s = s {edUndo = interrupted s.edUndo}
 
 -- | What 'AcceptOrNewline' does, as the validator says.
-decide :: Plugins -> Time -> Validity -> EditorState app -> (EditorState app, [Request app])
-decide _ t v s = case v of
+decide :: Time -> Validity -> EditorState app -> (EditorState app, [Request app])
+decide t v s = case v of
   Complete ->
     let txt = toText s.state.buffer
      in (fresh s, [Record (HistoryEntry txt) | not (T.all isSpace txt)] <> [Submit txt])
@@ -580,7 +586,7 @@ answer p t a s = case a of
           -- changed the text since: then this validity is not its, and the
           -- validator is asked again about the text there is now.
           let v' = if current r then v else p.validate s.revision s.state.buffer
-              (s', rs) = settle s (decide p t v' s {edHold = Nothing})
+              (s', rs) = settle s (decide t v' s {edHold = Nothing})
            in foldl' replay (s', rs) held
     _ -> (s, [])
   Recalled q es -> case s.edBrowse of
@@ -618,44 +624,37 @@ history dir s = browse (case dir of Older -> 1; Newer -> -1) b s
 browse :: Int -> Browse -> EditorState app -> (EditorState app, [Request app])
 browse n b s
   | target > loaded && not b.exhausted =
-      let waiting q = s' {edBrowse = Just b {shown = loaded, asked = Just (q, target - loaded)}}
-          s' = show' loaded
+      let waiting q = show' loaded (Just (q, target - loaded))
        in case b.asked of
             Just (q, _) -> (waiting q, [])
             Nothing ->
               let q = HistoryQuery {from = b.origin, skip = fromIntegral loaded, limit = historyPage}
                in (waiting q, [WantHistory q])
-  | otherwise =
-      let i = max 0 (min loaded target)
-          s' = show' i
-       in (s' {edBrowse = (\b' -> b' {asked = second (const 0) <$> b.asked}) <$> s'.edBrowse}, [])
+  | otherwise = (show' (max 0 (min loaded target)) (second (const 0) <$> b.asked), [])
   where
     loaded = Seq.length b.entries
     -- Where the moves owed, and this one, lead.
     target = b.shown + n + maybe 0 snd b.asked
-    show' i
-      | i == b.shown = s {edUndo = interrupted s.edUndo, edBrowse = Just b}
-      | i == 0 = (newTree (interrupted (carrying s.state b.draft)) s) {edBrowse = Just b {shown = 0}}
-      | otherwise = case Seq.lookup (i - 1) b.entries of
-          Just e -> (newTree (undoable (withBuffer (fromText e) s.state)) s) {edBrowse = Just b {shown = i}}
-          Nothing -> s {edBrowse = Just b}
+    -- Entry @i@ shown, with a query out as @q@ says.
+    show' i q = case tree i of
+      Just s' -> s' {edBrowse = Just b {shown = i, asked = q}}
+      Nothing -> s {edBrowse = Just b {asked = q}}
+    tree i
+      | i == b.shown = Just s {edUndo = interrupted s.edUndo}
+      | i == 0 = Just (newTree (interrupted b.draft) s)
+      | otherwise = (\e -> newTree (undoable (withBuffer (fromText e) s.state)) s) <$> Seq.lookup (i - 1) b.entries
 
 -- | The editor with another undo tree in place of its own: the revision
--- moves on to the next count of trees.
+-- moves on to the next count of trees, and the kill ring and registers
+-- carry over, since they belong to the editor, not to one input.
 newTree :: Undoable -> EditorState app -> EditorState app
-newTree u s = s {edUndo = u, edTrees = s.edTrees + 1, edExpanded = []}
+newTree u s = s {edUndo = carrying s.state u, edTrees = s.edTrees + 1, edExpanded = []}
 
 -- | The editor with an empty input, as after a submission or an
 -- interruption: the kill ring and the registers stay.
 fresh :: EditorState app -> EditorState app
 fresh s =
-  (newTree (undoable (withBuffer mempty s.state)) (resetKeys s))
-    { edHold = Nothing,
-      edBrowse = Nothing,
-      edHint = Nothing,
-      edCompletions = Nothing,
-      edDiagnostic = Nothing
-    }
+  clearAnswers (newTree (undoable (withBuffer mempty s.state)) (resetKeys s)) {edHold = Nothing, edBrowse = Nothing}
 
 -- | The keymap back at its start, with no argument awaited.
 resetKeys :: EditorState app -> EditorState app
@@ -667,9 +666,13 @@ settle :: EditorState app -> (EditorState app, [Request app]) -> (EditorState ap
 settle s0 (s, rs)
   | s.revision == s0.revision = (s, rs)
   | otherwise =
-      ( s {edHint = Nothing, edCompletions = Nothing, edDiagnostic = Nothing},
+      ( clearAnswers s,
         rs <> [WantHint s.revision s.state.buffer s.state.cursor | not (isEmpty s.state.buffer)]
       )
+
+-- | The editor without the answers and the reason about its text.
+clearAnswers :: EditorState app -> EditorState app
+clearAnswers s = s {edHint = Nothing, edCompletions = Nothing, edDiagnostic = Nothing}
 
 -- | A letter with ctrl.
 control :: Char -> KeyChord

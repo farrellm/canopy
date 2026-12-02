@@ -74,7 +74,8 @@ against a libghostty terminal by `Test.Tendril.Render` (M2.9); and the diff with
   `Request`s answered by `Answer`s, and an answer about the text is dropped unless its `Revision`
   is the current one. A revision must only grow and name one text: anything that swaps the undo
   tree (a new input, a history entry, the return to the draft) goes through `newTree`, which counts
-  it (D39); `Test.Tendril.Editor`'s property catches a swap that does not.
+  it (D39) and carries the kill ring and registers into it; `Test.Tendril.Editor`'s property
+  catches a swap that does not.
 - Screen goldens are in `test/golden/render/`, written with `--accept` and read before they are
   committed; their `cells` section shows widths, which the plain text cannot.
 - **Benchmarks** (§12.3) are `tendril-bench`, in `bench/Bench/**`. CI gates their allocation

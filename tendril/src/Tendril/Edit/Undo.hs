@@ -168,9 +168,9 @@ reselect :: Selection -> Undoable -> Undoable
 reselect sel u = u {undoState = setSelection sel u.undoState, undoOpen = Nothing}
 
 -- | The tree with another state's kill ring and registers in its state
--- ('Tendril.Edit.Command.withClipboard'), for the input the editor puts back
--- after browsing history: its steps hold only text and cursors, so they keep
--- what browsing left too.
+-- ('Tendril.Edit.Command.withClipboard'), for every tree the editor swaps
+-- in (a new input, a history entry, the input put back after browsing): its
+-- steps hold only text and cursors, so they keep the clipboard as it is.
 carrying :: EditState -> Undoable -> Undoable
 carrying from u = u {undoState = withClipboard from u.undoState}
 
