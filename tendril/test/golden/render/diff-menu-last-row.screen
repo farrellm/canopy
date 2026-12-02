@@ -1,0 +1,15 @@
+screen
+out 5
+> x.lo
+      lower
+      lookup
+cells
+0 111.1
+1 1.1111
+2 ......11111
+3 ......111111
+styles
+1 0-1 bold fg=2
+2 11 bg=8
+cursor
+1 6

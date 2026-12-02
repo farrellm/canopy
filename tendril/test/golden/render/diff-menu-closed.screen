@@ -1,0 +1,10 @@
+screen
+earlier
+> x.lower
+cells
+0 1111111
+1 1.1111111
+styles
+1 0-1 bold fg=2
+cursor
+1 9

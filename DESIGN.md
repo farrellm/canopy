@@ -1348,7 +1348,8 @@ data Surface = Surface
   never joins the cell before (a `Prepend` and the `x` after it are two cells, though one cluster);
   a cluster's leading zero-width code points have no cell and are dropped; nothing joins at column
   0, so one column wide a cluster keeps only its first code point; a cluster is placed by its width
-  as it arrives, so one that is wide until a VS15 makes it narrow wraps from the last column; a
+  as it arrives, so one that is wide until a VS15 makes it narrow wraps from the last column, and
+  elsewhere leaves the cell after it blank in its style and link (regression 51, M2.10); a
   stray VS15 or VS16 is kept in no cell. Without the mode, zero-width code points join the cell
   before, but a variation selector only one whose first code point is `Extended_Pictographic` and
   not `Emoji_Modifier_Base`. And a glyph joins to the cell before it, a space included (a spacing
@@ -1361,18 +1362,36 @@ data Surface = Surface
   (its URI as `linkUri` has it, everything outside bytes 32 to 126 percent-encoded, which is how
   `grid` holds it, since the host keeps it so), trailing blank plain cells erased with `EL` rather
   than written (never from the last column, which a pending wrap would erase), rows joined by CR LF,
-  and the cursor moved to the grid's and shown, or hidden. M2.10 adds the diff and 2026 around it.
+  and the cursor moved to the grid's and shown, or hidden.
 - **The live region is never taller than the screen** (M2.10). A grid taller than the rows below
   the region's top would scroll its first rows into the host's scrollback, out of the cursor's
   reach, so every redraw would leave a stale copy there and the cursor would land too low. `paint`
-  requires a grid that fits; the diff takes the screen's height and draws a window of the grid
-  that high, holding the cursor's row, and its offset is renderer state beside the previous grid,
-  moved only when the cursor would leave the window, as prompt_toolkit and reedline do. Layout does
-  not know the screen's height. A box anchored at a row past the grid's last starts on the row
-  below it, so a grid has at most its lines' rows and its boxes' (regression 48).
-- `Diff` compares the new grid with the previous one and emits the minimal VT; `Output` emits it
-  wrapped in synchronized-output mode (2026) when the host supports it, so the user never sees a half
-  frame.
+  requires a grid that fits; a frame takes the screen's height and draws a window of the grid
+  that high (`Grid.window`), holding the cursor's row. `Diff.scroll` places it: its first row is
+  kept from the last frame and moved only as far as the cursor needs, as prompt_toolkit and
+  reedline do, then up as far as a grid that shrank needs to fill the window. The cursor needs
+  the rows of a box below it too (a completion menu), as many as fit with its own row: layout
+  records them as the grid's `reach` (`Grid.reaching`), so a menu below a prompt on the screen's
+  last row moves the window down to show it rather than being cut off (regression 53). Layout
+  does not know the screen's height. A box anchored at a row past the grid's last starts on the row below it, so
+  a grid has at most its lines' rows and its boxes' (regression 48).
+- **A frame sends what changed** (M2.10). `Diff` is T4 and pure, and emits no bytes: `changes`
+  compares the new window with the last, row by row, and gives each changed row's cells from its
+  first differing cell to its last, split where more than four cells between are unchanged, a
+  changed wide glyph always with its tail (regression 50) and a cluster wide until a VS15 with the
+  cell after it, which the host blanks (regression 51), and the row's trailing plain blanks
+  erased with `EL` rather than drawn. A row the last window lacked, or every row if the width or
+  width mode changed, is drawn whole. `Output`'s `frame` turns the changes into VT over a `Region`,
+  the window last drawn and where the host's cursor is: rows the region has reached are reached
+  by `CUU`/`CUD` (or a newline or two to the first column), and a row below them by newlines,
+  which scroll the host; columns by `CR`, `CUF` and `CUB`, from a column it does not know after a
+  pending wrap by `CR` first. Rows the last window had below the new one's are erased with `ED`.
+  Every change is drawn from the plain style back to it, so a frame leaves the host's style and
+  link reset, and the first frame resets them as `paint` does. A frame is wrapped in synchronized
+  output (2026) when the host supports it, so the user never sees half of one; without it the
+  cursor is hidden while the frame draws. A frame that changes nothing sends nothing. A grid is
+  laid out at the host's width: what a resize does to the rows already drawn is the driver's to
+  handle (M2.13, M2.14).
 - **Committing above the live region** is erase-live-region, print commit, redraw live region; this is
   reedline's "external printer" and is how canopy shows child output that arrives *while the user is
   typing* (§8.3).
@@ -2591,8 +2610,17 @@ A complete terminal emulator available as a library is a test asset as much as a
   width mode and painted on a fresh terminal, reads back as the grid, cell for cell, and its cursor.
   It found every rule of libghostty-vt's `print` in §5.6 (M2.9); a run of 600,000 cases then
   passed, and each CI run checks 10,000.
-- **Diff correctness, as a property**: for random pairs of grids, rendering A, then the diff A→B,
-  produces the same ghostty screen as rendering B from scratch.
+- **Diff correctness, as a property**: for random sequences of grids, each like the one before
+  (typing, a menu opening or closing, a line replaced) and some taller than the screen, drawing
+  each frame over the last produces the same ghostty screen as painting the last frame's window
+  from scratch: the same cells, the same cursor, and the same text, so nothing reached the
+  scrollback (M2.10, `Test.Tendril.Render.Diff`). The text is compared without trailing
+  whitespace, since a blank drawn as a space and a cell never written look alike but the formatter
+  ends a screen at either. It found that a wide glyph whose text changed while its tail stayed
+  equal was drawn without the tail in the span, so the cursor's column was miscounted
+  (regression 50), and that the host blanks the cell after a cluster wide until a VS15 in the
+  cluster's style, which `paint` always covers and a span did not (regression 51). 200,000 cases
+  then passed; each CI run checks 10,000.
 - **Input decoder roundtrip**: random key and mouse events under random keyboard-protocol modes are
   encoded by libghostty and decoded by tendril; the event must come back equal. A generated text
   key carries its unshifted character, as a platform's events do: ghostty's Kitty encoder finds a
@@ -2838,6 +2866,27 @@ end takes 10–19 µs and allocates 38 KB, down from 56–58 KB. After 5,000 cha
 60–64 µs and allocates 315 KB, down from 416 KB. The other commands are unchanged, and the baseline
 was regenerated for this.
 
+**Frames (M2.10)**, `tendril-bench`'s `Render` group: `frame` alone, the grids laid out beforehand,
+of a REPL session 160 columns wide on a screen 50 rows high, 200 lines of it through a window. The
+frame is unchanged, one cell typed, a new prompt that moves the window down a row (every row of it
+changes), the window from nothing, or a menu of eight rows opening in a session of 30 lines. First
+figures (2026-11-30; GHC 9.12.4, one developer machine):
+
+- Unchanged: 0.3–0.35 ms and 640 KB, though it sends nothing; one cell typed: 0.35–0.4 ms and
+  684 KB; a menu: 0.29 ms and 528 KB. Nearly all of it is comparing the window's rows with the
+  last's, which `Seq`'s `Eq` does through two lists of cells, about 80 bytes a cell.
+- Scrolled a row: 1.4 ms and 3.9 MB; from nothing: 0.9–1.2 ms and 2.7 MB, the cost of drawing
+  every cell. Either is well inside the 4 ms of §12.1's keystroke-to-frame budget.
+
+The unchanged frame's 640 KB was looked at (2026-11-30). Ticky sees about 20 KB of it in tendril's
+own code; the rest is in `containers`, uncounted: `Seq`'s `==` compares two rows through a list of
+each, about 80 bytes a cell over the window's 8,000. It is short-lived (270 bytes copied), and
+the alternatives measured were no better. Comparing in place by `Seq.index` allocated 16 KB but
+took 1.05 ms rather than 0.3, each index a walk down the tree. A `zipWith` of the two `toList`s,
+or one list folded against the other with `foldr`, allocated 538 KB in the same time: `Seq`'s
+`foldr` builds a closure per element whatever consumes it. So `==` stays. Rows in an array, or a
+per-row fingerprint from layout, would remove it; neither is worth a change of `Grid` yet.
+
 ---
 
 ## 13. Milestones
@@ -2907,7 +2956,7 @@ reading the pinned sources. A ✗ changed the design, in the section named.
 | `text-rope` keeps UTF-16 metrics | ✓ `Data.Text.Mixed.Rope` | §5.3 |
 | `text-rope` splits a large text in time logarithmic in its length | ✗ 2026-11-15, 0.3: `fromText` makes one chunk of the whole text, and a split walks its chunk to the offset, so an edit near the end of a 1 MiB paste took up to 8 ms; tendril builds its ropes in chunks of 4,096 code points (D34, M2.4) | §5.3, §12.3 |
 | libghostty-vt segments grapheme clusters by UAX #29 | ✗ 2026-11-15, 1.0.0: two tailorings (an emoji modifier continues only a modifier base; a stray VS15 or VS16 is invisible to the rules), which tendril copies; a probe agreed on a million generated texts with controls left out, whose clusters the header leaves unspecified (M2.2) | §5.3, D33 |
-| libghostty-vt's `print` draws a text's grapheme clusters, as its segmenter finds them, in cells of their widths | ✗ 2026-11-19, 1.0.0, by its source and the painted-grid property: a code point below U+0100 never joins the cell before; a cluster's leading zero-width code points are dropped; one column wide nothing joins; a cluster wide until a VS15 wraps from the last column; a stray variation selector is kept in no cell, and without mode 2027 one after anything but a non-modifier-base pictograph; a glyph joins any cell before it it segments with, a blank's space included. tendril's layout and grid model each (M2.9) | §5.6, D38 |
+| libghostty-vt's `print` draws a text's grapheme clusters, as its segmenter finds them, in cells of their widths | ✗ 2026-11-19, 1.0.0, by its source and the painted-grid property: a code point below U+0100 never joins the cell before; a cluster's leading zero-width code points are dropped; one column wide nothing joins; a cluster wide until a VS15 wraps from the last column, and elsewhere blanks the cell after it in its style (found by M2.10's diff property); a stray variation selector is kept in no cell, and without mode 2027 one after anything but a non-modifier-base pictograph; a glyph joins any cell before it it segments with, a blank's space included. tendril's layout and grid model each (M2.9), and the diff redraws the blanked cell (M2.10) | §5.6, D38 |
 | `unicode-data` provides grapheme-break and width data | ✗ neither, in 0.9.0, and nothing else on Hackage does without ICU; tendril generates its own tables | §5.3 |
 | libghostty-vt's encoders can produce what tendril's decoder reads, so they can be its oracle | ✓ 2026-11-18, 1.0.0: every key encoding the decoder reads (legacy, SS3 and the keypad, modifyOtherKeys, kitty under all 32 flag sets), and SGR and SGR-pixel mouse reports, except media keys, the context-menu key under kitty and buttons 10 and 11, which it never sends (M2.8) | §5.7, §11.2 |
 | unicode.org's UCD files at libghostty-vt's Unicode version are the ones it builds from, and a width rule computed from them agrees with `codepointWidth` | ✓ 2026-11-14, libghostty-vt 1.0.0: its uucode's 18.0.0 copies have the sums the generator pins, and a probe of the generated `width` against `codepointWidth` agreed on all 1,114,112 code points (M2.1; `tendril-test` checks every code point, M2.3) | §5.3 |
