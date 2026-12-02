@@ -1187,7 +1187,8 @@ holds that neither coercion nor binding a `'ViNormal` command into the Emacs key
   recall it. C-d is `Delete NextCluster`, and on an empty input the editor ends input instead, as
   readline does; C-c interrupts, and is the editor's, not a command (M2.11). Registers' commands and
   a quoted insert read their argument from the next key, which a trie of commands cannot say, so
-  they wait for the editor; Tab's menu and C-r's search wait for their widgets (M2.12).
+  they are `AskRegister` (C-x r s, C-x r i) and `QuotedInsert` (C-q), and the editor reads the key
+  (M2.11); Tab's menu and C-r's search wait for their widgets (M2.12).
 
 **T1 applies the edits** (M2.4). `Tendril.Edit.Command.apply :: Command app m -> EditState -> Maybe
 EditState` runs the commands that change the text, the cursor, the selection, the kill ring or the
@@ -1202,6 +1203,9 @@ list, the edit commands are:
   region.
 - `YankPop`.
 - `CopyToRegister` and `InsertRegister`, for Emacs's registers, which vi's will share.
+- `ReplaceAll`, the whole text replaced (the external editor's answer, M2.11). `AskRegister` and
+  `QuotedInsert` are the editor's, which reads their argument key; structural selection puts its
+  range in place with `setSelection`, which moves each end outward onto a boundary.
 
 A kill straight after a kill joins its kill-ring entry, at the end going forward and at the start
 going back. `KillSelection` never joins one: every kill ends the selection, and every command that
@@ -1258,39 +1262,46 @@ The editor is one pure function (§5.8), and its plug-in points are of two kinds
 
 ```haskell
 data Plugins = Plugins
-  { highlight :: Revision -> Rope -> Spans
-  , validate  :: Revision -> Rope -> Validity
-  , enclosing :: Rope -> Range 'CodePoint -> Maybe (Range 'CodePoint)
+  { highlight :: Revision -> Buffer -> Spans
+  , validate  :: Revision -> Buffer -> Validity
+  , enclosing :: Buffer -> Range 'CodePoint -> Maybe (Range 'CodePoint)
   }
 
 data Validity = Complete | Incomplete Indent | Invalid Diag | NotReady
 ```
+
+(`Buffer` is tendril's rope, §5.3; `toRope` gives `text-rope`'s, for tree-sitter's reader.)
 
 **The slow ones are requests**, which `step` returns as data and the application answers later, with
 an input:
 
 ```haskell
 data Request app
-  = WantCompletion Revision Rope (Offset 'CodePoint)  -- answered by Completed
-  | WantHint       Revision Rope (Offset 'CodePoint)  -- answered by Hinted
-  | WantValidity   Revision Rope                      -- after NotReady; answered by Validated
-  | WantHistory    HistoryQuery                       -- answered by Recalled
+  = WantCompletion Revision Buffer (Offset 'CodePoint)  -- answered by Completed
+  | WantHint       Revision Buffer (Offset 'CodePoint)  -- answered by Hinted
+  | WantValidity   Revision Buffer                      -- after NotReady; answered by Validated
+  | WantHistory    HistoryQuery                         -- answered by Recalled
   | Record         HistoryEntry
   | Submit         Text
-  | RunApp         app                                -- an App command (§5.4)
-  | EditExternally Rope
-  -- …
+  | EndInput                                            -- C-d on an empty input
+  | Interrupt                                           -- C-c
+  | RunApp         app                                  -- an App command (§5.4)
+  | EditExternally Revision Buffer                      -- answered by Edited
 
 data Answer
   = Completed Revision CompletionList
   | Hinted    Revision (Maybe Hint)
   | Validated Revision Validity
   | Recalled  HistoryQuery [HistoryEntry]
+  | Edited    Revision Text
 ```
 
-**Slow plug-ins never block typing.** A `Revision` is a counter incremented on every buffer change
-(`EditState`'s `version`, §5.4),
-and an answer whose revision is older than the buffer's is dropped (reedline lists exactly this as
+**Slow plug-ins never block typing.** A `Revision` names a text: `EditState`'s `version` (§5.4),
+which moves on every change of the buffer, paired with a count of the undo trees the editor has
+started (one per input, per history entry recalled, and per return from history to the input it
+browsed over), since a tree starts its own state and a return puts back an older version (D39). So
+revisions only grow, and two states with one revision have one text, which a property holds. An
+answer whose revision is not the buffer's is dropped (reedline lists exactly this as
 unsolved). The drop is a comparison inside `step`, so the rule is tested as a pure function, with
 no thread. **No signature carries an `Async`**: tendril depends on `effectful-core` alone (§2.7),
 and an application with one event queue (§1.4) wants an answer as an event, not as a handle
@@ -1299,6 +1310,13 @@ something must wait on.
 Highlighting is required to be fast and synchronous; canopy meets that with incremental tree-sitter
 and layers slow semantic highlighting on top asynchronously (§9.1). The application makes the
 `Plugins` for each `step` from its own state: canopy's close over the current input's tree.
+
+**History is browsed a page at a time** (M2.11, D39). `HistoryQuery` asks for the newest entries
+after skipping some (`historyPage`, 64, at a time), and names the revision browsing started at, so
+an answer for browsing that has ended is dropped. A move past the entries recalled waits for the
+answer and is made when it comes. Browsing ends when the text changes by anything else; a motion in
+a recalled entry keeps it, so `Move LineUp` from its first line recalls the next one back. Moving on
+past the newest entry puts back the input browsing started over, with its undo tree.
 
 **`NotReady` is for a validator whose state is behind the buffer**, as canopy's tree is while a
 parse is out (§9.1). On `AcceptOrNewline` the editor then asks for `WantValidity` at that revision
@@ -1480,7 +1498,25 @@ data EditorInput = Host InputEvent | Answer Answer     -- §5.7, §5.5
 ```
 
 Everything the editor does is in it: keymaps, commands, the menu and hint widgets, dropping a stale
-answer, the hold after a `NotReady` (§5.5). The renderer is a second pure function, from an
+answer, the hold after a `NotReady` (§5.5). Built in M2.11 (`Tendril.Editor`, D39), before the
+widgets, which M2.12 adds to it:
+
+- A chord follows the keymap's trie: a binding runs, a prefix waits (`s.pending`), and a sequence
+  bound to nothing is dropped. With no prefix pending, a chord bound to nothing inserts what its
+  event types (`keyText`). A release does nothing.
+- The editor's keys: C-c interrupts (`Interrupt`, and an empty input); C-d on an empty input ends it
+  (`EndInput`); a `Move LineUp` on the first line and a `Move LineDown` on the last recall history.
+- `AcceptOrNewline` asks `validate`: `Complete` submits (`Record`, unless the input is blank, then
+  `Submit`) and starts an empty input, keeping the kill ring and registers; `Incomplete` inserts a
+  line feed and its indentation; `Invalid` keeps the input and its reason (`s.diagnostic`) until
+  the text changes; `NotReady` holds (§5.5).
+- `QuotedInsert` (C-q) inserts the next key's character, a control character included, and
+  `AskRegister` (C-x r s, C-x r i) names its register with the next key.
+- `ExpandSelection` selects what `enclosing` gives around the selection, and `ShrinkSelection`
+  puts back the selection it replaced; the default `enclosing` is the nearest pair of brackets.
+- A paste is inserted with its line breaks made line feeds. When the text changes, the hint, the
+  completions and the diagnostic go, and a hint is asked for (`WantHint`) unless the input is empty.
+- `Edited` replaces the input as one undo step (`ReplaceAll`), when its revision is current. The renderer is a second pure function, from an
 `EditorState` to the live region's `Doc`. Canopy, which has to interleave host input with child
 output, calls both from its own `update` and view (§6.4, §8.3), and turns each `Request` into a
 `Command`.
@@ -3037,6 +3073,7 @@ input; a per-session toggle hides them.
 | D36 | A key chord has one normal form (a character key's chord is the character with shift applied; shift is applied by `chord` only to a letter with a case and kept on any other character, whose shifted form depends on the layout; Enter, Tab, Backspace and Escape are never control characters; Alt is never an ESC prefix), and no bound sequence is a prefix of another, so lookup needs no timeout and clashes are values (`conflicts`). No binding starts with a printable character, which the editor inserts, and `printableStarts` reports one that does (M2.6) | §5.4 |
 | D37 | The host-input decoder is pure and has no clock: it holds bytes that may start a longer sequence and says so (`waiting`), and the driver calls `expire` after its escape timeout, which reads them as keys (ESC is Escape, ESC before a cut sequence is alt). What bytes cannot settle the caller does (`expectCursorPosition` for `CSI 1;m R`, `setPixelMouse`), and what it cannot read is `Unknown` with its bytes, never dropped (M2.7) | §5.7 |
 | D38 | A laid-out `Grid` is what the host shows, cell for cell: it is abstract, made only by `grid`, which blanks whatever the host would draw otherwise, and the layout measures text by what libghostty-vt's `print` draws (`pieces`), which is not its segmenter's clusters. A property paints generated documents on libghostty and reads them back (M2.9) | §5.6, §11.2 |
+| D39 | A `Revision` is the edit state's `version` paired with a count of the undo trees the editor has started, since recalling history starts a tree and returning to the input puts back an older version; so revisions only grow and one revision is one text. History is browsed by paged `HistoryQuery`s named by the revision browsing started at, and a move past the entries recalled waits for the answer (M2.11) | §5.5, §5.8 |
 
 ### 15.2 Deferred
 

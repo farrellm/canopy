@@ -17,18 +17,17 @@
 --   On the first line, or the last, where they do not move, the editor
 --   recalls history instead (M2.11), as prompt_toolkit and reedline do; M-p
 --   and M-n always recall it.
--- * The registers' commands (@C-x r s@, @C-x r i@) name the register with
---   the next key, which a trie of commands cannot say, and neither can a
---   quoted insert (@C-q@); the editor's key-reading commands come with the
---   editor. Tab's completion menu and C-r's history search come with their
---   widgets (M2.12).
+-- * The registers' commands (@C-x r s@, @C-x r i@) and a quoted insert
+--   (@C-q@) read their argument from the next key, which the editor does
+--   ('AskRegister', 'QuotedInsert'). Tab's completion menu and C-r's history
+--   search come with their widgets (M2.12).
 module Tendril.Keymap.Emacs
   ( emacs,
     bindings,
   )
 where
 
-import Tendril.Edit.Command (Command (..), ModeKind (..))
+import Tendril.Edit.Command (Command (..), ModeKind (..), RegisterUse (..))
 import Tendril.Edit.Motion (Motion (..))
 import Tendril.Keymap (Key (..), KeyChord, Keymap, key, keymap, withAlt, withCtrl, withShift)
 
@@ -118,7 +117,8 @@ bindings =
              (withShift (key Enter), ForceNewline),
              (c 'j', ForceNewline),
              (m 'p', HistoryPrev),
-             (m 'n', HistoryNext)
+             (m 'n', HistoryNext),
+             (c 'q', QuotedInsert)
            ]
         -- Structural selection, on Helix's keys
         <> [ (withAlt (key ArrowUp), ExpandSelection),
@@ -127,7 +127,9 @@ bindings =
     )
     -- Behind C-x
     <> [ (c 'x' :| [key (Char 'u')], Undo),
-         (c 'x' :| [c 'e'], EditExternal)
+         (c 'x' :| [c 'e'], EditExternal),
+         (c 'x' :| [key (Char 'r'), key (Char 's')], AskRegister StoreInRegister),
+         (c 'x' :| [key (Char 'r'), key (Char 'i')], AskRegister InsertFromRegister)
        ]
   where
     c = withCtrl . key . Char

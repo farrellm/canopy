@@ -39,6 +39,7 @@ library
     Tendril.Edit.Register
     Tendril.Edit.Selection
     Tendril.Edit.Undo
+    Tendril.Editor
     Tendril.Keymap
     Tendril.Keymap.Emacs
     Tendril.Render.Diff
@@ -99,6 +100,7 @@ test-suite tendril-test
     Test.Tendril.Edit.KillRing
     Test.Tendril.Edit.Mode
     Test.Tendril.Edit.Undo
+    Test.Tendril.Editor
     Test.Tendril.Keymap
     Test.Tendril.Keymap.Emacs
     Test.Tendril.Render
@@ -120,6 +122,7 @@ test-suite tendril-test
     , base ^>=4.21.2.0
     , bytestring ^>=0.12
     , canopy-prelude
+    , containers ^>=0.7
     , effectful-core ^>=2.7.1
     , ghostty-effectful
     , QuickCheck ^>=2.19

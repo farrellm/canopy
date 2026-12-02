@@ -24,6 +24,7 @@ module Tendril.Edit.Command
   ( -- * Commands
     ModeKind (..),
     Command (..),
+    RegisterUse (..),
 
     -- * Editing
     EditState,
@@ -31,6 +32,7 @@ module Tendril.Edit.Command
     withBuffer,
     apply,
     interrupt,
+    setSelection,
 
     -- * Undoing
     Snapshot,
@@ -50,6 +52,8 @@ import Tendril.Text.Units (Offset, Range, Unit (..), fromOffset, offset, range)
 
 -- $setup
 -- >>> import Tendril.Edit.Motion (Motion (..))
+-- >>> import Tendril.Edit.Selection (Selection (..))
+-- >>> import Tendril.Text.Units (offset)
 
 -- | The kinds of mode a keymap is for. A command that only makes sense in
 -- one kind (a vi operator in normal mode) is indexed by it, and one that
@@ -99,6 +103,16 @@ data Command app (m :: ModeKind) where
   CopyToRegister :: Register -> Command app m
   -- | Insert what a register holds.
   InsertRegister :: Register -> Command app m
+  -- | Read a register's name from the next key, and then store the
+  -- selection in it or insert what it holds (the editor's, which makes the
+  -- 'CopyToRegister' or 'InsertRegister'; Emacs's @C-x r s@ and @C-x r i@).
+  AskRegister :: RegisterUse -> Command app m
+  -- | Insert the next key's character, a control character included
+  -- (the editor's; Emacs's @C-q@).
+  QuotedInsert :: Command app m
+  -- | Replace the whole text, putting the cursor at its end (an answer from
+  -- the external editor, §5.5).
+  ReplaceAll :: Text -> Command app m
   -- | Undo the last edit ("Tendril.Edit.Undo"'s, not 'apply''s).
   Undo :: Command app m
   -- | Redo the edit undone last from here ("Tendril.Edit.Undo"'s).
@@ -121,6 +135,14 @@ data Command app (m :: ModeKind) where
   App :: app -> Command app m
 
 deriving stock instance (Eq app) => Eq (Command app m)
+
+-- | What 'AskRegister' does with the register the next key names.
+data RegisterUse
+  = -- | Store the selection in it ('CopyToRegister').
+    StoreInRegister
+  | -- | Insert what it holds ('InsertRegister').
+    InsertFromRegister
+  deriving stock (Eq, Ord, Show, Enum, Bounded)
 
 deriving stock instance (Show app) => Show (Command app m)
 
@@ -233,6 +255,7 @@ apply cmd s0 = case cmd of
     _ -> s
   CopyToRegister r -> Just (maybe s (\rg -> deselected {stateRegisters = store r (slice rg b) s.stateRegisters}) selected)
   InsertRegister r -> Just (maybe s (`insert` s) (recall r s.stateRegisters))
+  ReplaceAll t -> Just (insertOver (range (offset 0) (extent b)) t s)
   Undo -> Nothing
   Redo -> Nothing
   AcceptOrNewline -> Nothing
@@ -241,6 +264,8 @@ apply cmd s0 = case cmd of
   ExpandSelection -> Nothing
   ShrinkSelection -> Nothing
   EditExternal -> Nothing
+  AskRegister _ -> Nothing
+  QuotedInsert -> Nothing
   App _ -> Nothing
   where
     b = s0.stateBuffer
@@ -280,6 +305,28 @@ apply cmd s0 = case cmd of
 -- Just "ab "
 interrupt :: EditState -> EditState
 interrupt s = s {stateGoal = Nothing, stateChain = Unchained}
+
+-- | The state with a selection put in place of its own (the editor's
+-- structural selection, §5.5), as 'interrupt' leaves it otherwise. Each end
+-- is moved onto a boundary, outward: the end nearer the start back, the
+-- other forward, and an end past the text to its end. A selection with no
+-- anchor is a cursor, moved back.
+--
+-- >>> s = setSelection (Selection (offset 1) (Just (offset 3))) (editState "e\x0301\&ab")
+-- >>> (s.cursor, s.selection.anchor)
+-- (Offset 0,Just (Offset 3))
+-- >>> s' = setSelection (Selection (offset 3) (Just (offset 1))) (editState "e\x0301\&ab")
+-- >>> (s'.cursor, s'.selection.anchor)
+-- (Offset 3,Just (Offset 0))
+setSelection :: Selection -> EditState -> EditState
+setSelection sel s = (interrupt s) {stateSelection = snapped}
+  where
+    b = s.stateBuffer
+    snapped = case sel.anchor of
+      Nothing -> collapsed (floorBoundary b sel.cursor)
+      Just a
+        | a <= sel.cursor -> Selection (ceilingBoundary b sel.cursor) (Just (floorBoundary b a))
+        | otherwise -> Selection (floorBoundary b sel.cursor) (Just (ceilingBoundary b a))
 
 -- | A text and a cursor on one of its boundaries, taken together from a
 -- state, for the undo tree to put back. Read them as @p.buffer@ and

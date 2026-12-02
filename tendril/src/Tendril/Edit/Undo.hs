@@ -40,6 +40,7 @@ module Tendril.Edit.Undo
     undoable,
     edit,
     interrupted,
+    reselect,
 
     -- * Moving in the tree
     undo,
@@ -52,8 +53,9 @@ where
 import Data.IntMap.Strict qualified as IntMap
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
-import Tendril.Edit.Command (Command (..), EditState, Snapshot, apply, interrupt, restore, snapshot)
+import Tendril.Edit.Command (Command (..), EditState, Snapshot, apply, interrupt, restore, setSelection, snapshot)
 import Tendril.Edit.Motion (Motion (..))
+import Tendril.Edit.Selection (Selection)
 import Tendril.Text.Grapheme (clusters)
 
 -- $setup
@@ -156,6 +158,13 @@ edit t cmd u = case cmd of
 -- does to the state, and the next edit will not join the last step.
 interrupted :: Undoable -> Undoable
 interrupted u = u {undoState = interrupt u.undoState, undoOpen = Nothing}
+
+-- | The state with a selection put in its place
+-- ('Tendril.Edit.Command.setSelection'), for the editor's structural
+-- selection: the text is unchanged, so the tree is too, but as after any of
+-- the editor's commands the next edit will not join the last step.
+reselect :: Selection -> Undoable -> Undoable
+reselect sel u = u {undoState = setSelection sel u.undoState, undoOpen = Nothing}
 
 -- | Back to before the current step, and the cursor to where it was then.
 -- At the start, the state is only 'interrupted'.
