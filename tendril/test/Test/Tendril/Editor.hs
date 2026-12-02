@@ -100,6 +100,22 @@ tests =
         snd (run defaultPlugins [c 'd'] start) @?= [EndInput]
         text (fst (run defaultPlugins (typing "ab" <> [c 'a', c 'd']) start)) @?= "b"
         snd (run defaultPlugins [key' DeleteKey] start) @?= [],
+      testCase "a run of C-d is one step to undo, as Delete NextCluster's is" $
+        text (fst (run defaultPlugins (typing "abc" <> [c 'a', c 'd', c 'd', c '_']) start)) @?= "abc",
+      testCase "C-c while a register is named interrupts, and C-q quotes it" $ do
+        let (s, rs) = run defaultPlugins (typing "ab" <> [c 'x', key' (Char 'r'), key' (Char 'i'), c 'c']) start
+        (text s, viaNonEmpty last rs, s.pending) @?= ("", Just Interrupt, False)
+        text (fst (run defaultPlugins [c 'q', c 'c'] start)) @?= "\ETX",
+      testCase "the external editor's line breaks are line feeds" $ do
+        let (s1, rs1) = run defaultPlugins (typing "ab" <> [c 'x', c 'e']) start
+        filter isExternal rs1 @?= [EditExternally s1.revision "ab"]
+        text (fst (step defaultPlugins (millis 0) (Answer (Edited s1.revision "a\r\nb\r")) s1)) @?= "a\nb\n",
+      testCase "history: back in the input, the cursor is where it was left" $ do
+        let (s1, rs1) = run defaultPlugins (typing "ab" <> [key' ArrowDown, key' ArrowLeft, key' ArrowUp]) start
+        q <- historyQuery rs1
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "x"])) s1)
+            s3 = fst (run defaultPlugins [key' ArrowDown] s2)
+        (text s2, text s3, s3.state.cursor) @?= ("x", "ab", offset 1),
       testCase "C-c interrupts, with an empty input and a later revision" $ do
         let s1 = fst (run defaultPlugins (typing "ab" <> [c 'x']) start)
             (s2, rs) = run defaultPlugins [c 'c'] s1

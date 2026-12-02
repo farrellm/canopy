@@ -278,6 +278,7 @@ kindOf = \case
   Insert t | typed t -> Typing
   Delete PrevCluster -> DeletingBack
   Delete NextCluster -> DeletingOn
+  DeleteOrEndInput -> DeletingOn
   _ -> Single
   where
     -- One cluster, and not a line break: a key typed, not a paste.

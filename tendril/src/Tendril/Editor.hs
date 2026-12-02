@@ -262,7 +262,8 @@ data Answer
     -- when there are no more ('WantHistory').
     Recalled HistoryQuery [HistoryEntry]
   | -- | The text the external editor left, for the revision it was given
-    -- ('EditExternally'): it replaces the input, as one step to undo.
+    -- ('EditExternally'): it replaces the input, as one step to undo, with
+    -- its line breaks made line feeds.
     Edited Revision Text
   deriving stock (Eq, Show)
 
@@ -461,8 +462,10 @@ host p t e s = case e of
   Resize _ -> (s, [])
   Reply _ -> (s, [])
   Unknown _ -> (s, [])
-  where
-    lineFeeds = T.map (\ch -> if ch == '\r' then '\n' else ch) . T.replace "\r\n" "\n"
+
+-- | A text with its line breaks made line feeds.
+lineFeeds :: Text -> Text
+lineFeeds = T.map (\ch -> if ch == '\r' then '\n' else ch) . T.replace "\r\n" "\n"
 
 -- | A key event.
 onKey :: Plugins -> Time -> KeyEvent -> EditorState app -> (EditorState app, [Request app])
@@ -471,8 +474,10 @@ onKey p t e s
   -- A modifier pressed on its own (kitty's report-all-keys) is part of the
   -- next chord, so it neither ends a prefix nor answers a pending argument.
   | Modifier _ <- e.chord.key = (s, [])
-  | Just a <- s.edAwait = argument a
+  -- C-q quotes even C-c; any other key reading its argument is interrupted.
+  | Just Quoted <- s.edAwait = argument Quoted
   | interrupts (Key e) = (fresh s, [Interrupt])
+  | Just a <- s.edAwait = argument a
   | otherwise = case s.edKeys of
       Keys km at -> case follow e.chord (fromMaybe km at) of
         Bound cmd -> command p t cmd (resetKeys s)
@@ -483,7 +488,7 @@ onKey p t e s
   where
     done = s {edAwait = Nothing}
     argument = \case
-      Quoted -> maybe (editorCommand done, []) (\c -> command p t (Insert (T.singleton c)) done) (quoted e)
+      Quoted -> maybe (editorCommand done, []) (\txt -> command p t (Insert txt) done) (quoted e)
       NameRegister use -> case T.unpack <$> keyText e of
         Just [c] ->
           command p t (registerCommand use (Register c)) done
@@ -495,11 +500,11 @@ registerCommand = \case
   StoreInRegister -> CopyToRegister
   InsertFromRegister -> InsertRegister
 
--- | The character a quoted insert inserts for a key: the one it types
--- ('keyText', so a shifted symbol too), or the control character it stands
+-- | The text a quoted insert inserts for a key: what it types ('keyText',
+-- so a shifted symbol too, all of it), or the control character it stands
 -- for ('controlChar': C-j a line feed, Tab a tab).
-quoted :: KeyEvent -> Maybe Char
-quoted e = (fst <$> (T.uncons =<< keyText e)) <|> controlChar e.chord
+quoted :: KeyEvent -> Maybe Text
+quoted e = keyText e <|> (T.singleton <$> controlChar e.chord)
 
 -- | A command.
 command :: Plugins -> Time -> Command app m -> EditorState app -> (EditorState app, [Request app])
@@ -568,7 +573,7 @@ answer p t a s = case a of
   Completed r cs -> (if current r then s {edCompletions = Just cs} else s, [])
   Hinted r h -> (if current r then s {edHint = h} else s, [])
   Edited r txt
-    | current r -> command p t (ReplaceAll txt) (resetKeys s)
+    | current r -> command p t (ReplaceAll (lineFeeds txt)) (resetKeys s)
     | otherwise -> (s, [])
   -- Nothing that changes the text gets past a hold, so the held revision
   -- is still the current one.
@@ -609,7 +614,7 @@ history dir s = browse (case dir of Older -> 1; Newer -> -1) b s
 -- as there are entries, and ask for more if they run out; a move that is
 -- owed waits for the answer.
 browse :: Int -> Browse -> EditorState app -> (EditorState app, [Request app])
-browse n b s
+browse n b0 s
   | target > loaded && not b.exhausted =
       let waiting q = show' loaded (Just (q, target - loaded))
        in case b.asked of
@@ -619,6 +624,9 @@ browse n b s
                in (waiting q, [WantHistory q])
   | otherwise = (show' (max 0 (min loaded target)) (second (const 0) <$> b.asked), [])
   where
+    -- Leaving the input, browsing keeps it as it is now, so a motion made
+    -- in it since browsing started is there on the way back.
+    b = if b0.shown == 0 then b0 {draft = s.edUndo} else b0
     loaded = Seq.length b.entries
     -- Where the moves owed, and this one, lead.
     target = b.shown + n + maybe 0 snd b.asked
