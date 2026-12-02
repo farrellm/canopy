@@ -1184,8 +1184,8 @@ holds that neither coercion nor binding a `'ViNormal` command into the Emacs key
   for `$EDITOR`, and Helix's `M-<up>`/`M-<down>` for structural selection. Up and C-p are `Move
   LineUp`, Down and C-n `Move LineDown`; on the first line, or the last, where they do not move, the
   editor recalls history instead (M2.11), as prompt_toolkit and reedline do, and M-p and M-n always
-  recall it. C-d is `Delete NextCluster`, and on an empty input the editor ends input instead, as
-  readline does; C-c interrupts, and is the editor's, not a command (M2.11). Registers' commands and
+  recall it. C-d is `DeleteOrEndInput`, readline's `delete-char-or-eof`: it deletes on, and on an
+  empty input the editor ends input instead (D40); C-c interrupts, and is the editor's, not a command (M2.11). Registers' commands and
   a quoted insert read their argument from the next key, which a trie of commands cannot say, so
   they are `AskRegister` (C-x r s, C-x r i) and `QuotedInsert` (C-q), and the editor reads the key
   (M2.11); Tab's menu and C-r's search wait for their widgets (M2.12).
@@ -1203,8 +1203,9 @@ list, the edit commands are:
   region.
 - `YankPop`.
 - `CopyToRegister` and `InsertRegister`, for Emacs's registers, which vi's will share.
-- `ReplaceAll`, the whole text replaced (the external editor's answer, M2.11). `AskRegister` and
-  `QuotedInsert` are the editor's, which reads their argument key; structural selection puts its
+- `ReplaceAll`, the whole text replaced (the external editor's answer, M2.11), and
+  `DeleteOrEndInput`, which edits as `Delete NextCluster` and which the editor first checks for an
+  empty input (D40). `AskRegister` and `QuotedInsert` are the editor's, which reads their argument key; structural selection puts its
   range in place with `setSelection`, which moves each end outward onto a boundary.
 
 A kill straight after a kill joins its kill-ring entry, at the end going forward and at the start
@@ -1321,9 +1322,11 @@ kill ring and registers as browsing left them, so a copy made from an entry can 
 
 **`NotReady` is for a validator whose state is behind the buffer**, as canopy's tree is while a
 parse is out (§9.1). On `AcceptOrNewline` the editor then asks for `WantValidity` at that revision
-and **holds every later host input, in order**, until `Validated` arrives; then it decides, and
-replays what it held. So typing straight after Enter is neither lost nor applied to the wrong
-buffer, and a validator that never says `NotReady` never causes a hold. **C-c is the one input not
+and **holds every later input that could change the text, in order** (host input, and the
+`Edited` and `Recalled` answers), until `Validated` arrives; then it decides, and replays what it
+held. So the text Enter decides on is the text it was pressed on, typing straight after Enter is
+neither lost nor applied to the wrong buffer, and a validator that never says `NotReady` never
+causes a hold. `Completed` and `Hinted` are not held, since they never change the text (D40). **C-c is the one input not
 held**: it ends the hold, drops what was held and interrupts, Enter's submission included, since
 it throws the text away and so needs no verdict on it. A `Validated` that comes after is for an old
 revision and is dropped. So an application that never answers cannot freeze the editor, and C-c
@@ -1509,12 +1512,14 @@ widgets, which M2.12 adds to it:
 - A chord follows the keymap's trie: a binding runs, a prefix waits (`s.pending`), and a sequence
   bound to nothing is dropped. With no prefix pending, a chord bound to nothing inserts what its
   event types (`keyText`). A release does nothing.
-- The editor's keys: C-c interrupts (`Interrupt`, and an empty input); C-d on an empty input ends it
-  (`EndInput`); a `Move LineUp` on the first line and a `Move LineDown` on the last recall history.
+- The editor's keys and checks: C-c interrupts (`Interrupt`, and an empty input);
+  `DeleteOrEndInput` on an empty input ends it (`EndInput`); a `Move LineUp` on the first line and
+  a `Move LineDown` on the last recall history.
 - `AcceptOrNewline` asks `validate`: `Complete` submits (`Record`, unless the input is blank, then
   `Submit`) and starts an empty input, keeping the kill ring and registers; `Incomplete` inserts a
-  line feed and its indentation; `Invalid` keeps the input and its reason (`s.diagnostic`) until
-  the text changes; `NotReady` holds (§5.5).
+  line feed and its indentation, which ends browsing history, as any change of the text does;
+  `Invalid` keeps the input and its reason (`s.diagnostic`) until the text changes; `NotReady`
+  holds (§5.5).
 - `QuotedInsert` (C-q) inserts the next key's character, a control character included, and
   `AskRegister` (C-x r s, C-x r i) names its register with the next key.
 - `ExpandSelection` selects what `enclosing` gives around the selection, and `ShrinkSelection`
@@ -3079,6 +3084,7 @@ input; a per-session toggle hides them.
 | D37 | The host-input decoder is pure and has no clock: it holds bytes that may start a longer sequence and says so (`waiting`), and the driver calls `expire` after its escape timeout, which reads them as keys (ESC is Escape, ESC before a cut sequence is alt). What bytes cannot settle the caller does (`expectCursorPosition` for `CSI 1;m R`, `setPixelMouse`), and what it cannot read is `Unknown` with its bytes, never dropped (M2.7) | §5.7 |
 | D38 | A laid-out `Grid` is what the host shows, cell for cell: it is abstract, made only by `grid`, which blanks whatever the host would draw otherwise, and the layout measures text by what libghostty-vt's `print` draws (`pieces`), which is not its segmenter's clusters. A property paints generated documents on libghostty and reads them back (M2.9) | §5.6, §11.2 |
 | D39 | A `Revision` is the edit state's `version` paired with a count of the undo trees the editor has started, since recalling history starts a tree and returning to the input puts back an older version; so revisions only grow and one revision is one text. History is browsed by paged `HistoryQuery`s named by the revision browsing started at, and a move past the entries recalled waits for the answer (M2.11) | §5.5, §5.8 |
+| D40 | A hold keeps back every input that could change the text, the answers `Edited` and `Recalled` with host input, so `Validated` for the held revision is always the verdict on the text Enter was pressed on, and Enter never submits text that arrived after it. Ending input is a command, `DeleteOrEndInput` (readline's `delete-char-or-eof`), that a keymap binds, not a check on which chord ran `Delete NextCluster` (M2.11) | §5.4, §5.5, §5.8 |
 
 ### 15.2 Deferred
 

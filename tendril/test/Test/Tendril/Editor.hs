@@ -152,18 +152,31 @@ tests =
         text (fst (run defaultPlugins [c 'q', shift, c 'j'] start)) @?= "\n"
         let (s, rs) = run defaultPlugins (typing "ab" <> [c 'x', shift, c 'e']) start
         filter isExternal rs @?= [EditExternally s.revision "ab"],
-      testCase "a Validated after the text changed in the hold asks again" $ do
-        let calls _ b = if toText b == "new" then Invalid (Diag Nothing "no") else NotReady
-            p = defaultPlugins {validate = calls}
+      testCase "the external editor's answer waits for the hold, so Enter decides on the text it saw" $ do
+        let p = defaultPlugins {validate = \_ _ -> NotReady}
             (s1, rs1) = run p (typing "ab" <> [c 'x', c 'e', key' Enter]) start
             r = s1.revision
-        assertBool "holds" s1.holding
         eRev <- case [r' | EditExternally r' _ <- rs1] of
           [r'] -> pure r'
           other -> fail (show other)
         let s2 = fst (step p (millis 0) (Answer (Edited eRev "new")) s1)
-            (s3, rs3) = step p (millis 0) (Answer (Validated r Complete)) s2
-        (text s3, s3.diagnostic, filter isSubmit rs3) @?= ("new", Just (Diag Nothing "no"), []),
+        (s2.holding, text s2) @?= (True, "ab")
+        -- Submitted as it was; the held answer is then for an old input.
+        let (s3, rs3) = step p (millis 0) (Answer (Validated r Complete)) s2
+        (text s3, filter isSubmit rs3) @?= ("", [Submit "ab"]),
+      testCase "history's answer waits for the hold, and a new line ends the browsing it was for" $ do
+        let p = defaultPlugins {validate = \_ _ -> NotReady}
+            (s1, rs1) = run p (typing "if" <> [m 'p', key' Enter]) start
+            r = s1.revision
+        q <- historyQuery rs1
+        let s2 = fst (step p (millis 0) (Answer (Recalled q [HistoryEntry "old"])) s1)
+        (s2.holding, text s2) @?= (True, "if")
+        text (fst (step p (millis 0) (Answer (Validated r (Incomplete (Indent "  ")))) s2)) @?= "if\n  ",
+      testCase "an answer that cannot change the text is not held" $ do
+        let p = defaultPlugins {validate = \_ _ -> NotReady}
+            s1 = fst (run p (typing "x" <> [key' Enter]) start)
+            s2 = fst (step p (millis 0) (Answer (Hinted s1.revision (Just (Hint "h")))) s1)
+        (s2.holding, s2.hint) @?= (True, Just (Hint "h")),
       testCase "registers: C-x r s and C-x r i name the register with the next key" $ do
         let keys =
               typing "ab"

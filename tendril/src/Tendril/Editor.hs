@@ -29,10 +29,12 @@
 -- __The hold.__ On 'AcceptOrNewline' the editor asks the validator. If it
 -- says 'NotReady' (its state is behind the buffer, as canopy's syntax tree
 -- is while a parse is out), the editor requests 'WantValidity' and holds
--- every later host input, in order, until 'Validated' arrives for that
--- revision; then it decides as the answer says, and replays what it held.
--- So typing straight after Enter is neither lost nor applied to the wrong
--- buffer, and a validator that never says 'NotReady' never holds anything.
+-- every later input that could change the text (host input, and the
+-- 'Edited' and 'Recalled' answers), in order, until 'Validated' arrives for
+-- that revision; then it decides as the answer says, and replays what it
+-- held. So the text Enter decides on is the text it was pressed on, typing
+-- straight after Enter is neither lost nor applied to the wrong buffer, and
+-- a validator that never says 'NotReady' never holds anything.
 -- C-c is not held: it ends the hold, drops what was held (Enter's submission
 -- included) and interrupts, so an application that never answers cannot
 -- freeze the editor; a 'Validated' after it is for an old revision.
@@ -326,7 +328,7 @@ data EditorInput
 -- * @s.hint@, @s.completions@ and @s.diagnostic@, the answers and the
 --   validator's reason for the current revision, cleared when the text
 --   changes;
--- * @s.holding@, whether host input is held for a 'Validated';
+-- * @s.holding@, whether input is held for a 'Validated';
 -- * @s.pending@, whether a key sequence is part way through (a keymap
 --   prefix, or a command waiting for its argument key).
 data EditorState app = EditorState
@@ -351,8 +353,8 @@ data Keys app = forall m. Keys (Keymap app m) (Maybe (Keymap app m))
 -- | A command waiting for its argument key.
 data Await = Quoted | NameRegister RegisterUse
 
--- | Host input held after a 'NotReady', and the revision it waits for.
-data Hold = Hold Revision (Seq (Time, InputEvent))
+-- | Input held after a 'NotReady', and the revision it waits for.
+data Hold = Hold Revision (Seq (Time, EditorInput))
 
 -- | History being browsed: the input it started over, the entries recalled
 -- so far (newest first), which one is shown (0 for the input), and the
@@ -420,8 +422,6 @@ editor km =
 --
 -- * C-c interrupts: 'Interrupt', and an empty input. It is never held: in a
 --   hold, it ends the hold and drops what was held.
--- * C-d on an empty input ends it ('EndInput'), where it is bound to
---   @'Delete' 'NextCluster'@ (as in the Emacs keymap).
 -- * A @'Move' 'LineUp'@ on the first line recalls the previous history
 --   entry, and a @'Move' 'LineDown'@ on the last the next, since they would
 --   not move.
@@ -430,13 +430,20 @@ editor km =
 -- a mouse report, focus, a resize, a reply and an unknown sequence do
 -- nothing here; the driver handles what it needs of them.
 step :: Plugins -> Time -> EditorInput -> EditorState app -> (EditorState app, [Request app])
-step p t input s = case input of
-  Host e -> case s.edHold of
-    Just (Hold r held)
-      | interrupts e -> (fresh s, [Interrupt])
-      | otherwise -> (s {edHold = Just (Hold r (held Seq.|> (t, e)))}, [])
-    Nothing -> host p t e s
-  Answer a -> answer p t a s
+step p t input s = case s.edHold of
+  Just (Hold r held)
+    | Host e <- input, interrupts e -> (fresh s, [Interrupt])
+    | held' input -> (s {edHold = Just (Hold r (held Seq.|> (t, input)))}, [])
+  _ -> case input of
+    Host e -> host p t e s
+    Answer a -> answer p t a s
+  where
+    -- What a hold keeps back: anything that could change the text.
+    held' = \case
+      Host _ -> True
+      Answer (Edited {}) -> True
+      Answer (Recalled {}) -> True
+      Answer _ -> False
 
 -- | Whether a host input is C-c pressed, which interrupts.
 interrupts :: InputEvent -> Bool
@@ -448,7 +455,7 @@ interrupts = \case
 host :: Plugins -> Time -> InputEvent -> EditorState app -> (EditorState app, [Request app])
 host p t e s = case e of
   Key k -> onKey p t k s
-  Paste txt -> command p t Nothing (Insert (lineFeeds txt)) (resetKeys s)
+  Paste txt -> command p t (Insert (lineFeeds txt)) (resetKeys s)
   Mouse _ -> (s, [])
   Focus _ -> (s, [])
   Resize _ -> (s, [])
@@ -468,18 +475,18 @@ onKey p t e s
   | interrupts (Key e) = (fresh s, [Interrupt])
   | otherwise = case s.edKeys of
       Keys km at -> case follow e.chord (fromMaybe km at) of
-        Bound cmd -> command p t (Just e.chord) cmd (resetKeys s)
+        Bound cmd -> command p t cmd (resetKeys s)
         Prefix km' -> (s {edKeys = Keys km (Just km')}, [])
         Unbound
           | isJust at -> (resetKeys s, [])
-          | otherwise -> maybe (s, []) (\txt -> command p t Nothing (Insert txt) s) (keyText e)
+          | otherwise -> maybe (s, []) (\txt -> command p t (Insert txt) s) (keyText e)
   where
     done = s {edAwait = Nothing}
     argument = \case
-      Quoted -> maybe (editorCommand done, []) (\c -> command p t Nothing (Insert (T.singleton c)) done) (quoted e)
+      Quoted -> maybe (editorCommand done, []) (\c -> command p t (Insert (T.singleton c)) done) (quoted e)
       NameRegister use -> case T.unpack <$> keyText e of
         Just [c] ->
-          command p t Nothing (registerCommand use (Register c)) done
+          command p t (registerCommand use (Register c)) done
         _ -> (editorCommand done, [])
 
 -- | What a register named for 'AskRegister' is used for.
@@ -512,9 +519,9 @@ quoted e
   where
     c = e.chord
 
--- | A command, from a chord if a key ran it.
-command :: Plugins -> Time -> Maybe KeyChord -> Command app m -> EditorState app -> (EditorState app, [Request app])
-command p t ch cmd s0 = settle s0 $ case cmd of
+-- | A command.
+command :: Plugins -> Time -> Command app m -> EditorState app -> (EditorState app, [Request app])
+command p t cmd s0 = settle s0 $ case cmd of
   Move LineUp | lineStart buffer x == offset 0 -> history Older s0
   Move LineDown | lineEnd buffer x == extent buffer -> history Newer s0
   HistoryPrev -> history Older s0
@@ -526,7 +533,7 @@ command p t ch cmd s0 = settle s0 $ case cmd of
     -- browsing.
     edited (s', rs) = (if s'.revision /= s0.revision then s' {edBrowse = Nothing} else s', rs)
     other = \case
-      Delete NextCluster | ch == Just (control 'd') && isEmpty buffer -> (s, [EndInput])
+      DeleteOrEndInput | isEmpty buffer -> (s, [EndInput])
       AcceptOrNewline -> decide t (p.validate s0.revision buffer) s
       ExpandSelection -> expand
       ShrinkSelection -> case s0.edExpanded of
@@ -567,7 +574,9 @@ decide t v s = case v of
   Complete ->
     let txt = toText s.state.buffer
      in (fresh s, [Record (HistoryEntry txt) | not (T.all isSpace txt)] <> [Submit txt])
-  Incomplete (Indent i) -> (editWith t (Insert ("\n" <> i)) s, [])
+  -- The line break changes the text, which ends any browsing, as it does
+  -- for every command ('command').
+  Incomplete (Indent i) -> ((editWith t (Insert ("\n" <> i)) s) {edBrowse = Nothing}, [])
   Invalid d -> (editorCommand s {edDiagnostic = Just d}, [])
   NotReady -> (s {edHold = Just (Hold s.revision Seq.empty)}, [WantValidity s.revision s.state.buffer])
 
@@ -577,17 +586,13 @@ answer p t a s = case a of
   Completed r cs -> (if current r then s {edCompletions = Just cs} else s, [])
   Hinted r h -> (if current r then s {edHint = h} else s, [])
   Edited r txt
-    | current r -> command p t Nothing (ReplaceAll txt) (resetKeys s)
+    | current r -> command p t (ReplaceAll txt) (resetKeys s)
     | otherwise -> (s, [])
+  -- Nothing that changes the text gets past a hold, so the held revision
+  -- is still the current one.
   Validated r v -> case s.edHold of
     Just (Hold r' held)
-      | r == r' ->
-          -- An answer during the hold ('Edited', 'Recalled') may have
-          -- changed the text since: then this validity is not its, and the
-          -- validator is asked again about the text there is now.
-          let v' = if current r then v else p.validate s.revision s.state.buffer
-              (s', rs) = settle s (decide t v' s {edHold = Nothing})
-           in foldl' replay (s', rs) held
+      | r == r' -> foldl' replay (settle s (decide t v s {edHold = Nothing})) held
     _ -> (s, [])
   Recalled q es -> case s.edBrowse of
     Just b
@@ -603,7 +608,7 @@ answer p t a s = case a of
     _ -> (s, [])
   where
     current r = r == s.revision
-    replay (s', rs) (t', e) = second (rs <>) (step p t' (Host e) s')
+    replay (s', rs) (t', i) = second (rs <>) (step p t' i s')
 
 -- | Which way through the history.
 data Direction = Older | Newer

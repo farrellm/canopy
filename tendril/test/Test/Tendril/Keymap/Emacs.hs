@@ -33,6 +33,7 @@ tests =
                 ([withShift (key ArrowRight)], Select NextCluster),
                 ([c ' '], SetMark),
                 ([key Backspace], Delete PrevCluster),
+                ([c 'd'], DeleteOrEndInput),
                 ([c 'k'], Kill LineEnd),
                 ([withAlt (key Backspace)], Kill PrevWord),
                 ([c 'y'], Yank),

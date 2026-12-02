@@ -10,9 +10,9 @@
 -- * A printable character types itself: the editor inserts what
 --   'Tendril.Keymap.typed' gives for a chord no binding takes (§5.8), so
 --   no binding starts with one.
--- * C-d deletes on, and on an empty input the editor ends input instead,
---   as readline does; C-c interrupts, and is the editor's, not a command
---   (M2.11).
+-- * C-d is 'DeleteOrEndInput': it deletes on, and on an empty input the
+--   editor ends input instead, as readline does; C-c interrupts, and is the
+--   editor's, not a command (M2.11).
 -- * 'ArrowUp' and C-p move a line up, and 'ArrowDown' and C-n a line down.
 --   On the first line, or the last, where they do not move, the editor
 --   recalls history instead (M2.11), as prompt_toolkit and reedline do; M-p
@@ -88,7 +88,7 @@ bindings =
            ]
         -- Deleting and killing. C-u is readline's unix-line-discard, since
         -- tendril has no prefix argument.
-        <> [ (c 'd', Delete NextCluster),
+        <> [ (c 'd', DeleteOrEndInput),
              (key DeleteKey, Delete NextCluster),
              (key Backspace, Delete PrevCluster),
              (c 'h', Delete PrevCluster),

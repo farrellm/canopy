@@ -45,7 +45,7 @@ where
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
 import Tendril.Edit.KillRing (KillRing, appendKill, current, emptyKillRing, kill, prependKill, rotate)
-import Tendril.Edit.Motion (Motion, Target (..), target)
+import Tendril.Edit.Motion (Motion (..), Target (..), target)
 import Tendril.Edit.Register (Register, Registers, emptyRegisters, recall, store)
 import Tendril.Edit.Selection (Selection (..), collapsed, region)
 import Tendril.Text.Buffer (Buffer, ceilingBoundary, extent, floorBoundary, replace, slice)
@@ -111,6 +111,10 @@ data Command app (m :: ModeKind) where
   -- | Insert the next key's character, a control character included
   -- (the editor's; Emacs's @C-q@).
   QuotedInsert :: Command app m
+  -- | Delete the next cluster, or on an empty input end it (the editor's
+  -- check; readline's @delete-char-or-eof@, on C-d). As an edit it is
+  -- @'Delete' 'NextCluster'@.
+  DeleteOrEndInput :: Command app m
   -- | Replace the whole text, putting the cursor at its end (an answer from
   -- the external editor, §5.5).
   ReplaceAll :: Text -> Command app m
@@ -266,6 +270,7 @@ apply cmd s0 = case cmd of
     _ -> s
   CopyToRegister r -> Just (maybe s (\rg -> deselected {stateRegisters = store r (slice rg b) s.stateRegisters}) selected)
   InsertRegister r -> Just (maybe s (`insert` s) (recall r s.stateRegisters))
+  DeleteOrEndInput -> apply (Delete NextCluster) s0
   ReplaceAll t -> Just (insertOver (range (offset 0) (extent b)) t s)
   Undo -> Nothing
   Redo -> Nothing
