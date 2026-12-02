@@ -33,6 +33,9 @@
 -- revision; then it decides as the answer says, and replays what it held.
 -- So typing straight after Enter is neither lost nor applied to the wrong
 -- buffer, and a validator that never says 'NotReady' never holds anything.
+-- C-c is not held: it ends the hold, drops what was held (Enter's submission
+-- included) and interrupts, so an application that never answers cannot
+-- freeze the editor; a 'Validated' after it is for an old revision.
 module Tendril.Editor
   ( -- * Plug-ins
     Plugins (..),
@@ -415,7 +418,8 @@ editor km =
 -- its text, if it has any ('keyText'). A key sequence bound to nothing is
 -- dropped. Besides the commands, the editor has these keys of its own:
 --
--- * C-c interrupts: 'Interrupt', and an empty input.
+-- * C-c interrupts: 'Interrupt', and an empty input. It is never held: in a
+--   hold, it ends the hold and drops what was held.
 -- * C-d on an empty input ends it ('EndInput'), where it is bound to
 --   @'Delete' 'NextCluster'@ (as in the Emacs keymap).
 -- * A @'Move' 'LineUp'@ on the first line recalls the previous history
@@ -428,9 +432,17 @@ editor km =
 step :: Plugins -> Time -> EditorInput -> EditorState app -> (EditorState app, [Request app])
 step p t input s = case input of
   Host e -> case s.edHold of
-    Just (Hold r held) -> (s {edHold = Just (Hold r (held Seq.|> (t, e)))}, [])
+    Just (Hold r held)
+      | interrupts e -> (fresh s, [Interrupt])
+      | otherwise -> (s {edHold = Just (Hold r (held Seq.|> (t, e)))}, [])
     Nothing -> host p t e s
   Answer a -> answer p t a s
+
+-- | Whether a host input is C-c pressed, which interrupts.
+interrupts :: InputEvent -> Bool
+interrupts = \case
+  Key k -> k.action /= Release && k.chord == control 'c'
+  _ -> False
 
 -- | A host input, with nothing held.
 host :: Plugins -> Time -> InputEvent -> EditorState app -> (EditorState app, [Request app])
@@ -453,7 +465,7 @@ onKey p t e s
   -- next chord, so it neither ends a prefix nor answers a pending argument.
   | Modifier _ <- e.chord.key = (s, [])
   | Just a <- s.edAwait = argument a
-  | e.chord == control 'c' = (fresh s, [Interrupt])
+  | interrupts (Key e) = (fresh s, [Interrupt])
   | otherwise = case s.edKeys of
       Keys km at -> case follow e.chord (fromMaybe km at) of
         Bound cmd -> command p t (Just e.chord) cmd (resetKeys s)

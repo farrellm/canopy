@@ -1323,7 +1323,11 @@ kill ring and registers as browsing left them, so a copy made from an entry can 
 parse is out (§9.1). On `AcceptOrNewline` the editor then asks for `WantValidity` at that revision
 and **holds every later host input, in order**, until `Validated` arrives; then it decides, and
 replays what it held. So typing straight after Enter is neither lost nor applied to the wrong
-buffer, and a validator that never says `NotReady` never causes a hold.
+buffer, and a validator that never says `NotReady` never causes a hold. **C-c is the one input not
+held**: it ends the hold, drops what was held and interrupts, Enter's submission included, since
+it throws the text away and so needs no verdict on it. A `Validated` that comes after is for an old
+revision and is dropped. So an application that never answers cannot freeze the editor, and C-c
+pressed while it waits means stop (M2.11).
 
 **Standalone, the requests are answered by effects.** `Completer` and `History` are dynamically
 dispatched, each with a real and a trivial or scripted interpreter (§2.7), and `runLineEditor`

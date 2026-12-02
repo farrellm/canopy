@@ -72,6 +72,15 @@ tests =
             s1 = fst (run p (typing "x" <> [key' Enter]) s0)
             s2 = fst (step p (millis 0) (Answer (Validated s0.revision Complete)) s1)
         (s2.holding, text s2) @?= (True, "wx"),
+      testCase "C-c is not held: it ends the hold, drops what was held, and interrupts" $ do
+        let p = defaultPlugins {validate = \_ _ -> NotReady}
+            s1 = fst (run p (typing "x" <> [key' Enter] <> typing "y") start)
+            r = s1.revision
+            (s2, rs2) = run p [c 'c'] s1
+        (s1.holding, s2.holding, text s2, rs2) @?= (True, False, "", [Interrupt])
+        -- The late answer is for the old revision, so nothing is submitted.
+        let (s3, rs3) = step p (millis 0) (Answer (Validated r Complete)) s2
+        (text s3, filter isSubmit rs3) @?= ("", []),
       testCase "a validator that never says NotReady never holds" $ do
         let (s, rs) = run defaultPlugins (typing "x" <> [key' Enter] <> typing "y") start
         (s.holding, text s) @?= (False, "y")
