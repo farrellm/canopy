@@ -7,7 +7,7 @@ import Data.Text qualified as T
 import Data.Text.Mixed.Rope qualified as Rope
 import Tendril.Edit.Command (Command (..), EditState, ModeKind (..), apply, editState, interrupt)
 import Tendril.Edit.KillRing (current, entries)
-import Tendril.Edit.Motion (Motion (..))
+import Tendril.Edit.Motion (Motion (..), Target (..), onFirstLine, onLastLine, target)
 import Tendril.Edit.Register (Register (..))
 import Tendril.Edit.Selection (Selection (..))
 import Tendril.Text.Buffer (fromText, toRope)
@@ -47,6 +47,17 @@ tests =
         forAll genRunText $ \t ->
           let visits = map (.cursor) (take (T.length t + 1) (iterate (edits' [Move PrevCluster]) (editState (fromText t))))
            in ordNub visits === reverse (boundaries t),
+      testProperty "LineUp stays exactly on the first line, and LineDown on the last" $
+        forAll genRunText $ \t ->
+          let b = fromText t
+           in conjoin
+                [ counterexample (show x) $
+                    ( (target b Nothing x LineUp).position == x,
+                      (target b Nothing x LineDown).position == x
+                    )
+                      === (onFirstLine b x, onLastLine b x)
+                | x <- boundaries t
+                ],
       testProperty "Insert puts its text at the cursor" $
         forAll genRunText $ \t ->
           forAll genText $ \u ->

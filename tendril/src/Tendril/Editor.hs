@@ -75,15 +75,15 @@ import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
 import Tendril.Edit.Command (Command (..), EditState, RegisterUse (..), editState, withBuffer)
-import Tendril.Edit.Motion (Motion (..))
+import Tendril.Edit.Motion (Motion (..), onFirstLine, onLastLine)
 import Tendril.Edit.Register (Register (..))
 import Tendril.Edit.Selection (Selection (..), region)
 import Tendril.Edit.Undo (Time, Undoable, carrying, edit, interrupted, millis, reselect, undoable)
 import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), controlChar, follow, key, withCtrl)
 import Tendril.Render.Style (Style)
 import Tendril.Term.Input (InputEvent (..), KeyAction (..), KeyEvent (..), keyText)
-import Tendril.Text.Buffer (Buffer, BufferUnit (..), clusterEnd, clustersBefore, clustersFrom, fromText, isEmpty, lineEnd, lineStart)
-import Tendril.Text.Units (Offset, Range, Unit (..), offset, range)
+import Tendril.Text.Buffer (Buffer, clusterEnd, clustersBefore, clustersFrom, fromText, isEmpty)
+import Tendril.Text.Units (Offset, Range, Unit (..), range)
 
 -- $setup
 -- >>> import Tendril.Text.Units (offset, range)
@@ -504,8 +504,8 @@ quoted e = (fst <$> (T.uncons =<< keyText e)) <|> controlChar e.chord
 -- | A command.
 command :: Plugins -> Time -> Command app m -> EditorState app -> (EditorState app, [Request app])
 command p t cmd s0 = settle s0 $ case cmd of
-  Move LineUp | lineStart buffer x == offset 0 -> history Older s0
-  Move LineDown | lineEnd buffer x == extent buffer -> history Newer s0
+  Move LineUp | onFirstLine buffer x -> history Older s0
+  Move LineDown | onLastLine buffer x -> history Newer s0
   HistoryPrev -> history Older s0
   HistoryNext -> history Newer s0
   _ -> edited (other cmd)

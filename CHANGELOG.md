@@ -325,7 +325,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
   `AskRegister`, which read the next key (bound to C-q, C-x r s and C-x r i), and `ReplaceAll`, for
   the external editor's answer; `Tendril.Edit.Command` gains `setSelection`,
   `Tendril.Edit.Undo` `reselect`, and `Tendril.Keymap` `controlChar`, `chord`'s inverse on the
-  control characters, which C-q inserts. `tendril-test` gains `Test.Tendril.Editor`: unit cases with no
+  control characters, which C-q inserts, and `Tendril.Edit.Motion` `onFirstLine` and `onLastLine`,
+  where `LineUp` and `LineDown` stay and the editor recalls history instead. `tendril-test` gains `Test.Tendril.Editor`: unit cases with no
   thread, and properties over random sessions that revisions only grow, that one revision is one
   text, and that a stale hint is dropped.
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
