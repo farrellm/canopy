@@ -233,7 +233,8 @@ data Request app
     -- The completion menu (M2.12) asks for them.
     WantCompletion Revision Buffer (Offset 'CodePoint)
   | -- | A hint for the text at the cursor, answered by 'Hinted'. Asked
-    -- whenever the text changes, unless it is empty.
+    -- whenever the text changes, unless it is empty or the cursor is not
+    -- at its end, where a hint is drawn and taken.
     WantHint Revision Buffer (Offset 'CodePoint)
   | -- | The validity of a text the validator was 'NotReady' for, answered
     -- by 'Validated'. The editor holds the host's input until it comes.
@@ -366,6 +367,9 @@ data Browse = Browse
   { draft :: Undoable,
     origin :: Revision,
     entries :: Seq Text,
+    -- | How many of the entries, at the front, are a search's match and
+    -- not the history's pages, which are fetched as if they were not there.
+    searched :: Int,
     shown :: Int,
     -- | No entries are older than these.
     exhausted :: Bool,
@@ -576,14 +580,21 @@ searchWith f se s = case wants w of
 
 -- | The search ended, its match shown put into the input with the cursor
 -- where the text searched for starts, as a history entry is: an undo tree
--- of its own. With no match shown, the input is as it was.
+-- of its own, browsed as one, so moving on past it puts back the input as
+-- it was before the search, and moving back goes on to the newest entry.
+-- With no match shown, the input is as it was.
 takeMatch :: Searching -> EditorState app -> (EditorState app, [Request app])
 takeMatch se s0 = case showing se.widget of
   Nothing -> (editorCommand s, [])
   Just (m, at) ->
-    settle s (newTree (undoable (setSelection (Selection at Nothing) (withBuffer (fromText m) s.state))) s {edBrowse = Nothing}, [])
+    settle s (newTree (undoable (setSelection (Selection at Nothing) (withBuffer (fromText m) s.state))) s {edBrowse = Just (taken m)}, [])
   where
     s = s0 {edSearch = Nothing}
+    -- Browsing over the input the search started from, or over the one
+    -- that browsing already started from.
+    taken m = case s.edBrowse of
+      Just b | b.shown /= 0 -> Browse {draft = b.draft, origin = b.origin, entries = Seq.singleton m, searched = 1, shown = 1, exhausted = False, asked = Nothing}
+      _ -> Browse {draft = s.edUndo, origin = se.since, entries = Seq.singleton m, searched = 1, shown = 1, exhausted = False, asked = Nothing}
 
 -- | A key while the completion menu is open. Its keys move between
 -- candidates, Enter puts the chosen one in, and C-g or Escape closes it;
@@ -769,7 +780,7 @@ history dir s = browse (case dir of Older -> 1; Newer -> -1) b s
   where
     b =
       fromMaybe
-        (Browse {draft = s.edUndo, origin = s.revision, entries = Seq.empty, shown = 0, exhausted = False, asked = Nothing})
+        (Browse {draft = s.edUndo, origin = s.revision, entries = Seq.empty, searched = 0, shown = 0, exhausted = False, asked = Nothing})
         s.edBrowse
 
 -- | Move @n@ entries back (or on, if negative) through the history, as far
@@ -782,7 +793,7 @@ browse n b0 s
        in case b.asked of
             Just (q, _) -> (waiting q, [])
             Nothing ->
-              let q = HistoryQuery {from = b.origin, matching = "", skip = fromIntegral loaded, limit = historyPage}
+              let q = HistoryQuery {from = b.origin, matching = "", skip = fromIntegral (loaded - b.searched), limit = historyPage}
                in (waiting q, [WantHistory q])
   | otherwise = (show' (max 0 (min loaded target)) (second (const 0) <$> b.asked), [])
   where
@@ -818,13 +829,14 @@ resetKeys :: EditorState app -> EditorState app
 resetKeys s = s {edKeys = case s.edKeys of Keys km _ -> Keys km Nothing, edAwait = Nothing}
 
 -- | After a command: if the text changed, the answers about the old one go,
--- and a hint is asked for the new one.
+-- and a hint is asked for the new one if the cursor is at its end, the only
+-- place a hint is drawn or taken.
 settle :: EditorState app -> (EditorState app, [Request app]) -> (EditorState app, [Request app])
 settle s0 (s, rs)
   | s.revision == s0.revision = (s, rs)
   | otherwise =
       ( clearAnswers s,
-        rs <> [WantHint s.revision s.state.buffer s.state.cursor | not (isEmpty s.state.buffer)]
+        rs <> [WantHint s.revision s.state.buffer s.state.cursor | not (isEmpty s.state.buffer), s.state.cursor == extent s.state.buffer]
       )
 
 -- | The editor without the answers and the reason about its text, and the

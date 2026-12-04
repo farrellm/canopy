@@ -354,6 +354,18 @@ Written as changes land, not at release (DESIGN.md §2.9).
     otherwise Tab asks again (regression 55).
   - `Tendril.Widget.Search`'s `showing` guards an empty search text before `T.breakOn`, which is
     partial. Unreachable before, so no regression case.
+  - Taking a search's match left browsing, so the input typed before the search was gone: undo
+    stopped at the match, and Down did not bring it back. The match is now browsed as a recalled
+    entry is: moving on past it puts the input back, and moving back recalls the newest entry
+    (regression 56, DESIGN.md D41, D-deferred-15).
+  - A hint asked for with the cursor mid-line was drawn, and taken, once the cursor reached the
+    end, though it was for another place. A hint is now asked for only with the cursor at the end
+    (regression 57, §5.8).
+  - With a tab in the primary prompt, the default continuation's blanks were too narrow, since
+    `measure` counts no tab and the layout draws one to its stop. `promptLines` turns a prompt's
+    tabs into blanks to their stops (regression 58).
+  - `tendril/CLAUDE.md`: the renderer is exempt from the rule against `toText` of the whole
+    buffer on a keystroke's path, since it draws the whole input.
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
   restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the

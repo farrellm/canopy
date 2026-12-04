@@ -1529,7 +1529,8 @@ the widgets, which M2.12 added to it (below):
 - `ExpandSelection` selects what `enclosing` gives around the selection, and `ShrinkSelection`
   puts back the selection it replaced; the default `enclosing` is the nearest pair of brackets.
 - A paste is inserted with its line breaks made line feeds. When the text changes, the hint, the
-  completions and the diagnostic go, and a hint is asked for (`WantHint`) unless the input is empty.
+  completions and the diagnostic go, and a hint is asked for (`WantHint`) unless the input is empty
+or the cursor is not at its end, the only place a hint is drawn or taken (M2.12).
 - `Edited` replaces the input as one undo step (`ReplaceAll`), when its revision is current.
 
 **The widgets** (M2.12, D41) are T3 values the editor holds, each pure: `Tendril.Widget.Menu`'s
@@ -1549,8 +1550,10 @@ other key leaves and then does what it does.
   dropped; C-r goes to an older match, C-s to a newer, and a move past the last fails. **The
   search leaves the input alone**: the match is shown in its place, and only taking it (Enter, or
   any key that leaves the search) puts it into the input, as an undo tree of its own, like a
-  recalled entry, with the cursor where the text searched for starts. C-g or Escape leave the
-  input as it was.
+  recalled entry, with the cursor where the text searched for starts. Like a recalled entry it is
+  browsed: moving on past it puts back the input as it was before the search, and moving back
+  from it recalls the newest entry, not the one before the match (D-deferred-15). C-g or Escape
+  leave the input as it was.
 - **The hint is taken by a motion forward from the end of the input**, as fish takes its
   suggestion: `Move NextCluster`, `LineEnd` or `BufferEnd` take all of it, `NextWord` its first
   word. It is drawn only with the cursor there.
@@ -3139,6 +3142,7 @@ input; a per-session toggle hides them.
 | D-deferred-12 | Pin Hackage's `index-state` in `cabal.project`, so that the build plan moves only by a commit (§2.8) | CI failing on a commit that changed nothing, because of a new Hackage release |
 | D-deferred-13 | How `Tendril.Text.Buffer` converts to and from `Offset 'Grapheme` without segmenting the whole buffer each time (§5.3): cached cluster boundaries, invalidated from an edit's position, or a cluster count kept in the rope's metric | **Answered 2026-11-15** (D34): neither. The conversion stays whole-buffer (144–151 ms on 1 MiB), and nothing per keystroke makes it. The editor keeps code point offsets on boundaries and segments from a nearby place where segmenting can resume, at 0.4–52 µs an edit or motion on 1 MiB (§12.3) |
 | D-deferred-14 | Whether "up, or history on the first line" (and down on the last) becomes commands a keymap binds (`LineUpOrHistory`, `LineDownOrHistory`), as ending input did (D40), instead of the editor recalling history whenever `Move LineUp` or `Move LineDown` would not move (§5.4, §5.8) | M6.1's vi keymap, or M6.2's user keybindings: a keymap that wants `Move LineUp` to stay put on the first line (vi's `k` in normal mode), or one that wants history on another key |
+| D-deferred-15 | Whether moving back from a taken history-search match recalls the entry before the match, as readline does, instead of the newest (§5.8, D41): the history would report each match's place in it | Users who expect readline's order after C-r, or a history plug-in that can report positions cheaply |
 
 ---
 

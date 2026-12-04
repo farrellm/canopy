@@ -39,7 +39,7 @@ import Tendril.Term.Input (InputEvent (..), keyEvent)
 import Tendril.Term.Output (paint)
 import Tendril.Text.Units (offset, range)
 import Tendril.Text.Width (WidthMode (..))
-import Tendril.Widget.Prompt (Prompt (..), textPrompt)
+import Tendril.Widget.Prompt (Prompt (..), promptLines, textPrompt)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsString)
 import Test.Tasty.HUnit (testCase, (@?=))
@@ -151,7 +151,10 @@ inputCases =
     testCase "an empty input is the cursor" $
       inputLines "" [] [] (offset 0) [] @?= [Line [Cursor]],
     testCase "a prompt of a text in a style" $
-      textPrompt bold "> " @?= Prompt (Line [Run bold "> "]) Nothing
+      textPrompt bold "> " @?= Prompt (Line [Run bold "> "]) Nothing,
+    testCase "regression 58: a tab in the prompt widens the continuation's blanks to its stop" $
+      [mconcat [t | Run _ t <- l.inlines] | l <- promptLines Clusters (Prompt (Line [Run bold "a\t", Run plain "\t> "]) Nothing) [text "x", text "y"]]
+        @?= ["a       " <> "        > x", T.replicate 18 " " <> "y"]
   ]
   where
     bold = plain {bold = True}
