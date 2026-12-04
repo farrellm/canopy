@@ -258,6 +258,15 @@ tests =
             s2 = fst (run defaultPlugins (typing "o") s1)
             s3 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 ["print", "prod"]))) s2)
         (text s3, isJust s3.menu) @?= ("pro", False),
+      testCase "regression 54: a motion before the completions come keeps the menu shut" $ do
+        let s1 = fst (run defaultPlugins (typing "x pr" <> [key' Tab, c 'a']) start)
+            s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 2 4 ["print", "prod"]))) s1)
+        isJust s2.menu @?= False,
+      testCase "regression 55: Tab outside the completions' range asks again" $ do
+        let s1 = fst (run defaultPlugins (typing "x pr" <> [key' Tab, c 'a']) start)
+            s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 2 4 ["print", "prod"]))) s1)
+            (s3, rs3) = run defaultPlugins [key' Tab] s2
+        ([r | r@WantCompletion {} <- rs3], isJust s3.menu) @?= ([WantCompletion s3.revision "x pr" (offset 0)], False),
       testCase "Escape closes the menu; another key closes it and does what it does" $ do
         let s1 = open ["print", "prod"]
         (text (fst (run defaultPlugins [key' Escape] s1)), isJust (fst (run defaultPlugins [key' Escape] s1)).menu) @?= ("pr", False)

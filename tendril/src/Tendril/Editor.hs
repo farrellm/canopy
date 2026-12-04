@@ -602,6 +602,13 @@ menuKey p t e mn s = case widgetKey e.chord s of
 candidateCommand :: Range 'CodePoint -> Candidate -> Command app m
 candidateCommand r c = ReplaceRange r c.insert
 
+-- | Whether completions are for the text at a cursor: it is in the range
+-- they replace, or at one of its ends. Completions are kept for a revision,
+-- and a motion keeps the revision, so ones asked for elsewhere are not
+-- opened here.
+covers :: CompletionList -> Offset 'CodePoint -> Bool
+covers cs x = cs.replacing.start <= x && x <= cs.replacing.end
+
 -- | Completions for the menu: it opens on them, or, with one candidate, is
 -- closed and the command that puts it in is given back to run, unless a
 -- hold is waiting, when nothing may change the text. With none, it does not
@@ -651,9 +658,10 @@ command p t cmd s0 = settle s0 $ case cmd of
       QuotedInsert -> (editorCommand s {edAwait = Just Quoted}, [])
       OpenMenu Completions -> case (s0.edCompletions, s0.edMenu) of
         -- 'command' settles what this does, so the candidate is an edit here.
-        (Just cs, _) -> (either (uncurry (editWith t)) id (openMenu cs (editorCommand s)), [])
-        (Nothing, Just MenuWanted) -> (editorCommand s, [])
-        (Nothing, _) -> (editorCommand s {edMenu = Just MenuWanted}, [WantCompletion s0.revision buffer x])
+        (Just cs, _)
+          | covers cs x -> (either (uncurry (editWith t)) id (openMenu cs (editorCommand s)), [])
+        (_, Just MenuWanted) -> (editorCommand s, [])
+        _ -> (editorCommand s {edMenu = Just MenuWanted}, [WantCompletion s0.revision buffer x])
       HistorySearch k ->
         let se = Searching {widget = search, since = s0.revision, query = Nothing}
             s' = editorCommand s {edMenu = Nothing}
@@ -663,8 +671,9 @@ command p t cmd s0 = settle s0 $ case cmd of
       AskRegister use -> (editorCommand s {edAwait = Just (NameRegister use)}, [])
       c -> (editWith t c s, [])
     -- Any command but structural selection forgets the selections it
-    -- replaced.
-    s = s0 {edExpanded = []}
+    -- replaced, and any but 'OpenMenu' a menu still waiting for its
+    -- completions, so a motion or C-g before they come keeps it shut.
+    s = s0 {edExpanded = [], edMenu = case cmd of OpenMenu _ -> s0.edMenu; _ -> Nothing}
     buffer = s0.state.buffer
     x = s0.state.cursor
     -- A motion forward from the end of the input takes the hint, as fish
@@ -715,7 +724,7 @@ answer :: Plugins -> Time -> Answer -> EditorState app -> (EditorState app, [Req
 answer p t a s = case a of
   Completed r cs
     | not (current r) -> (s, [])
-    | Just MenuWanted <- s.edMenu -> either (uncurry (command p t)) (,[]) (openMenu cs s')
+    | Just MenuWanted <- s.edMenu, covers cs s.state.cursor -> either (uncurry (command p t)) (,[]) (openMenu cs s')
     | otherwise -> (s', [])
     where
       s' = s {edCompletions = Just cs}

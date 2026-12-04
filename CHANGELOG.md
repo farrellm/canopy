@@ -344,6 +344,16 @@ Written as changes land, not at release (DESIGN.md §2.9).
   eight screen goldens, each read before it was accepted: the prompt and its continuation, the
   hint, the menu and its second page, a diagnostic under a selection, and a search found and
   failing.
+- Fixed in review of M2.12, each with a numbered regression case:
+  - After Tab, only an edit cancelled a menu still waiting for its completions, so a motion or
+    C-g before they came did not stop the menu opening, or a lone candidate going in. Any command
+    but `OpenMenu` now cancels it (regression 54).
+  - Completions were kept by revision alone, and a motion keeps the revision, so Tab elsewhere in
+    the line opened the menu on the old completions and a choice replaced their old range. They
+    are used, and a waiting menu opens, only when the cursor is in or at an end of that range;
+    otherwise Tab asks again (regression 55).
+  - `Tendril.Widget.Search`'s `showing` guards an empty search text before `T.breakOn`, which is
+    partial. Unreachable before, so no regression case.
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
   restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the

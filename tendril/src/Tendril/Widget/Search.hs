@@ -152,7 +152,9 @@ showing :: Search -> Maybe (Text, Offset 'CodePoint)
 showing s = do
   i <- s.at
   m <- Seq.lookup i s.found
-  let (before, rest) = T.breakOn s.needle' m
+  -- 'T.breakOn' fails on an empty text; a search for nothing shows
+  -- nothing, but 'showing' stays total without relying on that.
+  let (before, rest) = if T.null s.needle' then ("", m) else T.breakOn s.needle' m
   pure (m, offset (fromIntegral (T.length (if T.null rest then m else before))))
 
 -- | Whether the search has failed: the last move found nothing, or there is
