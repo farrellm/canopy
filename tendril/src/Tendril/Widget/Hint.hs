@@ -15,6 +15,7 @@ module Tendril.Widget.Hint
   )
 where
 
+import Data.Text qualified as T
 import Tendril.Edit.Motion (Motion (..), Target (..), target)
 import Tendril.Render.Doc (Inline (..))
 import Tendril.Render.Style (Style)
@@ -37,6 +38,6 @@ ghost s (Hint t) = Run s t
 -- >>> firstWord (Hint "(x)")
 -- "(x"
 firstWord :: Hint -> Text
-firstWord (Hint t) = toText (take (fromIntegral (fromOffset p)) (toString t))
+firstWord (Hint t) = T.take (fromIntegral (fromOffset p)) t
   where
     p = (target (fromText t) Nothing (offset 0) NextWord).position

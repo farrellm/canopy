@@ -94,12 +94,12 @@ view mode p th s =
     }
   where
     b = s.state.buffer
-    found = s.search >>= showing
-    body = case found of
-      Just (m, at) ->
-        let needle = maybe 0 (T.length . (.needle)) s.search
-         in inputLines m [] [(range at (offset (fromOffset at + fromIntegral needle)), const th.match)] at []
-      Nothing ->
+    body = case s.search of
+      Just se
+        | Just (m, at) <- showing se ->
+            let end = offset (fromOffset at + fromIntegral (T.length se.needle))
+             in inputLines m [] [(range at end, const th.match)] at []
+      _ ->
         let x = s.state.cursor
             selected = [(r, const th.selection) | Just r <- [region s.state.selection], r.start /= r.end]
             problem = [(r, \st -> st {underline = Curly, underlineColor = th.problem}) | Just d <- [s.diagnostic], Just r <- [d.at]]

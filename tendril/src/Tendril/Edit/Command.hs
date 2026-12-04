@@ -298,12 +298,8 @@ apply cmd s0 = case cmd of
   InsertRegister r -> Just (maybe s (`insert` s) (recall r s.stateRegisters))
   DeleteOrEndInput -> apply (Delete NextCluster) s0
   ReplaceAll t -> Just (insertOver (range (offset 0) (extent b)) t s)
-  ReplaceRange r t ->
-    let end = extent b
-        clamp o = min o end
-        lo = floorBoundary b (clamp r.start)
-        hi = ceilingBoundary b (clamp r.end)
-     in Just (insertOver (range lo hi) t s)
+  -- The boundaries clamp an end past the text to its end.
+  ReplaceRange r t -> Just (insertOver (range (floorBoundary b r.start) (ceilingBoundary b r.end)) t s)
   Undo -> Nothing
   Redo -> Nothing
   AcceptOrNewline -> Nothing

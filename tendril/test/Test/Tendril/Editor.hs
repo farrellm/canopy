@@ -2,7 +2,7 @@
 -- function, with no thread. An answer for an old revision is dropped; after a
 -- 'NotReady', later input is held and replayed in order when 'Validated'
 -- arrives; and the editor's own keys and commands.
-module Test.Tendril.Editor (tests) where
+module Test.Tendril.Editor (tests, run, key', chordI, c, typing) where
 
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
@@ -276,18 +276,17 @@ tests =
         ([r | r@WantCompletion {} <- rs3], isJust s3.menu) @?= ([WantCompletion s3.revision "x pr" (offset 0)], False),
       testCase "Escape closes the menu; another key closes it and does what it does" $ do
         let s1 = open ["print", "prod"]
-        (text (fst (run defaultPlugins [key' Escape] s1)), isJust (fst (run defaultPlugins [key' Escape] s1)).menu) @?= ("pr", False)
+        let escaped = fst (run defaultPlugins [key' Escape] s1)
+        (text escaped, isJust escaped.menu) @?= ("pr", False)
         let s2 = fst (run defaultPlugins (typing "x") s1)
         (text s2, isJust s2.menu) @?= ("prx", False),
       testCase "history search: typing asks for matches, and the input is kept until a match is taken" $ do
         let s0 = fst (run defaultPlugins (typing "dr") start)
             (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'a'), key' (Char 'b')] s0
-            q = HistoryQuery {from = s0.revision, matching = "ab", skip = 0, limit = 3}
         [x.matching | WantHistory x <- rs1] @?= ["a", "ab"]
         q' <- historyQuery (drop 1 rs1)
         let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q' [HistoryEntry "x ab", HistoryEntry "ab y", HistoryEntry "x ab"])) s1)
         (text s2, fmap (.needle) s2.search) @?= ("dr", Just "ab")
-        q'.matching @?= q.matching
         -- C-r goes back to the older match, past the repeat; Enter takes it.
         let s3 = fst (run defaultPlugins [c 'r', key' Enter] s2)
         (text s3, s3.state.cursor, isJust s3.search) @?= ("ab y", offset 0, False)
@@ -388,16 +387,20 @@ run p is s0 = foldl' (\(s, rs) (i, n) -> second (rs <>) (step p (millis n) i s))
 text :: EditorState app -> Text
 text s = toText s.state.buffer
 
+-- | A key pressed, with no modifiers.
 key' :: Key -> EditorInput
 key' = chordI . key
 
+-- | A chord pressed.
 chordI :: KeyChord -> EditorInput
 chordI = Host . Key . keyEvent
 
+-- | A letter with ctrl, and with alt.
 c, m :: Char -> EditorInput
 c = chordI . withCtrl . key . Char
 m = chordI . withAlt . key . Char
 
+-- | A text typed a character at a time.
 typing :: Text -> [EditorInput]
 typing = map (key' . Char) . toString
 

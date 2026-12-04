@@ -30,12 +30,11 @@ import Tendril.Editor
     step,
   )
 import Tendril.Editor.View (Theme (..), defaultTheme, inputLines, view)
-import Tendril.Keymap (Key (..), KeyChord, key, withCtrl, withShift)
+import Tendril.Keymap (Key (..), key, withShift)
 import Tendril.Keymap.Emacs (emacs)
 import Tendril.Render.Doc (Inline (..), Line (..), text)
 import Tendril.Render.Layout (layout)
 import Tendril.Render.Style (Color (..), Style (..), plain)
-import Tendril.Term.Input (InputEvent (..), keyEvent)
 import Tendril.Term.Output (paint)
 import Tendril.Text.Units (offset, range)
 import Tendril.Text.Width (WidthMode (..))
@@ -43,6 +42,8 @@ import Tendril.Widget.Prompt (Prompt (..), promptLines, textPrompt)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsString)
 import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Tendril.Editor (c, chordI, key', typing)
+import Test.Tendril.Editor qualified as Editor
 import Test.Tendril.Render.Host (dump, host)
 
 tests :: TestTree
@@ -177,16 +178,4 @@ run :: [EditorInput] -> Ed -> (Ed, [Request ()])
 run = runWith defaultPlugins
 
 runWith :: Plugins -> [EditorInput] -> Ed -> (Ed, [Request ()])
-runWith p is s0 = foldl' (\(s, rs) (i, n) -> second (rs <>) (step p (millis n) i s)) (s0, []) (zip is [0, 10 ..])
-
-key' :: Key -> EditorInput
-key' = chordI . key
-
-chordI :: KeyChord -> EditorInput
-chordI = Host . Key . keyEvent
-
-c :: Char -> EditorInput
-c = chordI . withCtrl . key . Char
-
-typing :: Text -> [EditorInput]
-typing = map (key' . Char) . toString
+runWith = Editor.run

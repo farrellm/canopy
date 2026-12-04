@@ -28,12 +28,13 @@ module Tendril.Widget.Menu
   )
 where
 
+import Data.List.NonEmpty qualified as NE
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
 import Tendril.Render.Doc (Anchor (..), Box, Inline (..), Line (..))
 import Tendril.Render.Layout (measure)
 import Tendril.Render.Style (Style)
-import Tendril.Text.Units (Range, Unit (..), fromOffset)
+import Tendril.Text.Units (Range, Unit (..))
 import Tendril.Text.Width (WidthMode)
 import Tendril.Widget.Popup (popup)
 
@@ -96,9 +97,8 @@ menu l = case l.candidates of
 next :: Menu -> Menu
 next m = case m.menuAfter of
   c : cs -> m {menuBefore = m.menuChosen : m.menuBefore, menuChosen = c, menuAfter = cs}
-  [] -> case reverse (m.menuChosen : m.menuBefore) of
-    c : cs -> m {menuBefore = [], menuChosen = c, menuAfter = cs}
-    [] -> m
+  [] -> case NE.reverse (m.menuChosen :| m.menuBefore) of
+    c :| cs -> m {menuBefore = [], menuChosen = c, menuAfter = cs}
 
 -- | The candidate before chosen, or the last before the first.
 --
@@ -107,9 +107,8 @@ next m = case m.menuAfter of
 previous :: Menu -> Menu
 previous m = case m.menuBefore of
   c : cs -> m {menuBefore = cs, menuChosen = c, menuAfter = m.menuChosen : m.menuAfter}
-  [] -> case reverse (m.menuChosen : m.menuAfter) of
-    c : cs -> m {menuBefore = cs, menuChosen = c, menuAfter = []}
-    [] -> m
+  [] -> case NE.reverse (m.menuChosen :| m.menuAfter) of
+    c :| cs -> m {menuBefore = cs, menuChosen = c, menuAfter = []}
 
 -- | The chosen candidate.
 selected :: Menu -> Candidate
@@ -145,16 +144,17 @@ menuBox :: WidthMode -> MenuStyle -> Menu -> Box
 menuBox mode st m = popup BelowCursor st.item (map row page)
   where
     cs = candidatesOf m
-    page = take menuRows (drop ((m.index `div` menuRows) * menuRows) (zip [0 :: Int ..] cs))
+    ix = m.index
+    page = take menuRows (drop ((ix `div` menuRows) * menuRows) (zip [0 :: Int ..] cs))
     (textCol, detailCol) = columns mode cs
     row (i, c) =
-      let chosen = i == m.index
+      let chosen = i == ix
           (ts, ds) = if chosen then (st.chosen, st.chosenDetail) else (st.item, st.itemDetail)
           d = maybe "" flat c.detail
        in Line $
             [Run ts (pad textCol (flat c.insert))]
               <> [Run ds ("  " <> pad detailCol d) | detailCol > 0]
-    pad n t = t <> T.replicate (n - cells mode t) " "
+    pad n t = t <> T.replicate (n - measure mode t) " "
 
 -- | The widths of a menu's two columns, as a host in the width mode draws
 -- them: the widest candidate's text and the widest detail (0 if none has
@@ -165,14 +165,10 @@ menuBox mode st m = popup BelowCursor st.item (map row page)
 -- (5,4)
 columns :: WidthMode -> [Candidate] -> (Int, Int)
 columns mode cs =
-  ( foldl' max 0 (map (cells mode . flat . (.insert)) cs),
-    foldl' max 0 (map (maybe 0 (cells mode . flat) . (.detail)) cs)
+  ( foldl' max 0 (map (measure mode . flat . (.insert)) cs),
+    foldl' max 0 (map (maybe 0 (measure mode . flat) . (.detail)) cs)
   )
 
 -- | A text with its line breaks and tabs made spaces, for a row.
 flat :: Text -> Text
 flat = T.map (\ch -> if ch == '\n' || ch == '\r' || ch == '\t' then ' ' else ch)
-
--- | How many cells a text takes on a host in the width mode.
-cells :: WidthMode -> Text -> Int
-cells mode = fromIntegral . fromOffset . measure mode

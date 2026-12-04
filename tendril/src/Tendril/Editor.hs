@@ -79,7 +79,7 @@ import GHC.Records (HasField (..))
 import Tendril.Edit.Command (Command (..), EditState, MenuId (..), RegisterUse (..), SearchKind (..), editState, setSelection, withBuffer)
 import Tendril.Edit.Motion (Motion (..), onFirstLine, onLastLine)
 import Tendril.Edit.Register (Register (..))
-import Tendril.Edit.Selection (Selection (..), region)
+import Tendril.Edit.Selection (Selection (..), collapsed, region)
 import Tendril.Edit.Undo (Time, Undoable, carrying, edit, interrupted, millis, reselect, undoable)
 import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), controlChar, follow, key, withCtrl, withShift)
 import Tendril.Render.Style (Style)
@@ -557,8 +557,7 @@ widgetKey ch s
 -- and then does what it does.
 searchKey :: Plugins -> Time -> KeyEvent -> Searching -> EditorState app -> (EditorState app, [Request app])
 searchKey p t e se s = case widgetKey e.chord s of
-  Just (SearchOn SearchBackward) -> searchWith older se s
-  Just (SearchOn SearchForward) -> searchWith newer se s
+  Just (SearchOn k) -> searchWith (searchMove k) se s
   Just DeleteBack -> searchWith deleteBack se s
   Just Take -> takeMatch se s
   Just Leave -> (editorCommand s {edSearch = Nothing}, [])
@@ -567,6 +566,12 @@ searchKey p t e se s = case widgetKey e.chord s of
     Nothing ->
       let (s', rs) = takeMatch se s
        in second (rs <>) (onKey p t e s')
+
+-- | The search's move to its next match the way a 'HistorySearch' goes.
+searchMove :: SearchKind -> Search -> Search
+searchMove = \case
+  SearchBackward -> older
+  SearchForward -> newer
 
 -- | The search after a change to it, asking the history for more matches
 -- if a move waits for them.
@@ -589,14 +594,16 @@ takeMatch :: Searching -> EditorState app -> (EditorState app, [Request app])
 takeMatch se s0 = case showing se.widget of
   Nothing -> (editorCommand s, [])
   Just (m, at) ->
-    settle s (newTree (undoable (setSelection (Selection at Nothing) (withBuffer (fromText m) s.state))) s {edBrowse = Just (taken m)}, [])
+    settle s (newTree (undoable (setSelection (collapsed at) (withBuffer (fromText m) s.state))) s {edBrowse = Just (taken m)}, [])
   where
     s = s0 {edSearch = Nothing}
     -- Browsing over the input the search started from, or over the one
     -- that browsing already started from.
-    taken m = case s.edBrowse of
-      Just b | b.shown /= 0 -> Browse {draft = b.draft, origin = b.origin, entries = Seq.singleton m, searched = 1, shown = 1, exhausted = False, asked = Nothing}
-      _ -> Browse {draft = s.edUndo, origin = se.since, entries = Seq.singleton m, searched = 1, shown = 1, exhausted = False, asked = Nothing}
+    taken m =
+      let (d, o) = case s.edBrowse of
+            Just b | b.shown /= 0 -> (b.draft, b.origin)
+            _ -> (s.edUndo, se.since)
+       in Browse {draft = d, origin = o, entries = Seq.singleton m, searched = 1, shown = 1, exhausted = False, asked = Nothing}
 
 -- | A key while the completion menu is open. Its keys move between
 -- candidates, Enter puts the chosen one in, and C-g or Escape closes it;
@@ -676,11 +683,7 @@ command p t cmd s0 = settle s0 $ case cmd of
         (_, Just MenuWanted) -> (editorCommand s, [])
         _ -> (editorCommand s {edMenu = Just MenuWanted}, [WantCompletion s0.revision buffer x])
       HistorySearch k ->
-        let se = Searching {widget = search, since = s0.revision, query = Nothing}
-            s' = editorCommand s {edMenu = Nothing}
-         in case k of
-              SearchBackward -> searchWith older se s'
-              SearchForward -> searchWith newer se s'
+        searchWith (searchMove k) Searching {widget = search, since = s0.revision, query = Nothing} (editorCommand s)
       AskRegister use -> (editorCommand s {edAwait = Just (NameRegister use)}, [])
       c -> (editWith t c s, [])
     -- Any command but structural selection forgets the selections it
@@ -692,15 +695,12 @@ command p t cmd s0 = settle s0 $ case cmd of
     -- A motion forward from the end of the input takes the hint, as fish
     -- takes its suggestion: all of it, or a word of it for 'NextWord'.
     hinted m = do
-      h <- s0.edHint
+      h@(Hint whole) <- s0.edHint
       guard (x == extent buffer)
       case m of
-        NextCluster -> Just (whole h)
-        LineEnd -> Just (whole h)
-        BufferEnd -> Just (whole h)
         NextWord -> Just (firstWord h)
+        _ | m `elem` [NextCluster, LineEnd, BufferEnd] -> Just whole
         _ -> Nothing
-    whole (Hint h) = h
     expand =
       let sel = s0.state.selection
           r = fromMaybe (range sel.cursor sel.cursor) (region sel)

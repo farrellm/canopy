@@ -11,9 +11,8 @@ where
 
 import Data.Text qualified as T
 import Tendril.Render.Doc (Inline (..), Line (..))
-import Tendril.Render.Layout (measure)
+import Tendril.Render.Layout (measure, tabStop)
 import Tendril.Render.Style (Style, plain)
-import Tendril.Text.Units (fromOffset)
 import Tendril.Text.Width (WidthMode)
 
 -- $setup
@@ -54,7 +53,7 @@ promptLines mode p = \case
   where
     opening = expandTabs mode (noCursor p.primary)
     cont = maybe blanks (expandTabs mode . noCursor) p.continuation
-    blanks = Line [Run plain (T.replicate (fromIntegral (fromOffset (measure mode (runs opening)))) " ")]
+    blanks = Line [Run plain (T.replicate (measure mode (runs opening)) " ")]
     runs l = mconcat [t | Run _ t <- l.inlines]
     noCursor l = Line [i | i@(Run _ _) <- l.inlines]
 
@@ -66,12 +65,10 @@ expandTabs mode l = Line (snd (mapAccumL run 0 l.inlines))
     run col = \case
       Run st t -> case T.splitOn "\t" t of
         piece : pieces ->
-          let (col', out) = foldl' stop (col + width piece, piece) pieces
+          let (col', out) = foldl' stop (col + measure mode piece, piece) pieces
            in (col', Run st out)
         [] -> (col, Run st t)
       i -> (col, i)
     stop (col, acc) piece =
-      let n = 8 - col `mod` 8
-       in (col + n + width piece, acc <> T.replicate n " " <> piece)
-    width :: Text -> Int
-    width = fromIntegral . fromOffset . measure mode
+      let n = tabStop col
+       in (col + n + measure mode piece, acc <> T.replicate n " " <> piece)
