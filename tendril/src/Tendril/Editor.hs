@@ -655,10 +655,10 @@ quoted e = keyText e <|> (T.singleton <$> controlChar e.chord)
 -- | A command.
 command :: Plugins -> Time -> Command app m -> EditorState app -> (EditorState app, [Request app])
 command p t cmd s0 = settle s0 $ case cmd of
-  Move LineUp | onFirstLine buffer x -> history Older s0
-  Move LineDown | onLastLine buffer x -> history Newer s0
-  HistoryPrev -> history Older s0
-  HistoryNext -> history Newer s0
+  Move LineUp | onFirstLine buffer x -> history Older s
+  Move LineDown | onLastLine buffer x -> history Newer s
+  HistoryPrev -> history Older s
+  HistoryNext -> history Newer s
   Move m | Just txt <- hinted m -> edited (editWith t (Insert txt) s, [])
   _ -> edited (other cmd)
   where
@@ -670,7 +670,7 @@ command p t cmd s0 = settle s0 $ case cmd of
       DeleteOrEndInput | isEmpty buffer -> (s, [EndInput])
       AcceptOrNewline -> decide t (p.validate s0.revision buffer) s
       ExpandSelection -> expand
-      ShrinkSelection -> case s0.edExpanded of
+      ShrinkSelection -> case s.edExpanded of
         sel : rest -> (s {edUndo = reselect sel s.edUndo, edExpanded = rest}, [])
         [] -> (editorCommand s, [])
       EditExternal -> (editorCommand s, [EditExternally s0.revision buffer])
@@ -686,10 +686,19 @@ command p t cmd s0 = settle s0 $ case cmd of
         searchWith (searchMove k) Searching {widget = search, since = s0.revision, query = Nothing} (editorCommand s)
       AskRegister use -> (editorCommand s {edAwait = Just (NameRegister use)}, [])
       c -> (editWith t c s, [])
-    -- Any command but structural selection forgets the selections it
+    -- What every command forgets, before it does anything, so no branch
+    -- can miss it: any but structural selection forgets the selections it
     -- replaced, and any but 'OpenMenu' a menu still waiting for its
-    -- completions, so a motion or C-g before they come keeps it shut.
-    s = s0 {edExpanded = [], edMenu = case cmd of OpenMenu _ -> s0.edMenu; _ -> Nothing}
+    -- completions, so a motion, a history key or C-g before they come
+    -- keeps it shut. Every branch starts from @s@, never @s0@.
+    s =
+      s0
+        { edExpanded = case cmd of
+            ExpandSelection -> s0.edExpanded
+            ShrinkSelection -> s0.edExpanded
+            _ -> [],
+          edMenu = case cmd of OpenMenu _ -> s0.edMenu; _ -> Nothing
+        }
     buffer = s0.state.buffer
     x = s0.state.cursor
     -- A motion forward from the end of the input takes the hint, as fish
@@ -707,8 +716,8 @@ command p t cmd s0 = settle s0 $ case cmd of
        in case p.enclosing buffer r of
             Just r'
               | r' /= r && r'.start <= r.start && r.end <= r'.end ->
-                  (s {edUndo = reselect (Selection r'.end (Just r'.start)) s.edUndo, edExpanded = sel : s0.edExpanded}, [])
-            _ -> (editorCommand s0, [])
+                  (s {edUndo = reselect (Selection r'.end (Just r'.start)) s.edUndo, edExpanded = sel : s.edExpanded}, [])
+            _ -> (editorCommand s, [])
 
 -- | An editing command, run on the undo tree; one that is the editor's is
 -- only an interruption ('command' handles each before this).

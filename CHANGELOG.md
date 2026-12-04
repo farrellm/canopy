@@ -367,6 +367,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - With a tab in the primary prompt, the default continuation's blanks were too narrow, since
     `measure` counts no tab and the layout draws one to its stop. `promptLines` turns a prompt's
     tabs into blanks to their stops (regression 58).
+  - Regression 54's fix reached only some of `command`'s branches: the history keys (Up on the
+    first line, M-p, M-n) and a structural expansion that found nothing were handed the state
+    from before it, so Tab then Up still opened the menu when the completions came. `command`
+    now forgets the waiting menu, and the replaced selections, once before it dispatches, and
+    every branch starts from that state (regression 59).
   - `tendril/CLAUDE.md`: the renderer is exempt from the rule against `toText` of the whole
     buffer on a keystroke's path, since it draws the whole input.
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that

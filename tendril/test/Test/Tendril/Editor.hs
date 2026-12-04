@@ -269,6 +269,11 @@ tests =
         let s1 = fst (run defaultPlugins (typing "x pr" <> [key' Tab, c 'a']) start)
             s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 2 4 ["print", "prod"]))) s1)
         isJust s2.menu @?= False,
+      testCase "regression 59: a history key or a failed expansion before the completions come keeps the menu shut" $ do
+        let shut ks =
+              let s1 = fst (run defaultPlugins (typing "pr" <> [key' Tab] <> ks) start)
+               in isJust (fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 ["print", "prod"]))) s1)).menu
+        (shut [key' ArrowUp], shut [m 'p'], shut [chordI (withAlt (key ArrowUp))]) @?= (False, False, False),
       testCase "regression 55: Tab outside the completions' range asks again" $ do
         let s1 = fst (run defaultPlugins (typing "x pr" <> [key' Tab, c 'a']) start)
             s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 2 4 ["print", "prod"]))) s1)
