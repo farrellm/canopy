@@ -1529,8 +1529,7 @@ the widgets, which M2.12 added to it (below):
 - `ExpandSelection` selects what `enclosing` gives around the selection, and `ShrinkSelection`
   puts back the selection it replaced; the default `enclosing` is the nearest pair of brackets.
 - A paste is inserted with its line breaks made line feeds. When the text changes, the hint, the
-  completions and the diagnostic go, and a hint is asked for (`WantHint`) unless the input is empty
-or the cursor is not at its end, the only place a hint is drawn or taken (M2.12).
+  completions and the diagnostic go, and a hint is asked for (`WantHint`) unless the input is empty.
 - `Edited` replaces the input as one undo step (`ReplaceAll`), when its revision is current.
 
 **The widgets** (M2.12, D41) are T3 values the editor holds, each pure: `Tendril.Widget.Menu`'s
@@ -1556,13 +1555,15 @@ other key leaves and then does what it does.
   leave the input as it was.
 - **The hint is taken by a motion forward from the end of the input**, as fish takes its
   suggestion: `Move NextCluster`, `LineEnd` or `BufferEnd` take all of it, `NextWord` its first
-  word. It is drawn only with the cursor there.
+  word. A hint is for the whole text, not the cursor's place in it, as fish's suggestion is for
+  the command line: it is drawn after the input's end wherever the cursor is, and kept while the
+  cursor moves, until the text changes (M2.12).
 
 **The renderer** is a second pure function, `Tendril.Editor.View.view :: WidthMode -> Plugins ->
 Theme -> EditorState app -> Doc`, from the editor's state to the live region's `Doc`: the input
 after its prompt (each later line after the continuation, blanks as wide as the prompt by
 default), in the styles `highlight` gives it with the selection and the diagnostic's range drawn
-over them; the hint after the cursor; the diagnostic's message or the search's line below; and the
+over them; the hint after the input's end; the diagnostic's message or the search's line below; and the
 menu as a popup below the cursor, a page of eight at a time, its details in a column of their own.
 It measures only the prompt and the menu's columns, so it takes the host's width mode; the layout
 does the rest. Canopy, which has to interleave host input with child output, calls `step` and `view`

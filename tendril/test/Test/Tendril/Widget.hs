@@ -75,9 +75,13 @@ goldens =
     -- character in it.
     Golden "prompt-continuation" Clusters 24 4 defaultPlugins defaultTheme {prompt = Prompt (Line [Run plain {foreground = Palette 2} "\x5BBD> "]) (Just (text "... "))} $
       drive (typing "a" <> [c 'j'] <> typing "b"),
-    -- The hint after the cursor at the end of the input, greyed.
+    -- The hint after the end of the input, with the cursor there, greyed.
     Golden "hint" Clusters 24 3 defaultPlugins defaultTheme $
       answered (typing "pr") (\r -> Hinted r (Just (Hint "int(\"hello\")"))),
+    -- Regression 57: the hint after the input's end with the cursor moved
+    -- back into it, as fish keeps its suggestion.
+    Golden "hint-cursor-back" Clusters 24 3 defaultPlugins defaultTheme $
+      fst (run [c 'b', c 'b'] (answered (typing "pr") (\r -> Hinted r (Just (Hint "int(\"hello\")"))))),
     -- The completion menu below the cursor, its details in a column of
     -- their own, the second candidate chosen.
     Golden "menu" Clusters 30 8 defaultPlugins defaultTheme $

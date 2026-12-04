@@ -54,9 +54,13 @@ tests =
             hinted r = (fst (step defaultPlugins (millis 0) (Answer (Hinted r (Just (Hint "c")))) s2)).hint
         hinted s1.revision @?= Nothing
         hinted s2.revision @?= Just (Hint "c"),
-      testCase "regression 57: a hint is asked for only with the cursor at the end" $ do
+      testCase "regression 57: a hint is for the text, kept as the cursor moves, and taken only from the end" $ do
         let (s1, rs1) = run defaultPlugins (typing "ab" <> [c 'b'] <> typing "x") start
-        (text s1, [(b, x) | WantHint _ b x <- rs1]) @?= ("axb", [("a", offset 1), ("ab", offset 2)]),
+        (text s1, [(b, x) | WantHint _ b x <- rs1]) @?= ("axb", [("a", offset 1), ("ab", offset 2), ("axb", offset 2)])
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Hinted s1.revision (Just (Hint "c")))) s1)
+            s3 = fst (run defaultPlugins [c 'b', c 'f'] s2)
+        (text s3, s3.hint) @?= ("axb", Just (Hint "c"))
+        text (fst (run defaultPlugins [c 'e', c 'f'] s3)) @?= "axbc",
       testCase "a hint is cleared when the text changes" $ do
         let s1 = fst (run defaultPlugins (typing "a") start)
             s2 = fst (step defaultPlugins (millis 0) (Answer (Hinted s1.revision (Just (Hint "b")))) s1)

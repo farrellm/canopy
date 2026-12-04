@@ -29,7 +29,6 @@ import Tendril.Edit.Selection (region)
 import Tendril.Editor (Diag (..), EditorState, Plugins (..), Span (..))
 import Tendril.Render.Doc (Doc (..), Inline (..), Line (..))
 import Tendril.Render.Style (Color (..), Style (..), Underline (..), plain)
-import Tendril.Text.Buffer (extent)
 import Tendril.Text.Units (Offset, Range, Unit (..), fromOffset, offset, range)
 import Tendril.Text.Width (WidthMode)
 import Tendril.Widget.Hint (Hint, ghost)
@@ -104,7 +103,7 @@ view mode p th s =
         let x = s.state.cursor
             selected = [(r, const th.selection) | Just r <- [region s.state.selection], r.start /= r.end]
             problem = [(r, \st -> st {underline = Curly, underlineColor = th.problem}) | Just d <- [s.diagnostic], Just r <- [d.at]]
-            after = [ghost th.hint h | x == extent b, Just h <- [s.hint :: Maybe Hint]]
+            after = [ghost th.hint h | Just h <- [s.hint :: Maybe Hint]]
          in inputLines (toText b) (p.highlight s.revision b) (selected <> problem) x after
     below = case s.search of
       Just se -> [searchLine th.searchLabel se]
@@ -113,7 +112,7 @@ view mode p th s =
 -- | A text's lines, styled: the spans give the text its styles (where none
 -- does, it is 'plain'), each overlay then changes the style of what it
 -- covers, the later ones last, the cursor is marked, and the inlines after
--- it at the end of the text. A span out of order, or past the text, is cut
+-- come after the end of the text, wherever the cursor is. A span out of order, or past the text, is cut
 -- to what is left of it.
 --
 -- >>> import Tendril.Render.Style (plain)

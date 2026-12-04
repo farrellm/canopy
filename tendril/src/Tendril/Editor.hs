@@ -232,9 +232,11 @@ data Request app
   = -- | Completions for the text at the cursor, answered by 'Completed'.
     -- The completion menu (M2.12) asks for them.
     WantCompletion Revision Buffer (Offset 'CodePoint)
-  | -- | A hint for the text at the cursor, answered by 'Hinted'. Asked
-    -- whenever the text changes, unless it is empty or the cursor is not
-    -- at its end, where a hint is drawn and taken.
+  | -- | A hint for the text: what may follow its end, wherever the cursor
+    -- is, as fish suggests for the whole command line. Answered by
+    -- 'Hinted', and asked whenever the text changes, unless it is empty.
+    -- The cursor is there so a plug-in can suggest less while the user
+    -- edits before the end, as fish does after a trailing blank.
     WantHint Revision Buffer (Offset 'CodePoint)
   | -- | The validity of a text the validator was 'NotReady' for, answered
     -- by 'Validated'. The editor holds the host's input until it comes.
@@ -829,14 +831,13 @@ resetKeys :: EditorState app -> EditorState app
 resetKeys s = s {edKeys = case s.edKeys of Keys km _ -> Keys km Nothing, edAwait = Nothing}
 
 -- | After a command: if the text changed, the answers about the old one go,
--- and a hint is asked for the new one if the cursor is at its end, the only
--- place a hint is drawn or taken.
+-- and a hint is asked for the new one.
 settle :: EditorState app -> (EditorState app, [Request app]) -> (EditorState app, [Request app])
 settle s0 (s, rs)
   | s.revision == s0.revision = (s, rs)
   | otherwise =
       ( clearAnswers s,
-        rs <> [WantHint s.revision s.state.buffer s.state.cursor | not (isEmpty s.state.buffer), s.state.cursor == extent s.state.buffer]
+        rs <> [WantHint s.revision s.state.buffer s.state.cursor | not (isEmpty s.state.buffer)]
       )
 
 -- | The editor without the answers and the reason about its text, and the

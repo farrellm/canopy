@@ -358,9 +358,12 @@ Written as changes land, not at release (DESIGN.md §2.9).
     stopped at the match, and Down did not bring it back. The match is now browsed as a recalled
     entry is: moving on past it puts the input back, and moving back recalls the newest entry
     (regression 56, DESIGN.md D41, D-deferred-15).
-  - A hint asked for with the cursor mid-line was drawn, and taken, once the cursor reached the
-    end, though it was for another place. A hint is now asked for only with the cursor at the end
-    (regression 57, §5.8).
+  - A hint was drawn only with the cursor at the end of the input, so it vanished when the cursor
+    moved left, and `WantHint` called it a hint for the text at the cursor. As fish's suggestion
+    is for the command line, a hint is now for the whole text: drawn after the input's end
+    wherever the cursor is, kept until the text changes, and taken only by a motion forward from
+    the end (regression 57, §5.8). A screen golden, `hint-cursor-back`, read before it was
+    accepted, shows the hint after the input with the cursor moved back into it.
   - With a tab in the primary prompt, the default continuation's blanks were too narrow, since
     `measure` counts no tab and the layout draws one to its stop. `promptLines` turns a prompt's
     tabs into blanks to their stops (regression 58).
