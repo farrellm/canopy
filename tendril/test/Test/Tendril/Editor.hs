@@ -47,7 +47,7 @@ tests =
         text (fst (run defaultPlugins (typing "abc" <> [c 'a'] <> typing "x") start)) @?= "xabc",
       testCase "typing asks for a hint for each new text" $ do
         let (s, rs) = run defaultPlugins (typing "a") start
-        rs @?= [WantHint s.revision "a" (offset 1)],
+        rs @?= [WantHint s.revision "a"],
       testCase "a hint for an old revision is dropped" $ do
         let s1 = fst (run defaultPlugins (typing "a") start)
             s2 = fst (run defaultPlugins (typing "b") s1)
@@ -56,7 +56,7 @@ tests =
         hinted s2.revision @?= Just (Hint "c"),
       testCase "regression 57: a hint is for the text, kept as the cursor moves, and taken only from the end" $ do
         let (s1, rs1) = run defaultPlugins (typing "ab" <> [c 'b'] <> typing "x") start
-        (text s1, [(b, x) | WantHint _ b x <- rs1]) @?= ("axb", [("a", offset 1), ("ab", offset 2), ("axb", offset 2)])
+        (text s1, [b | WantHint _ b <- rs1]) @?= ("axb", ["a", "ab", "axb"])
         let s2 = fst (step defaultPlugins (millis 0) (Answer (Hinted s1.revision (Just (Hint "c")))) s1)
             s3 = fst (run defaultPlugins [c 'b', c 'f'] s2)
         (text s3, s3.hint) @?= ("axb", Just (Hint "c"))
@@ -259,7 +259,7 @@ tests =
         let s1 = fst (run defaultPlugins (typing "pr") start)
             s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 ["print"]))) s1)
             (s3, rs3) = run defaultPlugins [key' Tab] s2
-        (text s3, rs3) @?= ("print", [WantHint s3.revision "print" (offset 5)]),
+        (text s3, rs3) @?= ("print", [WantHint s3.revision "print"]),
       testCase "completions for an old revision open nothing" $ do
         let s1 = fst (run defaultPlugins (typing "pr" <> [key' Tab]) start)
             s2 = fst (run defaultPlugins (typing "o") s1)

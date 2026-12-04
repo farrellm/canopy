@@ -235,9 +235,9 @@ data Request app
   | -- | A hint for the text: what may follow its end, wherever the cursor
     -- is, as fish suggests for the whole command line. Answered by
     -- 'Hinted', and asked whenever the text changes, unless it is empty.
-    -- The cursor is there so a plug-in can suggest less while the user
-    -- edits before the end, as fish does after a trailing blank.
-    WantHint Revision Buffer (Offset 'CodePoint)
+    -- It names no cursor: the answer is kept while the cursor moves, so it
+    -- must not depend on where the cursor was.
+    WantHint Revision Buffer
   | -- | The validity of a text the validator was 'NotReady' for, answered
     -- by 'Validated'. The editor holds the host's input until it comes.
     WantValidity Revision Buffer
@@ -846,7 +846,7 @@ settle s0 (s, rs)
   | s.revision == s0.revision = (s, rs)
   | otherwise =
       ( clearAnswers s,
-        rs <> [WantHint s.revision s.state.buffer s.state.cursor | not (isEmpty s.state.buffer)]
+        rs <> [WantHint s.revision s.state.buffer | not (isEmpty s.state.buffer)]
       )
 
 -- | The editor without the answers and the reason about its text, and the

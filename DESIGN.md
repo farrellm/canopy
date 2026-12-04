@@ -1282,7 +1282,7 @@ an input:
 ```haskell
 data Request app
   = WantCompletion Revision Buffer (Offset 'CodePoint)  -- answered by Completed
-  | WantHint       Revision Buffer (Offset 'CodePoint)  -- answered by Hinted
+  | WantHint       Revision Buffer                      -- answered by Hinted
   | WantValidity   Revision Buffer                      -- after NotReady; answered by Validated
   | WantHistory    HistoryQuery                         -- answered by Recalled
   | Record         HistoryEntry
@@ -1557,7 +1557,8 @@ other key leaves and then does what it does.
   suggestion: `Move NextCluster`, `LineEnd` or `BufferEnd` take all of it, `NextWord` its first
   word. A hint is for the whole text, not the cursor's place in it, as fish's suggestion is for
   the command line: it is drawn after the input's end wherever the cursor is, and kept while the
-  cursor moves, until the text changes (M2.12).
+  cursor moves, until the text changes (M2.12). So `WantHint` names no cursor: an answer kept
+  while the cursor moves must not depend on where it was.
 
 **The renderer** is a second pure function, `Tendril.Editor.View.view :: WidthMode -> Plugins ->
 Theme -> EditorState app -> Doc`, from the editor's state to the live region's `Doc`: the input

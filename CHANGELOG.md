@@ -363,7 +363,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
     is for the command line, a hint is now for the whole text: drawn after the input's end
     wherever the cursor is, kept until the text changes, and taken only by a motion forward from
     the end (regression 57, §5.8). A screen golden, `hint-cursor-back`, read before it was
-    accepted, shows the hint after the input with the cursor moved back into it.
+    accepted, shows the hint after the input with the cursor moved back into it. `WantHint`
+    no longer sends the cursor, since a hint asked for mid-input was the one taken at the end.
   - With a tab in the primary prompt, the default continuation's blanks were too narrow, since
     `measure` counts no tab and the layout draws one to its stop. `promptLines` turns a prompt's
     tabs into blanks to their stops (regression 58).
