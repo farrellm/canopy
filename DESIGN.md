@@ -1006,7 +1006,7 @@ knowing either exists.
 | T3 widgets | `Tendril.Widget.Menu`, `.Hint`, `.Popup`, `.Prompt`, `.Search` | no |
 | T4 layout | `Tendril.Render.Style`, `.Doc`, `.Layout`, `.Grid`, `.Diff` | no |
 | T5 terminal | `Tendril.Term.Input` (decoder), `.Output` (VT emitter), `.Tty` (raw mode, size, SIGWINCH), `.Caps` (capability probing) | decoder and emitter no; `.Tty` yes |
-| T6 driver | `Tendril.Editor` (`EditorState`, `step`; §5.8), `Tendril.Effect`, `Tendril.Run` | `.Editor` no; the others yes |
+| T6 driver | `Tendril.Editor` (`EditorState`, `step`; §5.8), `Tendril.Editor.View` (`view`, the renderer), `Tendril.Effect`, `Tendril.Run` | `.Editor` and `.Editor.View` no; the others yes |
 
 T0–T5's pure parts and `Tendril.Editor` are where nearly all the logic and all the property tests
 are.
@@ -1188,7 +1188,8 @@ holds that neither coercion nor binding a `'ViNormal` command into the Emacs key
   empty input the editor ends input instead (D40); C-c interrupts, and is the editor's, not a command (M2.11). Registers' commands and
   a quoted insert read their argument from the next key, which a trie of commands cannot say, so
   they are `AskRegister` (C-x r s, C-x r i) and `QuotedInsert` (C-q), and the editor reads the key
-  (M2.11); Tab's menu and C-r's search wait for their widgets (M2.12).
+  (M2.11). Tab is `OpenMenu Completions`, and C-r and C-s are `HistorySearch` back and on (M2.12,
+  D41).
 
 **T1 applies the edits** (M2.4). `Tendril.Edit.Command.apply :: Command app m -> EditState -> Maybe
 EditState` runs the commands that change the text, the cursor, the selection, the kill ring or the
@@ -1203,6 +1204,8 @@ list, the edit commands are:
   region.
 - `YankPop`.
 - `CopyToRegister` and `InsertRegister`, for Emacs's registers, which vi's will share.
+- `ReplaceRange`, a range replaced, each end moved outward onto a boundary (a completion
+  taken, M2.12). `OpenMenu` and `HistorySearch` are the editor's.
 - `ReplaceAll`, the whole text replaced (the external editor's answer, M2.11), and
   `DeleteOrEndInput`, which edits as `Delete NextCluster` and which the editor first checks for an
   empty input (D40). `AskRegister` and `QuotedInsert` are the editor's, which reads their argument key; structural selection puts its
@@ -1313,8 +1316,9 @@ and layers slow semantic highlighting on top asynchronously (§9.1). The applica
 `Plugins` for each `step` from its own state: canopy's close over the current input's tree.
 
 **History is browsed a page at a time** (M2.11, D39). `HistoryQuery` asks for the newest entries
-after skipping some (`historyPage`, 64, at a time), and names the revision browsing started at, so
-an answer for browsing that has ended is dropped. A move past the entries recalled waits for the
+that contain its `matching` text (empty when browsing; what a history search is for, M2.12, D41),
+after skipping some (`historyPage`, 64, at a time), and names the revision browsing or the search
+started at, so an answer for one that has ended is dropped. A move past the entries recalled waits for the
 answer and is made when it comes. Browsing ends when the text changes by anything else; a motion in
 a recalled entry keeps it, so `Move LineUp` from its first line recalls the next one back. Moving on
 past the newest entry puts back the input browsing started over, with its undo tree, and with the
@@ -1505,9 +1509,9 @@ data EditorInput = Host InputEvent | Answer Answer     -- §5.7, §5.5
 -- canopy stamps each host-input event as its feeder reads it, and passes that on
 ```
 
-Everything the editor does is in it: keymaps, commands, the menu and hint widgets, dropping a stale
-answer, the hold after a `NotReady` (§5.5). Built in M2.11 (`Tendril.Editor`, D39), before the
-widgets, which M2.12 adds to it:
+Everything the editor does is in it: keymaps, commands, the menu, search and hint widgets, dropping
+a stale answer, the hold after a `NotReady` (§5.5). Built in M2.11 (`Tendril.Editor`, D39), before
+the widgets, which M2.12 added to it (below):
 
 - A chord follows the keymap's trie: a binding runs, a prefix waits (`s.pending`), and a sequence
   bound to nothing is dropped. With no prefix pending, a chord bound to nothing inserts what its
@@ -1526,10 +1530,40 @@ widgets, which M2.12 adds to it:
   puts back the selection it replaced; the default `enclosing` is the nearest pair of brackets.
 - A paste is inserted with its line breaks made line feeds. When the text changes, the hint, the
   completions and the diagnostic go, and a hint is asked for (`WantHint`) unless the input is empty.
-- `Edited` replaces the input as one undo step (`ReplaceAll`), when its revision is current. The renderer is a second pure function, from an
-`EditorState` to the live region's `Doc`. Canopy, which has to interleave host input with child
-output, calls both from its own `update` and view (§6.4, §8.3), and turns each `Request` into a
-`Command`.
+- `Edited` replaces the input as one undo step (`ReplaceAll`), when its revision is current.
+
+**The widgets** (M2.12, D41) are T3 values the editor holds, each pure: `Tendril.Widget.Menu`'s
+`Menu` (never empty, a zipper over its candidates), `Tendril.Widget.Search`'s `Search`, and the
+pieces the renderer draws (`.Prompt`, `.Hint`, `.Popup`). While the menu or a search is open the
+editor reads a key by the command it is bound to at the keymap's root, so a widget follows whatever
+keymap the editor reads: `OpenMenu` or a line down chooses the next candidate, a line up (or
+Shift-Tab) the one before, `AcceptOrNewline` takes it, `Deselect` (C-g) or Escape leaves, and any
+other key leaves and then does what it does.
+
+- `OpenMenu Completions` (Tab) opens the menu on the completions in hand, or asks for them
+  (`WantCompletion`) and opens when `Completed` comes for the current revision. One candidate is
+  put in at once (`ReplaceRange`), except in a hold, when nothing may change the text; none opens
+  nothing. The menu closes when the text changes, with the completions it was made of.
+- `HistorySearch` (C-r, C-s) is Emacs's incremental search over the history: the text typed is
+  sent as the query's `matching`, and the matches come a page at a time, newest first, a repeat
+  dropped; C-r goes to an older match, C-s to a newer, and a move past the last fails. **The
+  search leaves the input alone**: the match is shown in its place, and only taking it (Enter, or
+  any key that leaves the search) puts it into the input, as an undo tree of its own, like a
+  recalled entry, with the cursor where the text searched for starts. C-g or Escape leave the
+  input as it was.
+- **The hint is taken by a motion forward from the end of the input**, as fish takes its
+  suggestion: `Move NextCluster`, `LineEnd` or `BufferEnd` take all of it, `NextWord` its first
+  word. It is drawn only with the cursor there.
+
+**The renderer** is a second pure function, `Tendril.Editor.View.view :: WidthMode -> Plugins ->
+Theme -> EditorState app -> Doc`, from the editor's state to the live region's `Doc`: the input
+after its prompt (each later line after the continuation, blanks as wide as the prompt by
+default), in the styles `highlight` gives it with the selection and the diagnostic's range drawn
+over them; the hint after the cursor; the diagnostic's message or the search's line below; and the
+menu as a popup below the cursor, a page of eight at a time, its details in a column of their own.
+It measures only the prompt and the menu's columns, so it takes the host's width mode; the layout
+does the rest. Canopy, which has to interleave host input with child output, calls `step` and `view`
+from its own `update` and view (§6.4, §8.3), and turns each `Request` into a `Command`.
 
 ```haskell
 data LineEditor :: Effect where
@@ -3085,6 +3119,7 @@ input; a per-session toggle hides them.
 | D38 | A laid-out `Grid` is what the host shows, cell for cell: it is abstract, made only by `grid`, which blanks whatever the host would draw otherwise, and the layout measures text by what libghostty-vt's `print` draws (`pieces`), which is not its segmenter's clusters. A property paints generated documents on libghostty and reads them back (M2.9) | §5.6, §11.2 |
 | D39 | A `Revision` is the edit state's `version` paired with a count of the undo trees the editor has started, since recalling history starts a tree and returning to the input puts back an older version; so revisions only grow and one revision is one text. History is browsed by paged `HistoryQuery`s named by the revision browsing started at, and a move past the entries recalled waits for the answer (M2.11) | §5.5, §5.8 |
 | D40 | A hold keeps back every input that could change the text, the answers `Edited` and `Recalled` with host input, so `Validated` for the held revision is always the verdict on the text Enter was pressed on, and Enter never submits text that arrived after it. Ending input is a command, `DeleteOrEndInput` (readline's `delete-char-or-eof`), that a keymap binds, not a check on which chord ran `Delete NextCluster` (M2.11) | §5.4, §5.5, §5.8 |
+| D41 | The widgets are pure T3 values the editor holds, and while one is open a key is read by the command it is bound to at the keymap's root, so a widget follows any keymap; Escape and Shift-Tab, which no keymap binds, are read as themselves. A history search sends its text to the history (`HistoryQuery`'s `matching`) and leaves the input alone until a match is taken, which starts an undo tree as a recalled entry does. A motion forward from the end of the input takes the hint (fish). The renderer is `view`, pure, given the host's width mode for the prompt's and the menu's columns (M2.12) | §5.4, §5.5, §5.8 |
 
 ### 15.2 Deferred
 

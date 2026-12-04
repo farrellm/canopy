@@ -5,10 +5,13 @@
 module Test.Tendril.Editor (tests) where
 
 import Data.Map.Strict qualified as Map
+import Data.Text qualified as T
 import Tendril.Edit.Command (Command (..))
 import Tendril.Edit.Selection (Selection (..))
 import Tendril.Editor
   ( Answer (..),
+    Candidate (..),
+    CompletionList (..),
     Diag (..),
     EditorInput (..),
     EditorState,
@@ -26,10 +29,11 @@ import Tendril.Editor
     millis,
     step,
   )
-import Tendril.Keymap (Key (..), KeyChord, ModifierKey (..), bind, key, withAlt, withCtrl)
+import Tendril.Keymap (Key (..), KeyChord, ModifierKey (..), bind, key, withAlt, withCtrl, withShift)
 import Tendril.Keymap.Emacs (emacs)
 import Tendril.Term.Input (InputEvent (..), keyEvent)
-import Tendril.Text.Units (offset)
+import Tendril.Text.Units (offset, range)
+import Tendril.Widget.Search (failing)
 import Test.QuickCheck (Gen, chooseInt, conjoin, counterexample, cover, elements, forAll, frequency, listOf, vectorOf, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase, (@?=))
@@ -123,7 +127,7 @@ tests =
       testCase "history: up on the first line recalls, down comes back to the input" $ do
         let s1 = fst (run defaultPlugins (typing "dr") start)
             (s2, rs2) = run defaultPlugins [key' ArrowUp] s1
-            q = HistoryQuery {from = s1.revision, skip = 0, limit = historyPage}
+            q = HistoryQuery {from = s1.revision, matching = "", skip = 0, limit = historyPage}
         (text s2, filter isHistory rs2) @?= ("dr", [WantHistory q])
         let s3 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "two", HistoryEntry "one"])) s2)
         text s3 @?= "two"
@@ -230,6 +234,84 @@ tests =
         rs @?= [RunApp "mine"],
       testCase "the kill ring outlives a submission" $
         text (fst (run defaultPlugins (typing "ab" <> [c 'u', key' Enter, c 'y']) start)) @?= "ab",
+      testCase "Tab asks for completions, and the answer opens the menu" $ do
+        let (s1, rs1) = run defaultPlugins (typing "pr" <> [key' Tab]) start
+        [r | r@WantCompletion {} <- rs1] @?= [WantCompletion s1.revision "pr" (offset 2)]
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 ["print", "property", "prod"]))) s1)
+        fmap (.index) s2.menu @?= Just 0
+        -- Tab and down move on, up and Shift-Tab back; Enter takes the chosen one.
+        let s3 = fst (run defaultPlugins [key' Tab, key' ArrowDown, key' ArrowUp, chordI (withShift (key Tab)), key' Tab] s2)
+        fmap (.index) s3.menu @?= Just 1
+        let s4 = fst (run defaultPlugins [key' Enter] s3)
+        (text s4, s4.state.cursor, isJust s4.menu) @?= ("property", offset 8, False),
+      testCase "one candidate is put in at once" $ do
+        let s1 = fst (run defaultPlugins (typing "x = pr" <> [key' Tab]) start)
+            s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 4 6 ["print"]))) s1)
+        (text s2, isJust s2.menu) @?= ("x = print", False),
+      testCase "Tab with completions in hand puts the one candidate in, asking for one hint" $ do
+        let s1 = fst (run defaultPlugins (typing "pr") start)
+            s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 ["print"]))) s1)
+            (s3, rs3) = run defaultPlugins [key' Tab] s2
+        (text s3, rs3) @?= ("print", [WantHint s3.revision "print" (offset 5)]),
+      testCase "completions for an old revision open nothing" $ do
+        let s1 = fst (run defaultPlugins (typing "pr" <> [key' Tab]) start)
+            s2 = fst (run defaultPlugins (typing "o") s1)
+            s3 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 ["print", "prod"]))) s2)
+        (text s3, isJust s3.menu) @?= ("pro", False),
+      testCase "Escape closes the menu; another key closes it and does what it does" $ do
+        let s1 = open ["print", "prod"]
+        (text (fst (run defaultPlugins [key' Escape] s1)), isJust (fst (run defaultPlugins [key' Escape] s1)).menu) @?= ("pr", False)
+        let s2 = fst (run defaultPlugins (typing "x") s1)
+        (text s2, isJust s2.menu) @?= ("prx", False),
+      testCase "history search: typing asks for matches, and the input is kept until a match is taken" $ do
+        let s0 = fst (run defaultPlugins (typing "dr") start)
+            (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'a'), key' (Char 'b')] s0
+            q = HistoryQuery {from = s0.revision, matching = "ab", skip = 0, limit = 3}
+        [x.matching | WantHistory x <- rs1] @?= ["a", "ab"]
+        q' <- historyQuery (drop 1 rs1)
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q' [HistoryEntry "x ab", HistoryEntry "ab y", HistoryEntry "x ab"])) s1)
+        (text s2, fmap (.needle) s2.search) @?= ("dr", Just "ab")
+        q'.matching @?= q.matching
+        -- C-r goes back to the older match, past the repeat; Enter takes it.
+        let s3 = fst (run defaultPlugins [c 'r', key' Enter] s2)
+        (text s3, s3.state.cursor, isJust s3.search) @?= ("ab y", offset 0, False)
+        -- C-g leaves the input as it was.
+        let s4 = fst (run defaultPlugins [c 'g'] s2)
+        (text s4, isJust s4.search) @?= ("dr", False),
+      testCase "history search: another key takes the match, then does what it does" $ do
+        let s1 = searched "ab" ["x ab"]
+            s2 = fst (run defaultPlugins [c 'e'] s1)
+        (text s2, s2.state.cursor, isJust s2.search) @?= ("x ab", offset 4, False)
+        -- Undo goes back to the match as it was taken, an undo tree of its own.
+        text (fst (run defaultPlugins (typing "!" <> [c '_']) s2)) @?= "x ab",
+      testCase "history search: a move past the matches fails, and an answer for another text is dropped" $ do
+        let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'a')] start
+        q <- historyQuery rs1
+        let s2 = fst (run defaultPlugins [key' (Char 'b')] s1)
+            s3 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "a"])) s2)
+        (fmap (.needle) s3.search, text (fst (run defaultPlugins [key' Enter] s3))) @?= (Just "ab", "")
+        let s4 = searched "a" ["a"]
+        fmap failing (fst (run defaultPlugins [c 'r'] s4)).search @?= Just True
+        fmap failing (fst (run defaultPlugins [c 's'] s4)).search @?= Just True,
+      testCase "history search: a move waits for the next page" $ do
+        let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'e')] start
+        q <- historyQuery rs1
+        let page = [HistoryEntry ("e" <> show i) | i <- [1 .. historyPage]]
+            s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q page)) s1)
+            (s3, rs3) = run defaultPlugins (replicate (fromIntegral historyPage) (c 'r')) s2
+        [(x.matching, x.skip) | WantHistory x <- rs3] @?= [("e", historyPage)]
+        q2 <- historyQuery rs3
+        let s4 = fst (step defaultPlugins (millis 0) (Answer (Recalled q2 [HistoryEntry "older e"])) s3)
+        text (fst (run defaultPlugins [key' Enter] s4)) @?= "older e",
+      testCase "the hint is taken by a motion on from the end: all of it, or a word" $ do
+        let s1 = fst (run defaultPlugins (typing "pr") start)
+            s2 = fst (step defaultPlugins (millis 0) (Answer (Hinted s1.revision (Just (Hint "int(x) y")))) s1)
+        text (fst (run defaultPlugins [key' ArrowRight] s2)) @?= "print(x) y"
+        text (fst (run defaultPlugins [c 'e'] s2)) @?= "print(x) y"
+        text (fst (run defaultPlugins [m 'f'] s2)) @?= "print"
+        -- Not at the end, a motion only moves.
+        let s3 = fst (run defaultPlugins [c 'b'] s2)
+        (text (fst (run defaultPlugins [c 'f'] s3)), s3.hint) @?= ("pr", Just (Hint "int(x) y")),
       testProperty "revisions only grow, and one revision is one text" $
         forAll genSession $ \is ->
           let seen = session is
@@ -247,6 +329,26 @@ tests =
     ]
 
 type Ed = EditorState ()
+
+-- | Completions replacing a range, with no details.
+completions :: Word -> Word -> [Text] -> CompletionList
+completions a b cs = CompletionList (range (offset a) (offset b)) [Candidate x Nothing | x <- cs]
+
+-- | An editor holding "pr", with the menu open on candidates for it.
+open :: [Text] -> Ed
+open cs =
+  let s1 = fst (run defaultPlugins (typing "pr" <> [key' Tab]) start)
+   in fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 cs))) s1)
+
+-- | An empty editor searching the history for a text, which had these
+-- matches, and no more.
+searched :: Text -> [Text] -> Ed
+searched needle ms =
+  let (s1, rs1) = run defaultPlugins (c 'r' : typing needle) start
+      qs = [q | WantHistory q <- rs1, q.matching == needle]
+   in case qs of
+        [q] -> fst (step defaultPlugins (millis 0) (Answer (Recalled q (map HistoryEntry ms))) s1)
+        _ -> s1
 
 -- | An empty editor with the Emacs keymap.
 start :: Ed
@@ -299,6 +401,7 @@ genSession = do
           (3, flip replicate (key' ArrowUp) <$> chooseInt (1, 70)),
           (2, flip replicate (key' ArrowDown) <$> chooseInt (1, 5)),
           (4, pure <$> elements [key' Enter, key' Backspace, key' ArrowLeft, c 'a', c 'e', c 'u', c 'y', c '_', c '?', c 'c', c 'd', c 'x', m 'p', m 'n', c 'j']),
+          (2, pure <$> elements [key' Tab, c 'r', c 's', c 'g', key' Escape, key' ArrowRight, m 'f']),
           (1, pure [Host (Paste "p\rq")])
         ]
 
@@ -317,6 +420,8 @@ drive = go start [] . zip [0 :: Word64, 300 ..]
     go s acc [] = (s, reverse acc)
     go s acc ((t, i) : rest) =
       let (s', rs) = step defaultPlugins (millis t) i s
-          answers = [(t, Answer (Recalled q (answerFor q))) | WantHistory q <- rs]
+          answers =
+            [(t, Answer (Recalled q (answerFor q))) | WantHistory q <- rs]
+              <> [(t, Answer (Completed r (CompletionList (range x x) [Candidate "ab" Nothing, Candidate "(" Nothing]))) | WantCompletion r _ x <- rs]
        in go s' ((s'.revision, text s') : acc) (answers <> rest)
-    answerFor q = map HistoryEntry (take (fromIntegral q.limit) (drop (fromIntegral q.skip) historyEntries))
+    answerFor q = map HistoryEntry (take (fromIntegral q.limit) (drop (fromIntegral q.skip) (filter (q.matching `T.isInfixOf`) historyEntries)))

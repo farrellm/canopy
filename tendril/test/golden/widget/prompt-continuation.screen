@@ -1,0 +1,10 @@
+screen
+宽> a
+... b
+cells
+0 2-1.1
+1 111.1
+styles
+0 0-3 fg=2
+cursor
+1 5

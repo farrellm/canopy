@@ -18,6 +18,7 @@
 module Tendril.Render.Layout
   ( layout,
     sanitize,
+    measure,
   )
 where
 
@@ -95,6 +96,16 @@ sanitize t
       | isControl c = "<U+" <> T.justifyRight 4 '0' (T.toUpper (toText (showHex (ord c) ""))) <> ">"
       | graphemeBreak c `elem` [Control, CR, LF] = ""
       | otherwise = T.singleton c
+
+-- | How many cells a text takes on one row of a host in the width mode, as
+-- the layout draws it: sanitized, and measured by its pieces. A tab and a
+-- line break are not measured (their width depends on where they are), so a
+-- widget that measures text draws them otherwise.
+--
+-- >>> measure Clusters "a\x5BBD\ESC"
+-- Offset 5
+measure :: WidthMode -> Text -> Offset 'Column
+measure mode t = offset (sum [fromOffset w | (piece, w) <- pieces mode (sanitize t), piece /= "\t", piece /= "\n"])
 
 -- | The rows of the lines, and the first cursor among them.
 layoutLines :: WidthMode -> Word -> [[Item]] -> ([[Cell]], Maybe GridPos)

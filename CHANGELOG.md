@@ -329,6 +329,21 @@ Written as changes land, not at release (DESIGN.md §2.9).
   where `LineUp` and `LineDown` stay and the editor recalls history instead. `tendril-test` gains `Test.Tendril.Editor`: unit cases with no
   thread, and properties over random sessions that revisions only grow, that one revision is one
   text, and that a stale hint is dropped.
+- T3's widgets and the renderer (M2.12, DESIGN.md §5.5, §5.8, D41): `Tendril.Widget.Prompt`,
+  `.Menu`, `.Hint`, `.Popup` and `.Search`, and `Tendril.Editor.View`'s `view`, a pure function
+  from the editor's state to the live region's `Doc` (the input after its prompt in the
+  highlighter's styles, the selection and the diagnostic's range over them, the hint, the
+  diagnostic's message or the search's line, and the completion menu as a popup a page of eight at
+  a time). `Command` gains `OpenMenu`, `HistorySearch` and `ReplaceRange`, bound in the Emacs
+  keymap to Tab, C-r and C-s. While the menu or a search is open the editor reads a key by the
+  command it is bound to, so the widgets follow the keymap. A history search sends its text to the
+  history (`HistoryQuery` gains `matching`) and leaves the input alone until a match is taken; a
+  motion forward from the end of the input takes the hint, all of it or a word.
+  `CompletionList`, `Candidate` and `Hint` move to the widgets, and `Tendril.Editor` re-exports
+  them; `Tendril.Render.Layout` gains `measure`. `tendril-test` gains `Test.Tendril.Widget`, with
+  eight screen goldens, each read before it was accepted: the prompt and its continuation, the
+  hint, the menu and its second page, a diagnostic under a selection, and a search found and
+  failing.
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
   restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the

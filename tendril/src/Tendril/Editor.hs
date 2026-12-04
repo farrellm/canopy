@@ -63,6 +63,8 @@ module Tendril.Editor
     -- * The editor
     EditorState,
     editor,
+    Menu,
+    Search,
     EditorInput (..),
     Time,
     millis,
@@ -74,16 +76,19 @@ import Data.Char (isSpace)
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
-import Tendril.Edit.Command (Command (..), EditState, RegisterUse (..), editState, withBuffer)
+import Tendril.Edit.Command (Command (..), EditState, MenuId (..), RegisterUse (..), SearchKind (..), editState, setSelection, withBuffer)
 import Tendril.Edit.Motion (Motion (..), onFirstLine, onLastLine)
 import Tendril.Edit.Register (Register (..))
 import Tendril.Edit.Selection (Selection (..), region)
 import Tendril.Edit.Undo (Time, Undoable, carrying, edit, interrupted, millis, reselect, undoable)
-import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), controlChar, follow, key, withCtrl)
+import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), controlChar, follow, key, withCtrl, withShift)
 import Tendril.Render.Style (Style)
 import Tendril.Term.Input (InputEvent (..), KeyAction (..), KeyEvent (..), keyText)
-import Tendril.Text.Buffer (Buffer, clusterEnd, clustersBefore, clustersFrom, fromText, isEmpty)
+import Tendril.Text.Buffer (Buffer, clusterEnd, clustersBefore, clustersFrom, extent, fromText, isEmpty)
 import Tendril.Text.Units (Offset, Range, Unit (..), range)
+import Tendril.Widget.Hint (Hint (..), firstWord)
+import Tendril.Widget.Menu (Candidate (..), CompletionList (..), Menu, menu, next, previous, selected)
+import Tendril.Widget.Search (Search, addMatches, deleteBack, newer, older, search, showing, typeText, wants)
 
 -- $setup
 -- >>> import Tendril.Text.Units (offset, range)
@@ -267,35 +272,17 @@ data Answer
     Edited Revision Text
   deriving stock (Eq, Show)
 
--- | Completions: a range of the text, and what may replace it.
-data CompletionList = CompletionList
-  { -- | what a candidate replaces
-    replacing :: Range 'CodePoint,
-    -- | the candidates, best first
-    candidates :: [Candidate]
-  }
-  deriving stock (Eq, Show)
-
--- | One completion.
-data Candidate = Candidate
-  { -- | the text it inserts
-    insert :: Text,
-    -- | what to show beside it (a type, a kind), if anything
-    detail :: Maybe Text
-  }
-  deriving stock (Eq, Show)
-
--- | Text to show after the cursor, greyed, as a suggestion.
-newtype Hint = Hint Text
-  deriving stock (Eq, Show)
-
--- | A query for earlier inputs: the newest entries after skipping some,
--- for the history browsing that started at a revision.
+-- | A query for earlier inputs: the newest entries that contain a text,
+-- after skipping some, for the history browsing or search that started at a
+-- revision.
 data HistoryQuery = HistoryQuery
-  { -- | the revision the browsing started at, which names it: an answer
-    -- for browsing that has ended is dropped
+  { -- | the revision the browsing or search started at, which names it: an
+    -- answer for one that has ended is dropped
     from :: Revision,
-    -- | how many of the newest entries to pass over
+    -- | the text an entry must contain: empty to browse every entry, or
+    -- what a history search is for (M2.12)
+    matching :: Text,
+    -- | how many of the newest entries that contain it to pass over
     skip :: Word,
     -- | the most entries to return
     limit :: Word
@@ -329,6 +316,8 @@ data EditorInput
 -- * @s.hint@, @s.completions@ and @s.diagnostic@, the answers and the
 --   validator's reason for the current revision, cleared when the text
 --   changes;
+-- * @s.menu@, the completion menu, if it is open, and @s.search@, the
+--   history search, if one is under way (M2.12);
 -- * @s.holding@, whether input is held for a 'Validated';
 -- * @s.pending@, whether a key sequence is part way through (a keymap
 --   prefix, or a command waiting for its argument key).
@@ -345,7 +334,20 @@ data EditorState app = EditorState
     edExpanded :: [Selection],
     edHint :: Maybe Hint,
     edCompletions :: Maybe CompletionList,
-    edDiagnostic :: Maybe Diag
+    edDiagnostic :: Maybe Diag,
+    edMenu :: Maybe MenuState,
+    edSearch :: Maybe Searching
+  }
+
+-- | The completion menu: asked for, its completions not here yet, or open.
+data MenuState = MenuWanted | MenuOpen Menu
+
+-- | A history search under way: the widget, the revision it started at,
+-- and the query out, if any.
+data Searching = Searching
+  { widget :: Search,
+    since :: Revision,
+    query :: Maybe HistoryQuery
   }
 
 -- | The keymap, and the part of it a prefix has reached.
@@ -389,6 +391,14 @@ instance HasField "completions" (EditorState app) (Maybe CompletionList) where
 instance HasField "diagnostic" (EditorState app) (Maybe Diag) where
   getField = (.edDiagnostic)
 
+instance HasField "menu" (EditorState app) (Maybe Menu) where
+  getField s = case s.edMenu of
+    Just (MenuOpen m) -> Just m
+    _ -> Nothing
+
+instance HasField "search" (EditorState app) (Maybe Search) where
+  getField s = (.widget) <$> s.edSearch
+
 instance HasField "holding" (EditorState app) Bool where
   getField = isJust . (.edHold)
 
@@ -408,7 +418,9 @@ editor km =
       edExpanded = [],
       edHint = Nothing,
       edCompletions = Nothing,
-      edDiagnostic = Nothing
+      edDiagnostic = Nothing,
+      edMenu = Nothing,
+      edSearch = Nothing
     }
 
 -- | The editor after one input, at a time, and what it asks of the
@@ -456,7 +468,9 @@ interrupts = \case
 host :: Plugins -> Time -> InputEvent -> EditorState app -> (EditorState app, [Request app])
 host p t e s = case e of
   Key k -> onKey p t k s
-  Paste txt -> command p t (Insert (lineFeeds txt)) (resetKeys s)
+  Paste txt
+    | Just se <- s.edSearch -> searchWith (typeText (lineFeeds txt)) se s
+    | otherwise -> command p t (Insert (lineFeeds txt)) (resetKeys s)
   Mouse _ -> (s, [])
   Focus _ -> (s, [])
   Resize _ -> (s, [])
@@ -478,6 +492,8 @@ onKey p t e s
   | Just Quoted <- s.edAwait = argument Quoted
   | interrupts (Key e) = (fresh s, [Interrupt])
   | Just a <- s.edAwait = argument a
+  | Just se <- s.edSearch = searchKey p t e se s
+  | Just (MenuOpen mn) <- s.edMenu = menuKey p t e mn s
   | otherwise = case s.edKeys of
       Keys km at -> case follow e.chord (fromMaybe km at) of
         Bound cmd -> command p t cmd (resetKeys s)
@@ -493,6 +509,109 @@ onKey p t e s
         Just [c] ->
           command p t (registerCommand use (Register c)) done
         _ -> (editorCommand done, [])
+
+-- | What a key does in a widget: read from the command it is bound to at
+-- the keymap's root, so a widget follows the keymap the editor reads, and
+-- from Escape and Shift-Tab, which no keymap binds.
+data WidgetKey
+  = -- | 'OpenMenu', or a line down: the menu's next candidate.
+    NextItem
+  | -- | A line up, or Shift-Tab: the menu's candidate before.
+    PrevItem
+  | -- | 'AcceptOrNewline': take the candidate or the match.
+    Take
+  | -- | 'Deselect' (Emacs's C-g), or Escape: leave the widget.
+    Leave
+  | -- | 'HistorySearch': the next match that way.
+    SearchOn SearchKind
+  | -- | @'Delete' 'PrevCluster'@: the search's text one cluster shorter.
+    DeleteBack
+
+-- | The widget key a chord is, if any.
+widgetKey :: KeyChord -> EditorState app -> Maybe WidgetKey
+widgetKey ch s
+  | ch == key Escape = Just Leave
+  | ch == withShift (key Tab) = Just PrevItem
+  | otherwise = case s.edKeys of
+      Keys km _ -> case follow ch km of
+        Bound cmd -> case cmd of
+          OpenMenu _ -> Just NextItem
+          Move LineDown -> Just NextItem
+          Move LineUp -> Just PrevItem
+          AcceptOrNewline -> Just Take
+          Deselect -> Just Leave
+          HistorySearch k -> Just (SearchOn k)
+          Delete PrevCluster -> Just DeleteBack
+          _ -> Nothing
+        _ -> Nothing
+
+-- | A key while the history search is under way. Typing searches for more,
+-- its keys move between matches, Enter takes the match into the input and
+-- C-g or Escape leaves the input as it was; any other key takes the match
+-- and then does what it does.
+searchKey :: Plugins -> Time -> KeyEvent -> Searching -> EditorState app -> (EditorState app, [Request app])
+searchKey p t e se s = case widgetKey e.chord s of
+  Just (SearchOn SearchBackward) -> searchWith older se s
+  Just (SearchOn SearchForward) -> searchWith newer se s
+  Just DeleteBack -> searchWith deleteBack se s
+  Just Take -> takeMatch se s
+  Just Leave -> (editorCommand s {edSearch = Nothing}, [])
+  _ -> case keyText e of
+    Just txt -> searchWith (typeText txt) se s
+    Nothing ->
+      let (s', rs) = takeMatch se s
+       in second (rs <>) (onKey p t e s')
+
+-- | The search after a change to it, asking the history for more matches
+-- if a move waits for them.
+searchWith :: (Search -> Search) -> Searching -> EditorState app -> (EditorState app, [Request app])
+searchWith f se s = case wants w of
+  Just k
+    | let q = HistoryQuery {from = se.since, matching = w.needle, skip = k, limit = historyPage},
+      Just q /= se.query ->
+        (s {edSearch = Just se {widget = w, query = Just q}}, [WantHistory q])
+  _ -> (s {edSearch = Just se {widget = w}}, [])
+  where
+    w = f se.widget
+
+-- | The search ended, its match shown put into the input with the cursor
+-- where the text searched for starts, as a history entry is: an undo tree
+-- of its own. With no match shown, the input is as it was.
+takeMatch :: Searching -> EditorState app -> (EditorState app, [Request app])
+takeMatch se s0 = case showing se.widget of
+  Nothing -> (editorCommand s, [])
+  Just (m, at) ->
+    settle s (newTree (undoable (setSelection (Selection at Nothing) (withBuffer (fromText m) s.state))) s {edBrowse = Nothing}, [])
+  where
+    s = s0 {edSearch = Nothing}
+
+-- | A key while the completion menu is open. Its keys move between
+-- candidates, Enter puts the chosen one in, and C-g or Escape closes it;
+-- any other key closes it and then does what it does.
+menuKey :: Plugins -> Time -> KeyEvent -> Menu -> EditorState app -> (EditorState app, [Request app])
+menuKey p t e mn s = case widgetKey e.chord s of
+  Just NextItem -> (s {edMenu = Just (MenuOpen (next mn))}, [])
+  Just PrevItem -> (s {edMenu = Just (MenuOpen (previous mn))}, [])
+  Just Take -> command p t (candidateCommand mn.replacing (selected mn)) closed
+  Just Leave -> (editorCommand closed, [])
+  _ -> onKey p t e closed
+  where
+    closed = s {edMenu = Nothing}
+
+-- | The command that puts a candidate in place of the range it replaces.
+candidateCommand :: Range 'CodePoint -> Candidate -> Command app m
+candidateCommand r c = ReplaceRange r c.insert
+
+-- | Completions for the menu: it opens on them, or, with one candidate, is
+-- closed and the command that puts it in is given back to run, unless a
+-- hold is waiting, when nothing may change the text. With none, it does not
+-- open.
+openMenu :: CompletionList -> EditorState app -> Either (Command app m, EditorState app) (EditorState app)
+openMenu cs s = case menu cs of
+  Just mn
+    | [c] <- cs.candidates, not s.holding -> Left (candidateCommand cs.replacing c, s {edMenu = Nothing})
+    | otherwise -> Right s {edMenu = Just (MenuOpen mn)}
+  Nothing -> Right s {edMenu = Nothing}
 
 -- | What a register named for 'AskRegister' is used for.
 registerCommand :: RegisterUse -> Register -> Command app m
@@ -513,6 +632,7 @@ command p t cmd s0 = settle s0 $ case cmd of
   Move LineDown | onLastLine buffer x -> history Newer s0
   HistoryPrev -> history Older s0
   HistoryNext -> history Newer s0
+  Move m | Just txt <- hinted m -> edited (editWith t (Insert txt) s, [])
   _ -> edited (other cmd)
   where
     -- Browsing ends when the text is changed by anything but the history,
@@ -529,6 +649,17 @@ command p t cmd s0 = settle s0 $ case cmd of
       EditExternal -> (editorCommand s, [EditExternally s0.revision buffer])
       App a -> (editorCommand s, [RunApp a])
       QuotedInsert -> (editorCommand s {edAwait = Just Quoted}, [])
+      OpenMenu Completions -> case (s0.edCompletions, s0.edMenu) of
+        -- 'command' settles what this does, so the candidate is an edit here.
+        (Just cs, _) -> (either (uncurry (editWith t)) id (openMenu cs (editorCommand s)), [])
+        (Nothing, Just MenuWanted) -> (editorCommand s, [])
+        (Nothing, _) -> (editorCommand s {edMenu = Just MenuWanted}, [WantCompletion s0.revision buffer x])
+      HistorySearch k ->
+        let se = Searching {widget = search, since = s0.revision, query = Nothing}
+            s' = editorCommand s {edMenu = Nothing}
+         in case k of
+              SearchBackward -> searchWith older se s'
+              SearchForward -> searchWith newer se s'
       AskRegister use -> (editorCommand s {edAwait = Just (NameRegister use)}, [])
       c -> (editWith t c s, [])
     -- Any command but structural selection forgets the selections it
@@ -536,6 +667,18 @@ command p t cmd s0 = settle s0 $ case cmd of
     s = s0 {edExpanded = []}
     buffer = s0.state.buffer
     x = s0.state.cursor
+    -- A motion forward from the end of the input takes the hint, as fish
+    -- takes its suggestion: all of it, or a word of it for 'NextWord'.
+    hinted m = do
+      h <- s0.edHint
+      guard (x == extent buffer)
+      case m of
+        NextCluster -> Just (whole h)
+        LineEnd -> Just (whole h)
+        BufferEnd -> Just (whole h)
+        NextWord -> Just (firstWord h)
+        _ -> Nothing
+    whole (Hint h) = h
     expand =
       let sel = s0.state.selection
           r = fromMaybe (range sel.cursor sel.cursor) (region sel)
@@ -570,7 +713,12 @@ decide t v s = case v of
 -- | An answer.
 answer :: Plugins -> Time -> Answer -> EditorState app -> (EditorState app, [Request app])
 answer p t a s = case a of
-  Completed r cs -> (if current r then s {edCompletions = Just cs} else s, [])
+  Completed r cs
+    | not (current r) -> (s, [])
+    | Just MenuWanted <- s.edMenu -> either (uncurry (command p t)) (,[]) (openMenu cs s')
+    | otherwise -> (s', [])
+    where
+      s' = s {edCompletions = Just cs}
   Hinted r h -> (if current r then s {edHint = h} else s, [])
   Edited r txt
     | current r -> command p t (ReplaceAll (lineFeeds txt)) (resetKeys s)
@@ -581,6 +729,11 @@ answer p t a s = case a of
     Just (Hold r' held)
       | r == r' -> foldl' replay (settle s (decide t v s {edHold = Nothing})) held
     _ -> (s, [])
+  Recalled q es
+    | Just se <- s.edSearch,
+      se.query == Just q,
+      q.matching == se.widget.needle ->
+        searchWith (addMatches q.limit [e | HistoryEntry e <- es]) se {query = Nothing} s
   Recalled q es -> case s.edBrowse of
     Just b
       | Just (q', n) <- b.asked,
@@ -620,7 +773,7 @@ browse n b0 s
        in case b.asked of
             Just (q, _) -> (waiting q, [])
             Nothing ->
-              let q = HistoryQuery {from = b.origin, skip = fromIntegral loaded, limit = historyPage}
+              let q = HistoryQuery {from = b.origin, matching = "", skip = fromIntegral loaded, limit = historyPage}
                in (waiting q, [WantHistory q])
   | otherwise = (show' (max 0 (min loaded target)) (second (const 0) <$> b.asked), [])
   where
@@ -649,7 +802,7 @@ newTree u s = s {edUndo = carrying s.state u, edTrees = s.edTrees + 1, edExpande
 -- interruption: the kill ring and the registers stay.
 fresh :: EditorState app -> EditorState app
 fresh s =
-  clearAnswers (newTree (undoable (withBuffer mempty s.state)) (resetKeys s)) {edHold = Nothing, edBrowse = Nothing}
+  clearAnswers (newTree (undoable (withBuffer mempty s.state)) (resetKeys s)) {edHold = Nothing, edBrowse = Nothing, edSearch = Nothing}
 
 -- | The keymap back at its start, with no argument awaited.
 resetKeys :: EditorState app -> EditorState app
@@ -665,9 +818,10 @@ settle s0 (s, rs)
         rs <> [WantHint s.revision s.state.buffer s.state.cursor | not (isEmpty s.state.buffer)]
       )
 
--- | The editor without the answers and the reason about its text.
+-- | The editor without the answers and the reason about its text, and the
+-- menu made of them.
 clearAnswers :: EditorState app -> EditorState app
-clearAnswers s = s {edHint = Nothing, edCompletions = Nothing, edDiagnostic = Nothing}
+clearAnswers s = s {edHint = Nothing, edCompletions = Nothing, edDiagnostic = Nothing, edMenu = Nothing}
 
 -- | A letter with ctrl.
 control :: Char -> KeyChord

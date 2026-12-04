@@ -1,0 +1,12 @@
+screen
+> def f(x):
+    return x
+cells
+0 1.111.11111
+1 ....111111.1
+styles
+0 0-1 bold
+0 2-4 bold fg=4
+1 4-9 bold fg=4
+cursor
+1 10

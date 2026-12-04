@@ -1,0 +1,16 @@
+screen
+>       v
+     value_9
+     value_10
+cells
+0 1.......1
+1 .....1111111
+2 .....11111111
+styles
+0 0-1 bold
+1 4-13 bg=8
+2 4 bg=8
+2 5-12 bold inverse
+2 13 bg=8
+cursor
+0 9
