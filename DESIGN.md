@@ -1552,7 +1552,10 @@ other key leaves and then does what it does.
   recalled entry, with the cursor where the text searched for starts. Like a recalled entry it is
   browsed: moving on past it puts back the input as it was before the search, and moving back
   from it recalls the newest entry, not the one before the match (D-deferred-15). C-g or Escape
-  leave the input as it was.
+  leave the input as it was. The external editor's text (`Edited`), come during a search, ends
+  it as C-g does and then replaces the input: what was written in the editor costs more to lose
+  than a search does to type again, and kept back until the search ended it would be dropped
+  as stale once a match was taken.
 - **The hint is taken by a motion forward from the end of the input**, as fish takes its
   suggestion: `Move NextCluster`, `LineEnd` or `BufferEnd` take all of it, `NextWord` its first
   word. A hint is for the whole text, not the cursor's place in it, as fish's suggestion is for
@@ -3134,7 +3137,7 @@ input; a per-session toggle hides them.
 | D38 | A laid-out `Grid` is what the host shows, cell for cell: it is abstract, made only by `grid`, which blanks whatever the host would draw otherwise, and the layout measures text by what libghostty-vt's `print` draws (`pieces`), which is not its segmenter's clusters. A property paints generated documents on libghostty and reads them back (M2.9) | §5.6, §11.2 |
 | D39 | A `Revision` is the edit state's `version` paired with a count of the undo trees the editor has started, since recalling history starts a tree and returning to the input puts back an older version; so revisions only grow and one revision is one text. History is browsed by paged `HistoryQuery`s named by the revision browsing started at, and a move past the entries recalled waits for the answer (M2.11) | §5.5, §5.8 |
 | D40 | A hold keeps back every input that could change the text, the answers `Edited` and `Recalled` with host input, so `Validated` for the held revision is always the verdict on the text Enter was pressed on, and Enter never submits text that arrived after it. Ending input is a command, `DeleteOrEndInput` (readline's `delete-char-or-eof`), that a keymap binds, not a check on which chord ran `Delete NextCluster` (M2.11) | §5.4, §5.5, §5.8 |
-| D41 | The widgets are pure T3 values the editor holds, and while one is open a key is read by the command it is bound to at the keymap's root, so a widget follows any keymap; Escape and Shift-Tab, which no keymap binds, are read as themselves. A history search sends its text to the history (`HistoryQuery`'s `matching`) and leaves the input alone until a match is taken, which starts an undo tree as a recalled entry does. A motion forward from the end of the input takes the hint (fish). The renderer is `view`, pure, given the host's width mode for the prompt's and the menu's columns (M2.12) | §5.4, §5.5, §5.8 |
+| D41 | The widgets are pure T3 values the editor holds, and while one is open a key is read by the command it is bound to at the keymap's root, so a widget follows any keymap; Escape and Shift-Tab, which no keymap binds, are read as themselves. A history search sends its text to the history (`HistoryQuery`'s `matching`) and leaves the input alone until a match is taken, which starts an undo tree as a recalled entry does; the external editor's text, come during a search, ends it first. A motion forward from the end of the input takes the hint (fish). The renderer is `view`, pure, given the host's width mode for the prompt's and the menu's columns (M2.12) | §5.4, §5.5, §5.8 |
 
 ### 15.2 Deferred
 

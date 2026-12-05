@@ -324,6 +324,31 @@ tests =
         let s4 = searched "" "a" ["a"]
         fmap failing (fst (run defaultPlugins [c 'r'] s4)).search @?= Just True
         fmap failing (fst (run defaultPlugins [c 's'] s4)).search @?= Just True,
+      testCase "regression 60: an answer for a text deleted from the search does not stop that text being asked for again" $ do
+        let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'a'), key' Backspace] start
+        q <- historyQuery rs1
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "x a"])) s1)
+            (_, rs3) = run defaultPlugins [key' (Char 'a')] s2
+        [x.matching | WantHistory x <- rs3] @?= ["a"],
+      testCase "regression 61: a history move still owed when a search starts does not change the input" $ do
+        let s0 = fst (run defaultPlugins (typing "dr") start)
+            (s1, rs1) = run defaultPlugins [key' ArrowUp, c 'r'] s0
+        q <- historyQuery rs1
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "old"])) s1)
+        (text s2, isJust s2.search) @?= ("dr", True),
+      testCase "regression 62: completions not for the cursor give up a waiting menu, so Tab asks again" $ do
+        let s1 = fst (run defaultPlugins (typing "x pr" <> [key' Tab]) start)
+            s2 = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 1 ["print", "prod"]))) s1)
+            (s3, rs3) = run defaultPlugins [key' Tab] s2
+        ([r | r@WantCompletion {} <- rs3], isJust s3.menu) @?= ([WantCompletion s3.revision "x pr" (offset 4)], False),
+      testCase "regression 63: the external editor's text, come during a search, ends the search and replaces the input" $ do
+        let (s1, rs1) = run defaultPlugins (typing "ab" <> [c 'x', c 'e', c 'r', key' (Char 'a')]) start
+        r <- case [r' | EditExternally r' _ <- rs1] of
+          [r'] -> pure r'
+          other -> fail (show other)
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Edited r "new")) s1)
+        (text s2, isJust s2.search) @?= ("new", False)
+        text (fst (run defaultPlugins [c '_'] s2)) @?= "ab",
       testCase "history search: a move waits for the next page" $ do
         let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'e')] start
         q <- historyQuery rs1

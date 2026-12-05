@@ -378,6 +378,17 @@ Written as changes land, not at release (DESIGN.md §2.9).
     from before it, so Tab then Up still opened the menu when the completions came. `command`
     now forgets the waiting menu, and the replaced selections, once before it dispatches, and
     every branch starts from that state (regression 59).
+  - A search's text deleted while its query was out (C-r, a, Backspace), then typed again after
+    the answer came, sent no query, since the answer was dropped but the query kept, so the
+    search waited for ever. An answer for a text the search no longer has now ends its query
+    (regression 60).
+  - Up with its page still to come, then C-r, let the history's answer change the input under
+    the search. Starting a search drops a history move still owed (regression 61).
+  - Completions whose range was not the cursor's left the menu waiting, and Tab then neither
+    opened nor asked again. Such an answer now gives the waiting menu up (regression 62).
+  - The external editor's text, come while a history search was open (C-x C-e, then C-r),
+    replaced the input under the search, and taking a match then threw it away. It now ends the
+    search, as C-g does, and then replaces the input (regression 63, §5.8, D41).
   - `tendril/CLAUDE.md`: the renderer is exempt from the rule against `toText` of the whole
     buffer on a keystroke's path, since it draws the whole input.
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that

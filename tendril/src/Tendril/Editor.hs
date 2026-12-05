@@ -682,8 +682,10 @@ command p t cmd s0 = settle s0 $ case cmd of
           | covers cs x -> (either (uncurry (editWith t)) id (openMenu cs (editorCommand s)), [])
         (_, Just MenuWanted) -> (editorCommand s, [])
         _ -> (editorCommand s {edMenu = Just MenuWanted}, [WantCompletion s0.revision buffer x])
+      -- A history move still owed is dropped, so its answer cannot change
+      -- the input under the search.
       HistorySearch k ->
-        searchWith (searchMove k) Searching {widget = search, since = s0.revision, query = Nothing} (editorCommand s)
+        searchWith (searchMove k) Searching {widget = search, since = s0.revision, query = Nothing} (editorCommand s {edBrowse = (\b -> b {asked = Nothing}) <$> s.edBrowse})
       AskRegister use -> (editorCommand s {edAwait = Just (NameRegister use)}, [])
       c -> (editWith t c s, [])
     -- What every command forgets, before it does anything, so no branch
@@ -749,10 +751,14 @@ answer p t a s = case a of
     | Just MenuWanted <- s.edMenu, covers cs s.state.cursor -> either (uncurry (command p t)) (,[]) (openMenu cs s')
     | otherwise -> (s', [])
     where
-      s' = s {edCompletions = Just cs}
+      -- A menu waiting for completions that are not for the cursor gives
+      -- up, so Tab asks again.
+      s' = s {edCompletions = Just cs, edMenu = case s.edMenu of Just MenuWanted -> Nothing; waiting -> waiting}
   Hinted r h -> (if current r then s {edHint = h} else s, [])
+  -- The editor's text ends a search, as C-g would, so the text replaces
+  -- the input the search left alone, not under a match still shown.
   Edited r txt
-    | current r -> command p t (ReplaceAll (lineFeeds txt)) (resetKeys s)
+    | current r -> command p t (ReplaceAll (lineFeeds txt)) (resetKeys s {edSearch = Nothing})
     | otherwise -> (s, [])
   -- Nothing that changes the text gets past a hold, so the held revision
   -- is still the current one.
@@ -760,11 +766,13 @@ answer p t a s = case a of
     Just (Hold r' held)
       | r == r' -> foldl' replay (settle s (decide t v s {edHold = Nothing})) held
     _ -> (s, [])
+  -- The search's answer, or, for a text the search no longer has, only
+  -- the end of its query, so typing that text again asks anew.
   Recalled q es
     | Just se <- s.edSearch,
-      se.query == Just q,
-      q.matching == se.widget.needle ->
-        searchWith (addMatches q.limit [e | HistoryEntry e <- es]) se {query = Nothing} s
+      se.query == Just q ->
+        let add = if q.matching == se.widget.needle then addMatches q.limit [e | HistoryEntry e <- es] else id
+         in searchWith add se {query = Nothing} s
   Recalled q es -> case s.edBrowse of
     Just b
       | Just (q', n) <- b.asked,
