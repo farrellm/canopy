@@ -17,8 +17,6 @@ import Tendril.Editor
     EditorInput (..),
     EditorState,
     Hint (..),
-    HistoryEntry (..),
-    HistoryQuery (..),
     Plugins (..),
     Request (..),
     Revision,
@@ -42,7 +40,7 @@ import Tendril.Widget.Prompt (Prompt (..), promptLines, textPrompt)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsString)
 import Test.Tasty.HUnit (testCase, (@?=))
-import Test.Tendril.Editor (c, chordI, key', typing)
+import Test.Tendril.Editor (c, chordI, key', searched, typing)
 import Test.Tendril.Editor qualified as Editor
 import Test.Tendril.Render.Host (dump, host)
 
@@ -129,13 +127,6 @@ invalid = defaultPlugins {validate = \_ b -> Invalid (Diag (Just (range (offset 
 -- leave.
 answered :: [EditorInput] -> (Revision -> Answer) -> Ed
 answered is a = let s = drive is in fst (step defaultPlugins (millis 0) (Answer (a s.revision)) s)
-
--- | An editor with an input, searching the history for a text, the history
--- answering with these matches and no more.
-searched :: Text -> Text -> [Text] -> Ed
-searched input needle ms =
-  let (s1, rs) = run (typing input <> [c 'r'] <> typing needle) (editor emacs)
-   in foldl' (\s q -> fst (step defaultPlugins (millis 0) (Answer (Recalled q (map HistoryEntry ms))) s)) s1 [q | WantHistory q <- rs, q.matching == needle]
 
 -- * The input's lines
 

@@ -2,7 +2,7 @@
 -- function, with no thread. An answer for an old revision is dropped; after a
 -- 'NotReady', later input is held and replayed in order when 'Validated'
 -- arrives; and the editor's own keys and commands.
-module Test.Tendril.Editor (tests, run, key', chordI, c, typing) where
+module Test.Tendril.Editor (tests, run, searched, key', chordI, c, typing) where
 
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
@@ -299,7 +299,7 @@ tests =
         let s4 = fst (run defaultPlugins [c 'g'] s2)
         (text s4, isJust s4.search) @?= ("dr", False),
       testCase "history search: another key takes the match, then does what it does" $ do
-        let s1 = searched "ab" ["x ab"]
+        let s1 = searched "" "ab" ["x ab"]
             s2 = fst (run defaultPlugins [c 'e'] s1)
         (text s2, s2.state.cursor, isJust s2.search) @?= ("x ab", offset 4, False)
         -- Undo goes back to the match as it was taken, an undo tree of its own.
@@ -321,7 +321,7 @@ tests =
         let s2 = fst (run defaultPlugins [key' (Char 'b')] s1)
             s3 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "a"])) s2)
         (fmap (.needle) s3.search, text (fst (run defaultPlugins [key' Enter] s3))) @?= (Just "ab", "")
-        let s4 = searched "a" ["a"]
+        let s4 = searched "" "a" ["a"]
         fmap failing (fst (run defaultPlugins [c 'r'] s4)).search @?= Just True
         fmap failing (fst (run defaultPlugins [c 's'] s4)).search @?= Just True,
       testCase "history search: a move waits for the next page" $ do
@@ -371,15 +371,12 @@ open cs =
   let s1 = fst (run defaultPlugins (typing "pr" <> [key' Tab]) start)
    in fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 cs))) s1)
 
--- | An empty editor searching the history for a text, which had these
--- matches, and no more.
-searched :: Text -> [Text] -> Ed
-searched needle ms =
-  let (s1, rs1) = run defaultPlugins (c 'r' : typing needle) start
-      qs = [q | WantHistory q <- rs1, q.matching == needle]
-   in case qs of
-        [q] -> fst (step defaultPlugins (millis 0) (Answer (Recalled q (map HistoryEntry ms))) s1)
-        _ -> s1
+-- | An editor with an input, searching the history for a text, the history
+-- answering with these matches and no more.
+searched :: Text -> Text -> [Text] -> Ed
+searched input needle ms =
+  let (s1, rs) = run defaultPlugins (typing input <> [c 'r'] <> typing needle) start
+   in foldl' (\s q -> fst (step defaultPlugins (millis 0) (Answer (Recalled q (map HistoryEntry ms))) s)) s1 [q | WantHistory q <- rs, q.matching == needle]
 
 -- | An empty editor with the Emacs keymap.
 start :: Ed

@@ -594,7 +594,7 @@ takeMatch :: Searching -> EditorState app -> (EditorState app, [Request app])
 takeMatch se s0 = case showing se.widget of
   Nothing -> (editorCommand s, [])
   Just (m, at) ->
-    settle s (newTree (undoable (setSelection (collapsed at) (withBuffer (fromText m) s.state))) s {edBrowse = Just (taken m)}, [])
+    settle s (entryTree m (Just at) s {edBrowse = Just (taken m)}, [])
   where
     s = s0 {edSearch = Nothing}
     -- Browsing over the input the search started from, or over the one
@@ -821,7 +821,12 @@ browse n b0 s
     tree i
       | i == b.shown = Just s {edUndo = interrupted s.edUndo}
       | i == 0 = Just (newTree (interrupted b.draft) s)
-      | otherwise = (\e -> newTree (undoable (withBuffer (fromText e) s.state)) s) <$> Seq.lookup (i - 1) b.entries
+      | otherwise = (\e -> entryTree e Nothing s) <$> Seq.lookup (i - 1) b.entries
+
+-- | The editor with a history entry, or a search's match, as its input:
+-- an undo tree of its own, the cursor at an offset, or at the end.
+entryTree :: Text -> Maybe (Offset 'CodePoint) -> EditorState app -> EditorState app
+entryTree e at s = newTree (undoable (maybe id (setSelection . collapsed) at (withBuffer (fromText e) s.state))) s
 
 -- | The editor with another undo tree in place of its own: the revision
 -- moves on to the next count of trees, and the kill ring and registers
