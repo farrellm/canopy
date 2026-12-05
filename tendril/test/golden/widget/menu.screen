@@ -1,0 +1,24 @@
+screen
+> x = pr
+         print     function
+         property  class
+         pr
+cells
+0 1.1.1.11
+1 .........11111.....11111111
+2 .........11111111..11111
+3 .........11
+styles
+0 0-1 bold
+1 8-16 bg=8
+1 17-26 faint bg=8
+1 27 bg=8
+2 8 bg=8
+2 9-16 bold inverse
+2 17-26 inverse
+2 27 bg=8
+3 8-16 bg=8
+3 17-26 faint bg=8
+3 27 bg=8
+cursor
+0 8

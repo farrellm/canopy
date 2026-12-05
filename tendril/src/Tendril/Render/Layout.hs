@@ -18,6 +18,8 @@
 module Tendril.Render.Layout
   ( layout,
     sanitize,
+    measure,
+    tabStop,
   )
 where
 
@@ -96,6 +98,24 @@ sanitize t
       | graphemeBreak c `elem` [Control, CR, LF] = ""
       | otherwise = T.singleton c
 
+-- | How many cells a text takes on one row of a host in the width mode, as
+-- the layout draws it: sanitized, and measured by its pieces. A tab and a
+-- line break are not measured (their width depends on where they are), so a
+-- widget that measures text draws them otherwise.
+--
+-- >>> measure Clusters "a\x5BBD\ESC"
+-- 5
+measure :: WidthMode -> Text -> Int
+measure mode t = sum [fromIntegral (fromOffset w) | (piece, w) <- pieces mode (sanitize t), piece /= "\t", piece /= "\n"]
+
+-- | How many blanks a tab at a column takes to the next stop, every eight
+-- columns, before the row's end cuts it short.
+--
+-- >>> tabStop (3 :: Int)
+-- 5
+tabStop :: (Integral a) => a -> a
+tabStop col = 8 - col `mod` 8
+
 -- | The rows of the lines, and the first cursor among them.
 layoutLines :: WidthMode -> Word -> [[Item]] -> ([[Cell]], Maybe GridPos)
 layoutLines mode w = go 0 Nothing
@@ -158,7 +178,7 @@ layoutLine mode w wantCursor items = finish (foldl' place start (zip3 starts sty
               where
                 wide = [Cell (Wide t) s, Cell WideTail s]
 
-    tab s f = emit (replicate (fromIntegral (min (8 - f.col `mod` 8) (w - f.col))) (blank s)) f
+    tab s f = emit (replicate (fromIntegral (min (tabStop f.col) (w - f.col))) (blank s)) f
 
     -- Place the cursor if it waits, then the cells.
     emit cs f =

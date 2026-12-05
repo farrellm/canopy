@@ -1,0 +1,11 @@
+screen
+> dr
+failing history search: zz
+cells
+0 1.11
+1 1111111.1111111.1111111.11
+styles
+0 0-1 bold
+1 0-23 faint
+cursor
+0 4

@@ -19,6 +19,7 @@ import Test.Tendril.Text.Oracle qualified
 import Test.Tendril.Text.Unicode qualified
 import Test.Tendril.Text.Units qualified
 import Test.Tendril.Text.Width qualified
+import Test.Tendril.Widget qualified
 
 main :: IO ()
 main =
@@ -42,5 +43,6 @@ main =
         Test.Tendril.Term.Input.tests,
         Test.Tendril.Term.Roundtrip.tests,
         Test.Tendril.Render.tests,
-        Test.Tendril.Render.Diff.tests
+        Test.Tendril.Render.Diff.tests,
+        Test.Tendril.Widget.tests
       ]

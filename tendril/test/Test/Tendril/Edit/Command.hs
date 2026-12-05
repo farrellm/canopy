@@ -5,15 +5,15 @@ module Test.Tendril.Edit.Command (tests) where
 
 import Data.Text qualified as T
 import Data.Text.Mixed.Rope qualified as Rope
-import Tendril.Edit.Command (Command (..), EditState, ModeKind (..), apply, editState, interrupt)
+import Tendril.Edit.Command (Command (..), EditState, MenuId (..), ModeKind (..), SearchKind (..), apply, editState, interrupt)
 import Tendril.Edit.KillRing (current, entries)
 import Tendril.Edit.Motion (Motion (..), Target (..), onFirstLine, onLastLine, target)
 import Tendril.Edit.Register (Register (..))
 import Tendril.Edit.Selection (Selection (..))
 import Tendril.Text.Buffer (fromText, toRope)
 import Tendril.Text.Grapheme (boundaries)
-import Tendril.Text.Units (fromOffset, offset)
-import Test.QuickCheck (Gen, Property, conjoin, counterexample, elements, forAll, frequency, listOf, (===), (==>))
+import Tendril.Text.Units (Offset, Unit (..), fromOffset, offset, range)
+import Test.QuickCheck (Gen, Property, chooseBoundedIntegral, conjoin, counterexample, elements, forAll, frequency, listOf, (===), (==>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
@@ -152,8 +152,16 @@ tests =
         let k = edits (editState "one two") [Kill PrevWord]
         entries (edits (interrupt k) [Kill PrevWord]).killRing @?= ["one ", "two"],
       testCase "the editor's commands are not edits" $
-        forM_ [Undo, Redo, AcceptOrNewline, HistoryPrev, HistoryNext, ExpandSelection, ShrinkSelection, EditExternal, App ()] $ \c ->
-          when (isJust (apply c (editState "x"))) (assertFailure (show c))
+        forM_ [Undo, Redo, AcceptOrNewline, HistoryPrev, HistoryNext, HistorySearch SearchBackward, OpenMenu Completions, ExpandSelection, ShrinkSelection, EditExternal, App ()] $ \c ->
+          when (isJust (apply c (editState "x"))) (assertFailure (show c)),
+      testCase "ReplaceRange replaces from boundary to boundary, outward, and the cursor follows it" $ do
+        let s = edits (editState "pr e\x0301x") [ReplaceRange (range (offset 0) (offset 2)) "print"]
+        (toText s.buffer, s.cursor) @?= ("print e\x0301x", offset 5)
+        -- Inside the cluster "e\x0301", each end moves out of it, so the
+        -- cluster is replaced; past the end, an end is the end.
+        toText (edits (editState "ae\x0301\&b") [ReplaceRange (range (offset 2) (offset 2)) "X"]).buffer @?= "aXb"
+        toText (edits (editState "ae\x0301\&b") [ReplaceRange (range (offset 2) (offset 9)) "X"]).buffer @?= "aX"
+        (edits (editState "ab") [ReplaceRange (range (offset 0) (offset 2)) "ab"]).version @?= 0
     ]
 
 -- | The cursor and anchor are boundaries of the text, and the rope's metrics
@@ -201,8 +209,13 @@ genCommand =
       (2, Delete <$> motion),
       (2, Kill <$> motion),
       (1, CopyToRegister . Register <$> elements "ab"),
+      (1, ReplaceRange <$> (range <$> genOffset <*> genOffset) <*> genRunText),
       (1, InsertRegister . Register <$> elements "ab"),
       (1, elements [Undo, HistoryPrev, App ()])
     ]
   where
     motion = elements [minBound .. maxBound]
+
+-- | An offset, perhaps past the end of a generated text.
+genOffset :: Gen (Offset 'CodePoint)
+genOffset = offset <$> chooseBoundedIntegral (0, 12)

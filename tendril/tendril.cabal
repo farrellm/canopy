@@ -40,6 +40,7 @@ library
     Tendril.Edit.Selection
     Tendril.Edit.Undo
     Tendril.Editor
+    Tendril.Editor.View
     Tendril.Keymap
     Tendril.Keymap.Emacs
     Tendril.Render.Diff
@@ -54,6 +55,11 @@ library
     Tendril.Text.Unicode.Tables
     Tendril.Text.Units
     Tendril.Text.Width
+    Tendril.Widget.Hint
+    Tendril.Widget.Menu
+    Tendril.Widget.Popup
+    Tendril.Widget.Prompt
+    Tendril.Widget.Search
 
   other-modules:    Paths_tendril
   autogen-modules:  Paths_tendril
@@ -117,6 +123,7 @@ test-suite tendril-test
     Test.Tendril.Text.Unicode.Expected
     Test.Tendril.Text.Units
     Test.Tendril.Text.Width
+    Test.Tendril.Widget
 
   build-depends:
     , base ^>=4.21.2.0

@@ -25,6 +25,8 @@ module Tendril.Edit.Command
     ModeKind (..),
     Command (..),
     RegisterUse (..),
+    MenuId (..),
+    SearchKind (..),
 
     -- * Editing
     EditState,
@@ -118,6 +120,10 @@ data Command app (m :: ModeKind) where
   -- | Replace the whole text, putting the cursor at its end (an answer from
   -- the external editor, §5.5).
   ReplaceAll :: Text -> Command app m
+  -- | Replace a range of the text, putting the cursor after what replaced
+  -- it (a completion accepted, §5.5). Each end is moved outward onto a
+  -- boundary, and an end past the text to its end.
+  ReplaceRange :: Range 'CodePoint -> Text -> Command app m
   -- | Undo the last edit ("Tendril.Edit.Undo"'s, not 'apply''s).
   Undo :: Command app m
   -- | Redo the edit undone last from here ("Tendril.Edit.Undo"'s).
@@ -129,6 +135,12 @@ data Command app (m :: ModeKind) where
   HistoryPrev :: Command app m
   -- | Recall the next history entry (the editor's).
   HistoryNext :: Command app m
+  -- | Search the history as the text typed next says, a match at a time
+  -- in this direction (the editor's, M2.12).
+  HistorySearch :: SearchKind -> Command app m
+  -- | Open a menu, or move to its next item if it is open (the editor's,
+  -- M2.12).
+  OpenMenu :: MenuId -> Command app m
   -- | Select the syntax node around the selection (the editor's, through
   -- its @enclosing@ plug-in, §5.5).
   ExpandSelection :: Command app m
@@ -150,6 +162,20 @@ data RegisterUse
   deriving stock (Eq, Ord, Show, Enum, Bounded)
 
 deriving stock instance (Show app) => Show (Command app m)
+
+-- | Which menu 'OpenMenu' opens.
+data MenuId
+  = -- | The completions for the text at the cursor (§5.5).
+    Completions
+  deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+-- | Which way 'HistorySearch' searches.
+data SearchKind
+  = -- | Back, to older entries (Emacs's @C-r@).
+    SearchBackward
+  | -- | On, to newer entries (Emacs's @C-s@).
+    SearchForward
+  deriving stock (Eq, Ord, Show, Enum, Bounded)
 
 -- | The text being edited, the cursor and selection in it, and what the
 -- editing commands keep between them. Read its parts as @s.buffer@,
@@ -272,11 +298,15 @@ apply cmd s0 = case cmd of
   InsertRegister r -> Just (maybe s (`insert` s) (recall r s.stateRegisters))
   DeleteOrEndInput -> apply (Delete NextCluster) s0
   ReplaceAll t -> Just (insertOver (range (offset 0) (extent b)) t s)
+  -- The boundaries clamp an end past the text to its end.
+  ReplaceRange r t -> Just (insertOver (range (floorBoundary b r.start) (ceilingBoundary b r.end)) t s)
   Undo -> Nothing
   Redo -> Nothing
   AcceptOrNewline -> Nothing
   HistoryPrev -> Nothing
   HistoryNext -> Nothing
+  HistorySearch _ -> Nothing
+  OpenMenu _ -> Nothing
   ExpandSelection -> Nothing
   ShrinkSelection -> Nothing
   EditExternal -> Nothing
@@ -388,9 +418,10 @@ insert t s = insertOver (range x x) t s
 insertOver :: Range 'CodePoint -> Text -> EditState -> EditState
 insertOver r t s
   -- The same text over itself (an empty insertion, a yank-pop round a ring
-  -- of one) is no change, and leaves the version. Only a yank-pop replaces
-  -- a range, as long as the text it yanked, so the slice costs what the
-  -- insertion would; an insertion at a point is checked without one.
+  -- of one, a completion already typed) is no change, and leaves the
+  -- version. The slice costs what reading the range does, which a yank-pop
+  -- and a completion have read already; an insertion at a point is checked
+  -- without one.
   | unchanged = s {stateSelection = collapsed (ceilingBoundary s.stateBuffer r.end)}
   | otherwise =
       s

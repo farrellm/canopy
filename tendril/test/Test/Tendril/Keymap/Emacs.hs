@@ -3,7 +3,7 @@
 -- do.
 module Test.Tendril.Keymap.Emacs (tests) where
 
-import Tendril.Edit.Command (Command (..), RegisterUse (..))
+import Tendril.Edit.Command (Command (..), MenuId (..), RegisterUse (..), SearchKind (..))
 import Tendril.Edit.Motion (Motion (..))
 import Tendril.Keymap (Key (..), KeyChord, Lookup (..), conflicts, describe, key, printableStarts, toBindings, walk, withAlt, withCtrl, withShift)
 import Tendril.Keymap.Emacs (bindings, emacs)
@@ -46,6 +46,9 @@ tests =
                 ([withAlt (key Enter)], ForceNewline),
                 ([c 'x', c 'e'], EditExternal),
                 ([c 'q'], QuotedInsert),
+                ([key Tab], OpenMenu Completions),
+                ([c 'r'], HistorySearch SearchBackward),
+                ([c 's'], HistorySearch SearchForward),
                 ([c 'x', key (Char 'r'), key (Char 's')], AskRegister StoreInRegister),
                 ([c 'x', key (Char 'r'), key (Char 'i')], AskRegister InsertFromRegister)
               ]

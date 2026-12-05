@@ -1,0 +1,12 @@
+screen
+> xs = range(10)
+history search: an
+cells
+0 1.11.1.111111111
+1 1111111.1111111.11
+styles
+0 0-1 bold
+0 8-9 bold underline=single
+1 0-15 faint
+cursor
+0 8

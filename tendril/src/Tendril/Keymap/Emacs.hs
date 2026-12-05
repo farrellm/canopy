@@ -19,15 +19,19 @@
 --   and M-n always recall it.
 -- * The registers' commands (@C-x r s@, @C-x r i@) and a quoted insert
 --   (@C-q@) read their argument from the next key, which the editor does
---   ('AskRegister', 'QuotedInsert'). Tab's completion menu and C-r's history
---   search come with their widgets (M2.12).
+--   ('AskRegister', 'QuotedInsert').
+-- * Tab opens the completion menu and C-r and C-s search the history
+--   ('OpenMenu', 'HistorySearch'). While the menu or a search is open, the
+--   editor reads a key by the command it is bound to here: Tab, down and C-n
+--   choose the next candidate, up and C-p the one before, Enter takes it,
+--   and C-g leaves (M2.12).
 module Tendril.Keymap.Emacs
   ( emacs,
     bindings,
   )
 where
 
-import Tendril.Edit.Command (Command (..), ModeKind (..), RegisterUse (..))
+import Tendril.Edit.Command (Command (..), MenuId (..), ModeKind (..), RegisterUse (..), SearchKind (..))
 import Tendril.Edit.Motion (Motion (..))
 import Tendril.Keymap (Key (..), KeyChord, Keymap, key, keymap, withAlt, withCtrl, withShift)
 
@@ -118,8 +122,12 @@ bindings =
              (c 'j', ForceNewline),
              (m 'p', HistoryPrev),
              (m 'n', HistoryNext),
+             (c 'r', HistorySearch SearchBackward),
+             (c 's', HistorySearch SearchForward),
              (c 'q', QuotedInsert)
            ]
+        -- Completion
+        <> [(key Tab, OpenMenu Completions)]
         -- Structural selection, on Helix's keys
         <> [ (withAlt (key ArrowUp), ExpandSelection),
              (withAlt (key ArrowDown), ShrinkSelection)

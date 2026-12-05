@@ -329,6 +329,68 @@ Written as changes land, not at release (DESIGN.md §2.9).
   where `LineUp` and `LineDown` stay and the editor recalls history instead. `tendril-test` gains `Test.Tendril.Editor`: unit cases with no
   thread, and properties over random sessions that revisions only grow, that one revision is one
   text, and that a stale hint is dropped.
+- T3's widgets and the renderer (M2.12, DESIGN.md §5.5, §5.8, D41): `Tendril.Widget.Prompt`,
+  `.Menu`, `.Hint`, `.Popup` and `.Search`, and `Tendril.Editor.View`'s `view`, a pure function
+  from the editor's state to the live region's `Doc` (the input after its prompt in the
+  highlighter's styles, the selection and the diagnostic's range over them, the hint, the
+  diagnostic's message or the search's line, and the completion menu as a popup a page of eight at
+  a time). `Command` gains `OpenMenu`, `HistorySearch` and `ReplaceRange`, bound in the Emacs
+  keymap to Tab, C-r and C-s. While the menu or a search is open the editor reads a key by the
+  command it is bound to, so the widgets follow the keymap. A history search sends its text to the
+  history (`HistoryQuery` gains `matching`) and leaves the input alone until a match is taken; a
+  motion forward from the end of the input takes the hint, all of it or a word.
+  `CompletionList`, `Candidate` and `Hint` move to the widgets, and `Tendril.Editor` re-exports
+  them; `Tendril.Render.Layout` gains `measure`. `tendril-test` gains `Test.Tendril.Widget`, with
+  eight screen goldens, each read before it was accepted: the prompt and its continuation, the
+  hint, the menu and its second page, a diagnostic under a selection, and a search found and
+  failing.
+- `tendril-bench`'s `Render` group gains `menu box 8` and `menu box 2,000`: the menu's box alone,
+  for a short list and one a language server might give (DESIGN.md §12.3). The first figures put
+  2,000 candidates at 11.6 ms and 44 MB a frame, every candidate measured for the columns on each
+  one, so a `Menu` now keeps its columns' widths, lazily, one pair for each width mode: 76 µs and
+  370 KB a frame. The baseline gains the two rows.
+- Fixed in review of M2.12, each with a numbered regression case:
+  - After Tab, only an edit cancelled a menu still waiting for its completions, so a motion or
+    C-g before they came did not stop the menu opening, or a lone candidate going in. Any command
+    but `OpenMenu` now cancels it (regression 54).
+  - Completions were kept by revision alone, and a motion keeps the revision, so Tab elsewhere in
+    the line opened the menu on the old completions and a choice replaced their old range. They
+    are used, and a waiting menu opens, only when the cursor is in or at an end of that range;
+    otherwise Tab asks again (regression 55).
+  - `Tendril.Widget.Search`'s `showing` guards an empty search text before `T.breakOn`, which is
+    partial. Unreachable before, so no regression case.
+  - Taking a search's match left browsing, so the input typed before the search was gone: undo
+    stopped at the match, and Down did not bring it back. The match is now browsed as a recalled
+    entry is: moving on past it puts the input back, and moving back recalls the newest entry
+    (regression 56, DESIGN.md D41, D-deferred-15).
+  - A hint was drawn only with the cursor at the end of the input, so it vanished when the cursor
+    moved left, and `WantHint` called it a hint for the text at the cursor. As fish's suggestion
+    is for the command line, a hint is now for the whole text: drawn after the input's end
+    wherever the cursor is, kept until the text changes, and taken only by a motion forward from
+    the end (regression 57, §5.8). A screen golden, `hint-cursor-back`, read before it was
+    accepted, shows the hint after the input with the cursor moved back into it. `WantHint`
+    no longer sends the cursor, since a hint asked for mid-input was the one taken at the end.
+  - With a tab in the primary prompt, the default continuation's blanks were too narrow, since
+    `measure` counts no tab and the layout draws one to its stop. `promptLines` turns a prompt's
+    tabs into blanks to their stops (regression 58).
+  - Regression 54's fix reached only some of `command`'s branches: the history keys (Up on the
+    first line, M-p, M-n) and a structural expansion that found nothing were handed the state
+    from before it, so Tab then Up still opened the menu when the completions came. `command`
+    now forgets the waiting menu, and the replaced selections, once before it dispatches, and
+    every branch starts from that state (regression 59).
+  - A search's text deleted while its query was out (C-r, a, Backspace), then typed again after
+    the answer came, sent no query, since the answer was dropped but the query kept, so the
+    search waited for ever. An answer for a text the search no longer has now ends its query
+    (regression 60).
+  - Up with its page still to come, then C-r, let the history's answer change the input under
+    the search. Starting a search drops a history move still owed (regression 61).
+  - Completions whose range was not the cursor's left the menu waiting, and Tab then neither
+    opened nor asked again. Such an answer now gives the waiting menu up (regression 62).
+  - The external editor's text, come while a history search was open (C-x C-e, then C-r),
+    replaced the input under the search, and taking a match then threw it away. It now ends the
+    search, as C-g does, and then replaces the input (regression 63, §5.8, D41).
+  - `tendril/CLAUDE.md`: the renderer is exempt from the rule against `toText` of the whole
+    buffer on a keystroke's path, since it draws the whole input.
 - CI built libghostty-vt for its runner's CPU and cached it, so a runner with an older CPU that
   restored the cache killed `ghostty-vt-ffi-test`, `ghostty-effectful-test` and
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the

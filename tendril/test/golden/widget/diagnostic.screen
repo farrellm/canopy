@@ -1,0 +1,14 @@
+screen
+> f(1, 2
+'(' was never closed
+cells
+0 1.1111.1
+1 111.111.11111.111111
+styles
+0 0-1 bold
+0 2 inverse
+0 3 inverse underline=curly ul=1
+0 4-7 underline=curly ul=1
+1 0-19 fg=1
+cursor
+0 4

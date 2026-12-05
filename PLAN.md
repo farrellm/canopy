@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), and M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30). M2 has
-started: M2.1–M2.11 are done. Steps
+started: M2.1–M2.12 are done. Steps
 are numbered `M<n>.<k>`
 and are in dependency order within a milestone.
 
@@ -393,6 +393,18 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
 - `Tendril.Widget.Prompt`, `.Menu`, `.Hint`, `.Popup`, `.Search` (incremental history search), and
   the renderer from an `EditorState` to the live region's `Doc`.
 - Screen goldens per widget.
+- The widgets are pure values the editor holds, and while the menu or a search is open the editor
+  reads a key by the command it is bound to at the keymap's root, so they follow any keymap (D41).
+  `Command` gains `OpenMenu` (Tab), `HistorySearch` (C-r, C-s) and `ReplaceRange`, a completion's
+  edit. Tab opens on the completions in hand or asks for them, and puts in a lone candidate at
+  once. A search sends its text with the history query (`HistoryQuery`'s new `matching`), drops
+  repeats, and leaves the input alone until a match is taken, as an undo tree of its own. A motion
+  forward from the end of the input takes the hint, as fish does (M6.13's history suggestions use
+  it). The renderer is `Tendril.Editor.View`'s `view`, given the host's width mode, since it
+  measures the prompt and the menu's columns. Eight screen goldens in `Test.Tendril.Widget`, and
+  the revision property's sessions now open menus and searches. The menu is drawn below the cursor, not below the
+  start of the text it replaces, since `Doc` places a box by the cursor or a cell, not by a place
+  in the text. **Done.**
 
 ### M2.13 Terminal I/O
 
