@@ -35,7 +35,7 @@ import Tendril.Render.Doc (Anchor (..), Box, Inline (..), Line (..))
 import Tendril.Render.Layout (measure)
 import Tendril.Render.Style (Style)
 import Tendril.Text.Units (Range, Unit (..))
-import Tendril.Text.Width (WidthMode)
+import Tendril.Text.Width (WidthMode (..))
 import Tendril.Widget.Popup (popup)
 
 -- $setup
@@ -68,7 +68,11 @@ data Menu = Menu
     -- | The candidates before the chosen one, nearest first.
     menuBefore :: [Candidate],
     menuChosen :: Candidate,
-    menuAfter :: [Candidate]
+    menuAfter :: [Candidate],
+    -- | The columns' widths ('columns') in each width mode, 'Clusters'
+    -- first: lazy, so each is measured at most once for the menu, not on
+    -- every frame, and kept as the chosen candidate moves.
+    menuWidths :: ~((Int, Int), (Int, Int))
   }
   deriving stock (Eq, Show)
 
@@ -86,7 +90,7 @@ instance HasField "index" Menu Int where
 menu :: CompletionList -> Maybe Menu
 menu l = case l.candidates of
   [] -> Nothing
-  c : cs -> Just (Menu l.replacing [] c cs)
+  c : cs -> Just (Menu l.replacing [] c cs (columns Clusters l.candidates, columns CodePoints l.candidates))
 
 -- | The next candidate chosen, or the first after the last.
 --
@@ -146,7 +150,7 @@ menuBox mode st m = popup BelowCursor st.item (map row page)
     cs = candidatesOf m
     ix = m.index
     page = take menuRows (drop ((ix `div` menuRows) * menuRows) (zip [0 :: Int ..] cs))
-    (textCol, detailCol) = columns mode cs
+    (textCol, detailCol) = (case mode of Clusters -> fst; CodePoints -> snd) m.menuWidths
     row (i, c) =
       let chosen = i == ix
           (ts, ds) = if chosen then (st.chosen, st.chosenDetail) else (st.item, st.itemDetail)
@@ -156,7 +160,7 @@ menuBox mode st m = popup BelowCursor st.item (map row page)
               <> [Run ds ("  " <> pad detailCol d) | detailCol > 0]
     pad n t = t <> T.replicate (n - measure mode t) " "
 
--- | The widths of a menu's two columns, as a host in the width mode draws
+-- | The widths of a list's two columns, as a host in the width mode draws
 -- them: the widest candidate's text and the widest detail (0 if none has
 -- one).
 --

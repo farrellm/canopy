@@ -2972,6 +2972,16 @@ or one list folded against the other with `foldr`, allocated 538 KB in the same 
 `foldr` builds a closure per element whatever consumes it. So `==` stays. Rows in an array, or a
 per-row fingerprint from layout, would remove it; neither is worth a change of `Grid` yet.
 
+**The menu (M2.12)**, the same group: `menuBox` alone, the box the renderer builds on every frame
+while the completion menu is open, for 8 candidates and for 2,000, as a language server may give,
+the middle one chosen. First figures (2026-12-04; GHC 9.12.4, one developer machine): 85 µs and
+322 KB for 8, 11.6 ms and 44 MB for 2,000, nearly three times §12.1's 4 ms budget: each frame
+measured every candidate, sanitized and cut into pieces, for the columns' widths, though the
+candidates do not change while the menu is open. A `Menu` now keeps the widths, a lazy pair, one
+for each width mode, so each is measured once for the menu and kept as the chosen candidate
+moves (2026-12-04): 42 µs and 169 KB for 8, 76 µs and 372 KB for 2,000. The first frame of a long
+menu still pays the measuring once.
+
 ---
 
 ## 13. Milestones

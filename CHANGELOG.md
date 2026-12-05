@@ -344,6 +344,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
   eight screen goldens, each read before it was accepted: the prompt and its continuation, the
   hint, the menu and its second page, a diagnostic under a selection, and a search found and
   failing.
+- `tendril-bench`'s `Render` group gains `menu box 8` and `menu box 2,000`: the menu's box alone,
+  for a short list and one a language server might give (DESIGN.md §12.3). The first figures put
+  2,000 candidates at 11.6 ms and 44 MB a frame, every candidate measured for the columns on each
+  one, so a `Menu` now keeps its columns' widths, lazily, one pair for each width mode: 76 µs and
+  370 KB a frame. The baseline gains the two rows.
 - Fixed in review of M2.12, each with a numbered regression case:
   - After Tab, only an edit cancelled a menu still waiting for its completions, so a motion or
     C-g before they came did not stop the menu opening, or a lone candidate going in. Any command
