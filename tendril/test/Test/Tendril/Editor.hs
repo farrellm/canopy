@@ -33,7 +33,7 @@ import Tendril.Keymap (Key (..), KeyChord, ModifierKey (..), bind, key, withAlt,
 import Tendril.Keymap.Emacs (emacs)
 import Tendril.Term.Input (InputEvent (..), keyEvent)
 import Tendril.Text.Units (offset, range)
-import Tendril.Widget.Search (failing)
+import Tendril.Widget.Search (failing, showing)
 import Test.QuickCheck (Gen, chooseInt, conjoin, counterexample, cover, elements, forAll, frequency, listOf, vectorOf, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase, (@?=))
@@ -349,6 +349,40 @@ tests =
         let s2 = fst (step defaultPlugins (millis 0) (Answer (Edited r "new")) s1)
         (text s2, isJust s2.search) @?= ("new", False)
         text (fst (run defaultPlugins [c '_'] s2)) @?= "ab",
+      testCase "regression 64: a prefix before the completions come keeps the menu shut" $ do
+        let s1 = fst (run defaultPlugins (typing "pr" <> [key' Tab, c 'x']) start)
+            answered cs = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 cs))) s1)
+            several = answered ["print", "prod"]
+            single = answered ["print"]
+        (isJust several.menu, several.pending, text single, isJust single.menu) @?= (False, True, "pr", False),
+      testCase "regression 65: a move that waits for the next page is not failing" $ do
+        let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'a')] start
+        q <- historyQuery rs1
+        -- A full page of one match, repeated: one match loaded, and more to come.
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q (replicate (fromIntegral historyPage) (HistoryEntry "x a")))) s1)
+            s3 = fst (run defaultPlugins [c 's'] s2)
+            (s4, rs4) = run defaultPlugins [c 'r'] s3
+        fmap failing s3.search @?= Just True
+        (fmap failing s4.search, [x.skip | WantHistory x <- rs4]) @?= (Just False, [historyPage]),
+      testCase "regression 67: typing keeps the match shown while it contains the text, so Enter takes it before the answer" $ do
+        let s1 = searched "" "pr" ["print 1", "print 2", "print 3"]
+            (s2, rs2) = run defaultPlugins [c 'r', key' (Char 'i')] s1
+        fmap (fmap fst . showing) s2.search @?= Just (Just "print 2")
+        text (fst (run defaultPlugins [key' Enter] s2)) @?= "print 2"
+        -- A move before the answer goes on from the match kept.
+        q <- historyQuery rs2
+        let s3 = fst (run defaultPlugins [c 'r'] s2)
+            s4 = fst (step defaultPlugins (millis 0) (Answer (Recalled q (map HistoryEntry ["print 1", "print 2", "print 3"]))) s3)
+        fmap (fmap fst . showing) s4.search @?= Just (Just "print 3"),
+      testCase "regression 68: Enter with no match shown waits for the answer, and the keys after it go in order" $ do
+        let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'a'), key' Enter, c 'e', key' (Char 'z')] start
+        q <- historyQuery rs1
+        (text s1, isJust s1.search) @?= ("", True)
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q [HistoryEntry "x a"])) s1)
+        (text s2, isJust s2.search) @?= ("x az", False)
+        -- C-c does not wait.
+        let s3 = fst (run defaultPlugins [c 'c'] s1)
+        (text s3, isJust s3.search) @?= ("", False),
       testCase "history search: a move waits for the next page" $ do
         let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'e')] start
         q <- historyQuery rs1

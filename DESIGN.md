@@ -1546,8 +1546,13 @@ other key leaves and then does what it does.
   nothing. The menu closes when the text changes, with the completions it was made of.
 - `HistorySearch` (C-r, C-s) is Emacs's incremental search over the history: the text typed is
   sent as the query's `matching`, and the matches come a page at a time, newest first, a repeat
-  dropped; C-r goes to an older match, C-s to a newer, and a move past the last fails. **The
-  search leaves the input alone**: the match is shown in its place, and only taking it (Enter, or
+  dropped; C-r goes to an older match, C-s to a newer, and a move past the last fails. **A new
+  text keeps the match shown while it still contains the text** (D44), as Emacs's isearch and
+  bash's C-r do: it stays on show while the new text's matches are asked for, a move made meanwhile
+  goes on from it once they find it, and only a match without the text starts again from the
+  newest entry. With no match shown while the text's first is asked for, a key that would take
+  one (Enter, or any key that leaves the search) waits for the answer, and the host input after it
+  waits behind it; C-c does not wait. **The search leaves the input alone**: the match is shown in its place, and only taking it (Enter, or
   any key that leaves the search) puts it into the input, as an undo tree of its own, like a
   recalled entry, with the cursor where the text searched for starts. Like a recalled entry it is
   browsed: moving on past it puts back the input as it was before the search, and moving back
@@ -3138,6 +3143,7 @@ input; a per-session toggle hides them.
 | D39 | A `Revision` is the edit state's `version` paired with a count of the undo trees the editor has started, since recalling history starts a tree and returning to the input puts back an older version; so revisions only grow and one revision is one text. History is browsed by paged `HistoryQuery`s named by the revision browsing started at, and a move past the entries recalled waits for the answer (M2.11) | §5.5, §5.8 |
 | D40 | A hold keeps back every input that could change the text, the answers `Edited` and `Recalled` with host input, so `Validated` for the held revision is always the verdict on the text Enter was pressed on, and Enter never submits text that arrived after it. Ending input is a command, `DeleteOrEndInput` (readline's `delete-char-or-eof`), that a keymap binds, not a check on which chord ran `Delete NextCluster` (M2.11) | §5.4, §5.5, §5.8 |
 | D41 | The widgets are pure T3 values the editor holds, and while one is open a key is read by the command it is bound to at the keymap's root, so a widget follows any keymap; Escape and Shift-Tab, which no keymap binds, are read as themselves. A history search sends its text to the history (`HistoryQuery`'s `matching`) and leaves the input alone until a match is taken, which starts an undo tree as a recalled entry does; the external editor's text, come during a search, ends it first. A motion forward from the end of the input takes the hint (fish). The renderer is `view`, pure, given the host's width mode for the prompt's and the menu's columns (M2.12) | §5.4, §5.5, §5.8 |
+| D44 | A history search's new text, typed or deleted, keeps the match shown while it contains the text, and moves made before the text's matches come go on from it; a key that would take the match, pressed with none shown while the history is asked for one, waits for the answer with the input after it, as a hold does (D40). Before, typing started again from the newest entry, so Enter pressed ahead of the answer took nothing and the match shown flickered to the input on each key (M2.12 review; D42 and D43 are M2.13's) | §5.8 |
 
 ### 15.2 Deferred
 

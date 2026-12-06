@@ -396,6 +396,21 @@ Written as changes land, not at release (DESIGN.md §2.9).
   `ghostty-effectful-bench` partway through, with no message. CI now builds and caches the
   baseline-CPU build (`build-libghostty.sh --release`, D17, §2.8). No regression case: the fault
   was the workflow's, and a test cannot pick the runner's CPU.
+- Fixed in review of M2.12's widgets (PR #47), each with a numbered regression case:
+  - A prefix key (C-x) after Tab did not give up the menu waiting for its completions, so they
+    opened it, or put a lone candidate in, part way through the key sequence, and leaving that
+    menu left the prefix pending. A prefix now gives the waiting menu up, as a command does
+    (regression 64).
+  - A history search showed "failing" while a move waited for the next page of matches, after a
+    move that had failed. A move that waits clears the failure (regression 65).
+  - A primary prompt with a line feed in it gave the default continuation blanks as wide as all
+    its lines together, and measured a tab after the line feed from the wrong column. The blanks
+    are as wide as its last line, and a line feed starts the column again (regression 66).
+  - A history search started again from the newest entry on every key typed, so Enter pressed
+    before the history answered took nothing, and the match shown flickered to the input. A new
+    text now keeps the match shown while it contains the text, and moves made meanwhile go on from
+    it (regression 67); with no match shown, a key that would take one waits for the answer, with
+    the input after it (regression 68, §5.8, D44).
 
 ### M1: ghostty
 

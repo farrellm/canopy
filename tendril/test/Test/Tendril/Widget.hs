@@ -150,7 +150,11 @@ inputCases =
       textPrompt bold "> " @?= Prompt (Line [Run bold "> "]) Nothing,
     testCase "regression 58: a tab in the prompt widens the continuation's blanks to its stop" $
       [mconcat [t | Run _ t <- l.inlines] | l <- promptLines Clusters (Prompt (Line [Run bold "a\t", Run plain "\t> "]) Nothing) [text "x", text "y"]]
-        @?= ["a       " <> "        > x", T.replicate 18 " " <> "y"]
+        @?= ["a       " <> "        > x", T.replicate 18 " " <> "y"],
+    testCase "regression 66: a prompt of two lines continues as wide as its last, its tabs from the first column" $ do
+      let texts p = [mconcat [t | Run _ t <- l.inlines] | l <- promptLines Clusters (textPrompt plain p) [text "x", text "y"]]
+      texts "in [1]\n> " @?= ["in [1]\n> x", "  y"]
+      texts "in [1]\n\t" @?= ["in [1]\n" <> T.replicate 8 " " <> "x", T.replicate 8 " " <> "y"]
   ]
   where
     bold = plain {bold = True}

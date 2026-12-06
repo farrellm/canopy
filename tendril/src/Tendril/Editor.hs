@@ -346,11 +346,14 @@ data EditorState app = EditorState
 data MenuState = MenuWanted | MenuOpen Menu
 
 -- | A history search under way: the widget, the revision it started at,
--- and the query out, if any.
+-- the query out, if any, and the input kept back until it is answered.
 data Searching = Searching
   { widget :: Search,
     since :: Revision,
-    query :: Maybe HistoryQuery
+    query :: Maybe HistoryQuery,
+    -- | A key that would take the match, pressed with none shown while the
+    -- history is asked for one, and the host input after it, in order.
+    deferred :: Seq (Time, EditorInput)
   }
 
 -- | The keymap, and the part of it a prefix has reached.
@@ -473,6 +476,11 @@ interrupts = \case
 -- | A host input, with nothing held.
 host :: Plugins -> Time -> InputEvent -> EditorState app -> (EditorState app, [Request app])
 host p t e s = case e of
+  _
+    | Just se <- s.edSearch,
+      not (Seq.null se.deferred),
+      not (interrupts e) ->
+        (s {edSearch = Just se {deferred = se.deferred Seq.|> (t, Host e)}}, [])
   Key k -> onKey p t k s
   Paste txt
     | Just se <- s.edSearch -> searchWith (typeText (lineFeeds txt)) se s
@@ -503,7 +511,10 @@ onKey p t e s
   | otherwise = case s.edKeys of
       Keys km at -> case follow e.chord (fromMaybe km at) of
         Bound cmd -> command p t cmd (resetKeys s)
-        Prefix km' -> (s {edKeys = Keys km (Just km')}, [])
+        -- A prefix gives up a menu waiting for its completions, as a command
+        -- would, so they cannot open it, or put a candidate in, part way
+        -- through a key sequence. No menu is open here ('menuKey').
+        Prefix km' -> (s {edKeys = Keys km (Just km'), edMenu = Nothing}, [])
         Unbound
           | isJust at -> (resetKeys s, [])
           | otherwise -> maybe (s, []) (\txt -> command p t (Insert txt) s) (keyText e)
@@ -554,18 +565,29 @@ widgetKey ch s
 -- | A key while the history search is under way. Typing searches for more,
 -- its keys move between matches, Enter takes the match into the input and
 -- C-g or Escape leaves the input as it was; any other key takes the match
--- and then does what it does.
+-- and then does what it does. With no match shown while the history is
+-- asked for the text's first, a key that would take one waits, with the
+-- input after it, for the answer (C-c does not wait).
 searchKey :: Plugins -> Time -> KeyEvent -> Searching -> EditorState app -> (EditorState app, [Request app])
 searchKey p t e se s = case widgetKey e.chord s of
   Just (SearchOn k) -> searchWith (searchMove k) se s
   Just DeleteBack -> searchWith deleteBack se s
-  Just Take -> takeMatch se s
+  Just Take
+    | waiting -> deferKey
+    | otherwise -> takeMatch se s
   Just Leave -> (editorCommand s {edSearch = Nothing}, [])
   _ -> case keyText e of
     Just txt -> searchWith (typeText txt) se s
-    Nothing ->
-      let (s', rs) = takeMatch se s
-       in second (rs <>) (onKey p t e s')
+    Nothing
+      | waiting -> deferKey
+      | otherwise ->
+          let (s', rs) = takeMatch se s
+           in second (rs <>) (onKey p t e s')
+  where
+    -- No match shown, and the history asked for the text's first: a key
+    -- that takes the match waits for the answer, rather than take nothing.
+    waiting = isNothing (showing se.widget) && isJust (wants se.widget)
+    deferKey = (s {edSearch = Just se {deferred = Seq.singleton (t, Host (Key e))}}, [])
 
 -- | The search's move to its next match the way a 'HistorySearch' goes.
 searchMove :: SearchKind -> Search -> Search
@@ -685,7 +707,7 @@ command p t cmd s0 = settle s0 $ case cmd of
       -- A history move still owed is dropped, so its answer cannot change
       -- the input under the search.
       HistorySearch k ->
-        searchWith (searchMove k) Searching {widget = search, since = s0.revision, query = Nothing} (editorCommand s {edBrowse = (\b -> b {asked = Nothing}) <$> s.edBrowse})
+        searchWith (searchMove k) Searching {widget = search, since = s0.revision, query = Nothing, deferred = Seq.empty} (editorCommand s {edBrowse = (\b -> b {asked = Nothing}) <$> s.edBrowse})
       AskRegister use -> (editorCommand s {edAwait = Just (NameRegister use)}, [])
       c -> (editWith t c s, [])
     -- What every command forgets, before it does anything, so no branch
@@ -756,9 +778,12 @@ answer p t a s = case a of
       s' = s {edCompletions = Just cs, edMenu = case s.edMenu of Just MenuWanted -> Nothing; waiting -> waiting}
   Hinted r h -> (if current r then s {edHint = h} else s, [])
   -- The editor's text ends a search, as C-g would, so the text replaces
-  -- the input the search left alone, not under a match still shown.
+  -- the input the search left alone, not under a match still shown. Input
+  -- the search kept back for its answer then goes as it would after C-g.
   Edited r txt
-    | current r -> command p t (ReplaceAll (lineFeeds txt)) (resetKeys s {edSearch = Nothing})
+    | current r ->
+        let kept = maybe Seq.empty (.deferred) s.edSearch
+         in foldl' replay (command p t (ReplaceAll (lineFeeds txt)) (resetKeys s {edSearch = Nothing})) kept
     | otherwise -> (s, [])
   -- Nothing that changes the text gets past a hold, so the held revision
   -- is still the current one.
@@ -772,7 +797,9 @@ answer p t a s = case a of
     | Just se <- s.edSearch,
       se.query == Just q ->
         let add = if q.matching == se.widget.needle then addMatches q.limit [e | HistoryEntry e <- es] else id
-         in searchWith add se {query = Nothing} s
+         in -- The input kept back for this answer goes again, and waits
+            -- again if the match it would take is still to come.
+            foldl' replay (searchWith add se {query = Nothing, deferred = Seq.empty} s) se.deferred
   Recalled q es -> case s.edBrowse of
     Just b
       | Just (q', n) <- b.asked,
