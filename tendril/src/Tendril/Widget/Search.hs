@@ -7,8 +7,11 @@
 -- A t'Search' is the widget's state, and pure: the editor asks the history
 -- for matches a page at a time ('wants' says from where), and gives the
 -- answer to 'addMatches'. A move past the matches loaded waits for them, as
--- browsing the history does. The search leaves the input alone; the editor
--- puts the match shown into it only when the search is accepted.
+-- browsing the history does. A new text keeps the match shown while it
+-- still contains the text, as Emacs's isearch does: the match stays on show
+-- until the new text's matches find it again, and moves go on from it. The
+-- search leaves the input alone; the editor puts the match shown into it
+-- only when the search is accepted.
 module Tendril.Widget.Search
   ( Search,
     search,
@@ -54,7 +57,13 @@ data Search = Search
     -- | The match a move is waiting for, past the matches loaded.
     goal :: Maybe Int,
     -- | The last move found nothing.
-    missed :: Bool
+    missed :: Bool,
+    -- | The match kept on show for a new text, until the text's matches
+    -- loaded find it ('at' is then 'Nothing').
+    held :: Maybe Text,
+    -- | Moves made while 'held' is waiting: older ones count up, newer
+    -- ones down.
+    shift :: Int
   }
   deriving stock (Eq, Show)
 
@@ -63,24 +72,47 @@ instance HasField "needle" Search Text where
 
 -- | A search for nothing yet.
 search :: Search
-search = Search "" Seq.empty Set.empty 0 False Nothing Nothing False
+search = Search "" Seq.empty Set.empty 0 False Nothing Nothing False Nothing 0
 
--- | The search for a text with its matches forgotten, looking for the
--- newest one.
-for :: Text -> Search
-for t = search {needle' = t, goal = if T.null t then Nothing else Just 0}
+-- | The search for a new text, its matches forgotten. It keeps the match
+-- shown if that contains the text, with any move still owed, and otherwise
+-- looks for the newest match.
+for :: Text -> Search -> Search
+for t s
+  | T.null t = search {needle' = t}
+  | Just (m, k) <- kept, t `T.isInfixOf` m = fresh {held = Just m, shift = k}
+  | otherwise = fresh {goal = Just 0}
+  where
+    fresh = search {needle' = t}
+    kept = case (s.held, s.at) of
+      (Just m, _) -> Just (m, s.shift)
+      (_, Just i) -> do
+        m <- Seq.lookup i s.found
+        pure (m, maybe 0 (subtract i) s.goal)
+      _ -> Nothing
 
--- | The text searched for, with more typed after it; the search starts
--- again from the newest entry.
+-- | The text searched for, with more typed after it. The match shown stays
+-- while it contains the longer text; otherwise the search starts again from
+-- the newest entry.
+--
+-- >>> fmap fst (showing (typeText "b" (older (addMatches 64 ["ab", "xa"] (typeText "a" search)))))
+-- Nothing
+-- >>> fmap fst (showing (typeText "c" answered))
+-- Nothing
+-- >>> fmap fst (showing (typeText "c" (older (addMatches 64 ["ab", "ac"] (typeText "a" search)))))
+-- Just "ac"
 typeText :: Text -> Search -> Search
-typeText t s = for (s.needle' <> t)
+typeText t s = for (s.needle' <> t) s
 
--- | The text searched for, without its last cluster.
+-- | The text searched for, without its last cluster. The match shown stays,
+-- since it contains the shorter text.
 --
 -- >>> (deleteBack (typeText "ae\x0301" search)).needle
 -- "a"
+-- >>> fmap fst (showing (deleteBack (older answered)))
+-- Just "cab"
 deleteBack :: Search -> Search
-deleteBack s = for (T.concat (fromMaybe [] (viaNonEmpty init (clusters s.needle'))))
+deleteBack s = for (T.concat (fromMaybe [] (viaNonEmpty init (clusters s.needle')))) s
 
 -- | The next older match, once it is loaded.
 --
@@ -91,6 +123,7 @@ deleteBack s = for (T.concat (fromMaybe [] (viaNonEmpty init (clusters s.needle'
 older :: Search -> Search
 older s
   | T.null s.needle' = s
+  | isJust s.held = s {shift = s.shift + 1}
   -- A move that waits for its match has not failed yet.
   | otherwise = resolve s {goal = Just (maybe (maybe 0 (+ 1) s.at) (+ 1) s.goal), missed = False}
 
@@ -101,14 +134,35 @@ older s
 -- >>> failing (newer answered)
 -- True
 newer :: Search -> Search
-newer s = case s.goal <|> s.at of
-  Just i | i > 0 -> resolve s {goal = Just (i - 1), missed = False}
-  _ -> s {missed = not (T.null s.needle')}
+newer s
+  | isJust s.held = s {shift = s.shift - 1}
+  | otherwise = case s.goal <|> s.at of
+      Just i | i > 0 -> resolve s {goal = Just (i - 1), missed = False}
+      _ -> s {missed = not (T.null s.needle')}
+
+-- | Show the match a move waits for, if it is loaded; fail if there are no
+-- more. A match held on show for a new text is found again first, and the
+-- moves made meanwhile go on from it; if the history no longer gives it,
+-- they go on from the newest.
+resolve :: Search -> Search
+resolve s = case s.held of
+  Just m
+    | Just j <- Seq.elemIndexL m s.found -> moved j
+    | s.exhausted -> moved 0
+    | otherwise -> s
+  Nothing -> resolveGoal s
+  where
+    s' = s {held = Nothing, shift = 0}
+    shownAt j = Just j <* Seq.lookup j s.found
+    moved j
+      | s.shift > 0 = resolveGoal s' {at = shownAt j, goal = Just (j + s.shift)}
+      | j + s.shift < 0 = s' {at = shownAt 0, missed = True}
+      | otherwise = resolveGoal s' {goal = Just (j + s.shift)}
 
 -- | Show the match a move waits for, if it is loaded; fail if there are no
 -- more.
-resolve :: Search -> Search
-resolve s = case s.goal of
+resolveGoal :: Search -> Search
+resolveGoal s = case s.goal of
   Just i
     | i < Seq.length s.found -> s {at = Just i, goal = Nothing, missed = False}
     | s.exhausted -> s {goal = Nothing, missed = True}
@@ -122,9 +176,12 @@ resolve s = case s.goal of
 -- >>> wants search
 -- Nothing
 wants :: Search -> Maybe Word
-wants s = case s.goal of
-  Just i | i >= Seq.length s.found && not s.exhausted -> Just s.fetched
-  _ -> Nothing
+wants s
+  | s.exhausted = Nothing
+  | isJust s.held = Just s.fetched
+  | otherwise = case s.goal of
+      Just i | i >= Seq.length s.found -> Just s.fetched
+      _ -> Nothing
 
 -- | The history's answer: a page of matches for the text, newest first,
 -- fewer than the limit asked for when there are no more. A repeat of a
@@ -149,10 +206,11 @@ addMatches limit es s =
 --
 -- >>> showing answered
 -- Just ("ab",Offset 0)
+-- >>> showing (deleteBack answered)
+-- Just ("ab",Offset 0)
 showing :: Search -> Maybe (Text, Offset 'CodePoint)
 showing s = do
-  i <- s.at
-  m <- Seq.lookup i s.found
+  m <- s.held <|> (s.at >>= (`Seq.lookup` s.found))
   -- 'T.breakOn' fails on an empty text; a search for nothing shows
   -- nothing, but 'showing' stays total without relying on that.
   let (before, rest) = if T.null s.needle' then ("", m) else T.breakOn s.needle' m

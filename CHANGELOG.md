@@ -406,6 +406,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A primary prompt with a line feed in it gave the default continuation blanks as wide as all
     its lines together, and measured a tab after the line feed from the wrong column. The blanks
     are as wide as its last line, and a line feed starts the column again (regression 66).
+  - A history search started again from the newest entry on every key typed, so Enter pressed
+    before the history answered took nothing, and the match shown flickered to the input. A new
+    text now keeps the match shown while it contains the text, and moves made meanwhile go on from
+    it (regression 67); with no match shown, a key that would take one waits for the answer, with
+    the input after it (regression 68, §5.8, D44).
 
 ### M1: ghostty
 
