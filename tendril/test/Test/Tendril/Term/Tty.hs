@@ -58,7 +58,7 @@ tests =
           useModes r (Modes "<a>" "</a>")
           useModes r (Modes "<b>" "</b>")
         out <- drain master
-        out @?= "<a></a><b></b>",
+        out @?= "<a></a><b></b>" <> shown,
       testCase "a SIGCONT with no stop enters raw mode again and redraws" $ withPty $ \_ slave -> do
         redrawn <- newEmptyMVar
         withRaw (tty slave) (putMVar redrawn ()) $ \_ -> do
@@ -68,6 +68,7 @@ tests =
       testCase "a stop puts the terminal back, and the return enters raw mode again" $ withPty $ \master slave -> do
         before <- modesOf slave
         pid <- forkProcess $ do
+          closeFd master
           _ <- getProcessID >>= createProcessGroupFor
           redrawn <- newEmptyMVar
           ok <- withRaw (tty slave) (putMVar redrawn ()) $ \r -> do
@@ -82,19 +83,21 @@ tests =
         st @?= Just (Stopped sigTSTP)
         stopped <- modesOf slave
         stopped @?= before
-        expect master "<off>"
+        expect master ("<off>" <> shown)
         signalProcess sigCONT pid
         end <- waitFor pid
         end @?= Just (Exited ExitSuccess)
-        expect master "<on><off>"
+        expect master ("<on><off>" <> shown)
         after <- modesOf slave
         after @?= before,
       testCase "regression 69: a stop that is discarded enters raw mode again" $ withPty $ \master slave -> do
         -- Regression 69 (DESIGN.md §5.7, D42): a stop to an orphaned
         -- process group is discarded, and the editor went on in a cooked
-        -- terminal with its modes off. A session of its own makes the child's process group orphaned,
-        -- so the kernel discards the stop and no SIGCONT comes.
+        -- terminal with its modes off. A session of its own makes the
+        -- child's process group orphaned, so the kernel discards the stop
+        -- and no SIGCONT comes.
         pid <- forkProcess $ do
+          closeFd master
           _ <- createSession
           redrawn <- newEmptyMVar
           ok <- withRaw (tty slave) (putMVar redrawn ()) $ \r -> do
@@ -106,11 +109,12 @@ tests =
           exitImmediately (if ok then ExitSuccess else ExitFailure 1)
         end <- waitFor pid
         end @?= Just (Exited ExitSuccess)
-        expect master "<on><off><on><off>",
+        expect master ("<on><off>" <> shown <> "<on><off>" <> shown),
       testCase "regression 70: a fatal signal ignored before stays ignored" $ withPty $ \master slave -> do
         -- Regression 70 (DESIGN.md §5.7, D42): under nohup a SIGHUP is
         -- ignored, but withRaw caught it and then died of it.
         pid <- forkProcess $ do
+          closeFd master
           _ <- getProcessID >>= createProcessGroupFor
           _ <- installHandler sigHUP Ignore Nothing
           withRaw (tty slave) pass $ \r -> do
@@ -120,10 +124,11 @@ tests =
           exitImmediately ExitSuccess
         end <- waitFor pid
         end @?= Just (Exited ExitSuccess)
-        expect master "<on><off>",
+        expect master ("<on><off>" <> shown),
       testCase "a fatal signal puts the terminal back, then kills" $ withPty $ \master slave -> do
         before <- modesOf slave
         pid <- forkProcess $ do
+          closeFd master
           _ <- getProcessID >>= createProcessGroupFor
           withRaw (tty slave) pass $ \r -> do
             useModes r (Modes "<on>" "<off>")
@@ -133,9 +138,23 @@ tests =
         signalProcess sigTERM pid
         end <- waitFor pid
         end @?= Just (Terminated sigTERM False)
-        expect master "<off>"
+        expect master ("<off>" <> shown)
         after <- modesOf slave
         after @?= before,
+      testCase "regression 71: putting the terminal back shows the cursor" $ withPty $ \master slave -> do
+        -- Regression 71 (DESIGN.md §5.7, D42): a frame hides the cursor
+        -- while it draws, or for a grid with none, and the shell got the
+        -- terminal back with the cursor still hidden.
+        withRaw (tty slave) pass $ \r -> void (write r "\ESC[?25l")
+        out <- drain master
+        out @?= "\ESC[?25l" <> shown,
+      testCase "nothing is written once raw mode is left" $ withPty $ \master slave -> do
+        r <- withRaw (tty slave) pass pure
+        _ <- drain master
+        wrote <- write r "x"
+        wrote @?= False
+        out <- drain master
+        out @?= "",
       testCase "the size" $ withPty $ \_ slave -> do
         let Fd fd = slave
         rc <- c_set_size fd 24 80 640 480
@@ -167,13 +186,18 @@ tests =
           caps.primary @?= Just [62]
           [k.chord | Key k <- evs] @?= [key (Char 'x'), key (Char 'y')]
         sent <- drain master
-        sent @?= queries,
+        sent @?= queries <> shown,
       testCase "the probe gives up at its timeout" $ withPty $ \_ slave -> do
         withRaw (tty slave) pass $ \_ -> do
           (caps, evs, _) <- probe (tty slave) 50_000 decoder
           caps.primary @?= Nothing
           evs @?= []
     ]
+
+-- | What putting the terminal back sends after the modes' off: the cursor
+-- shown.
+shown :: ByteString
+shown = "\ESC[?25h"
 
 -- | A pseudo-terminal, master and slave, closed after.
 withPty :: (Fd -> Fd -> IO a) -> IO a

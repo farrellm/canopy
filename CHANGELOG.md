@@ -444,6 +444,15 @@ Written as changes land, not at release (DESIGN.md §2.9).
     to hit on purpose.
   - DESIGN.md's D42 and D43 rows gain their sections column, and `frame`'s Haddock points to
     `resized`. The fatal-signal test's child now has a process group of its own.
+  - Putting the terminal back did not show the cursor, so after a stop or a fatal signal during a
+    frame that hid it the shell had none. `restore` now sends DECTCEM's show (regression 71).
+  - A signal's bytes could land inside a frame's, since `send` took no lock. A frame now goes
+    through `Raw`'s `write`, which holds the handlers' lock and writes nothing while the program is
+    stopped. No regression case: Linux writes one `write()` to a terminal whole, so the
+    interleaving needs a frame's write cut short by a signal, which a test cannot arrange.
+  - A fatal signal between raw mode and its handlers left the terminal raw. `withRaw` now installs
+    the handlers first, and enters raw mode under the lock unless a handler has put the terminal
+    back. No regression case: the window is a few instructions wide.
 
 ### M1: ghostty
 

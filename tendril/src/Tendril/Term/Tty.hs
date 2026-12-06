@@ -15,7 +15,12 @@
 -- @SIGTERM@, @SIGQUIT@) puts the terminal back and then ends the program
 -- as the signal would have. @SIGINT@ is left to GHC's runtime, which
 -- throws 'UserInterrupt' to the main thread, so 'bracket' puts the
--- terminal back; in raw mode Ctrl-C is a key, not a signal.
+-- terminal back; in raw mode Ctrl-C is a key, not a signal. Putting the
+-- terminal back also shows the cursor, which a frame may have hidden.
+--
+-- __A frame goes through 'write'__, which holds the lock the handlers take,
+-- so a signal's bytes never land inside a frame's, and nothing is drawn
+-- while the program is stopped.
 module Tendril.Term.Tty
   ( -- * The terminal
     Tty (..),
@@ -25,6 +30,7 @@ module Tendril.Term.Tty
     Raw,
     withRaw,
     useModes,
+    write,
     suspend,
 
     -- * Size
@@ -41,8 +47,8 @@ module Tendril.Term.Tty
   )
 where
 
-import Control.Concurrent.MVar (modifyMVar, modifyMVar_)
-import Control.Exception (bracket, throwIO, try)
+import Control.Concurrent.MVar (modifyMVar, modifyMVar_, withMVar)
+import Control.Exception (bracket, onException, throwIO, try)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString qualified as BS
 import Foreign.C.Error (Errno (..), eIO)
@@ -135,9 +141,15 @@ withRaw t onResume body = do
   let r = Raw {tty = t, cooked, rawAttributes = makeRaw cooked, resumed = onResume, state = st}
   bracket (enter r) (leave r) (const (body r))
   where
+    -- The handlers first, so no signal finds the terminal raw with none to
+    -- put it back; then raw mode, under the lock, unless a handler has
+    -- already put the terminal back (a fatal signal) or is stopping.
     enter r = do
-      setTerminalAttributes r.tty.input r.rawAttributes Immediately
-      traverse install (handlers r)
+      olds <- traverse install (handlers r)
+      let raw = modifyMVar_ r.state $ \s ->
+            s <$ when (s.phase == Entered) (setTerminalAttributes r.tty.input r.rawAttributes Immediately)
+      raw `onException` traverse_ (\(s, h) -> installHandler s h Nothing) olds
+      pure olds
     -- A stop or fatal signal ignored before (@nohup@'s @SIGHUP@, a launcher
     -- without job control's @SIGTSTP@) stays ignored: it would neither stop
     -- nor kill. @SIGCONT@'s continuing cannot be ignored, so it is caught.
@@ -188,6 +200,17 @@ useModes :: Raw -> Modes -> IO ()
 useModes r m = modifyMVar_ r.state $ \s -> do
   when (s.phase == Entered) (send r.tty (s.modes.off <> m.on))
   pure s {modes = m}
+
+-- | Write bytes, such as a frame, while raw mode is entered: under the lock
+-- the signal handlers take, so their bytes never land inside these. Nothing
+-- is written while the program is stopped or once raw mode is left, and
+-- then 'False' is returned: what the frame assumed drawn is not, so the
+-- driver draws whole next, as it does when 'withRaw''s action runs on the
+-- return. 'send' takes no lock: keep it for bytes no handler's could
+-- harm ('probe''s queries, sent before any mode is on, and a test's host).
+write :: Raw -> ByteString -> IO Bool
+write r bs = withMVar r.state $ \s ->
+  if s.phase == Entered then True <$ send r.tty bs else pure False
 
 -- | Stop the program as Ctrl-Z would in a cooked terminal: send @SIGTSTP@
 -- to its process group. The handler 'withRaw' installed puts the terminal
@@ -246,12 +269,13 @@ fatal r sig = do
   void (installHandler sig Default Nothing)
   raiseSignal sig
 
--- | Send the modes off and put the terminal's attributes back, once what
--- was written has gone out. Best effort: a terminal that hung up cannot be
+-- | Send the modes off, show the cursor (a frame may have hidden it), and
+-- put the terminal's attributes back, once what was written has gone out.
+-- The return's redraw sets the cursor's visibility again. Best effort: a terminal that hung up cannot be
 -- put back, and that is no error.
 restore :: Raw -> Modes -> IO ()
 restore r m = do
-  void (try @IOException (send r.tty m.off))
+  void (try @IOException (send r.tty (m.off <> "\ESC[?25h")))
   void (try @IOException (setTerminalAttributes r.tty.input r.cooked WhenDrained))
 
 -- * Size
@@ -293,7 +317,8 @@ onResize act body =
 
 -- * Bytes
 
--- | Write all of the bytes.
+-- | Write all of the bytes, taking no lock: in raw mode, a frame goes
+-- through 'write'.
 send :: Tty -> ByteString -> IO ()
 send t bs
   | BS.null bs = pure ()
