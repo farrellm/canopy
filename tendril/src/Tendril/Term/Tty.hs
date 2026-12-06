@@ -1,0 +1,331 @@
+{-# LANGUAGE CApiFFI #-}
+
+-- | The host terminal as a device (DESIGN.md §5.7, §5.8): raw mode, its size
+-- and its changes, reading and writing its bytes, and probing what it can
+-- do. The one IO module of T5; everything it reads is decoded by
+-- "Tendril.Term.Input" and everything it writes made by
+-- "Tendril.Term.Output" and "Tendril.Term.Caps".
+--
+-- __Raw mode never outlives the program.__ 'withRaw' enters it under
+-- 'bracket', and puts the terminal back as it found it however the body
+-- ends. A stop (@SIGTSTP@, which 'suspend' sends) first sends the 'Modes'
+-- off and puts the terminal back, so the shell gets a cooked terminal; the
+-- return (@SIGCONT@) enters raw mode again, turns the modes back on and
+-- runs the caller's action, which redraws. A fatal signal (@SIGHUP@,
+-- @SIGTERM@, @SIGQUIT@) puts the terminal back and then ends the program
+-- as the signal would have. @SIGINT@ is left to GHC's runtime, which
+-- throws 'UserInterrupt' to the main thread, so 'bracket' puts the
+-- terminal back; in raw mode Ctrl-C is a key, not a signal.
+module Tendril.Term.Tty
+  ( -- * The terminal
+    Tty (..),
+    stdTty,
+
+    -- * Raw mode
+    Raw,
+    withRaw,
+    useModes,
+    suspend,
+
+    -- * Size
+    size,
+    onResize,
+
+    -- * Bytes
+    send,
+    Received (..),
+    receive,
+
+    -- * Probing
+    probe,
+  )
+where
+
+import Control.Concurrent.MVar (modifyMVar, modifyMVar_)
+import Control.Exception (bracket, throwIO, try)
+import Data.Bits (shiftR, (.&.))
+import Data.ByteString qualified as BS
+import Foreign.C.Error (Errno (..), eIO)
+import Foreign.C.Types (CInt (..))
+import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Conc (threadWaitRead)
+import GHC.IO.Exception (IOException (..))
+import System.Posix.IO.ByteString (fdRead, fdWrite, stdInput, stdOutput)
+import System.Posix.Process (getProcessGroupID)
+import System.Posix.Signals
+  ( Handler (..),
+    Signal,
+    installHandler,
+    raiseSignal,
+    sigCONT,
+    sigHUP,
+    sigQUIT,
+    sigTERM,
+    sigTSTP,
+    signalProcessGroup,
+  )
+import System.Posix.Signals.Exts (sigWINCH)
+import System.Posix.Terminal
+  ( TerminalAttributes,
+    TerminalMode (..),
+    TerminalState (..),
+    getTerminalAttributes,
+    setTerminalAttributes,
+    withMinInput,
+    withTime,
+    withoutMode,
+  )
+import System.Posix.Types (Fd (..))
+import System.Timeout (timeout)
+import Tendril.Term.Caps (Caps, Modes (..), complete, heard, queries, unknown)
+import Tendril.Term.Input (Decoder, InputEvent (..), Size (..), decode)
+
+-- | The terminal's two ends: where its input is read, and where output is
+-- written. Usually one device, open twice.
+data Tty = Tty
+  { -- | read from, and put in raw mode
+    input :: Fd,
+    -- | written to, and asked its size
+    output :: Fd
+  }
+  deriving stock (Eq, Show)
+
+-- | Standard input and output.
+stdTty :: Tty
+stdTty = Tty {input = stdInput, output = stdOutput}
+
+-- * Raw mode
+
+-- | Raw mode, entered by 'withRaw'.
+data Raw = Raw
+  { tty :: Tty,
+    cooked :: TerminalAttributes,
+    rawAttributes :: TerminalAttributes,
+    resumed :: IO (),
+    -- Taken by whatever changes the terminal's state, so a signal's
+    -- handler and the body never interleave their writes.
+    state :: MVar RawState
+  }
+
+-- | Where raw mode is.
+data RawState = RawState
+  { -- | the modes turned on, sent off on a stop or on leaving
+    modes :: Modes,
+    -- | 'Entered' while the body runs, 'Stopped' between a stop and the
+    -- return, 'Done' once 'withRaw' has put the terminal back
+    phase :: Phase
+  }
+
+-- | Where raw mode is.
+data Phase = Entered | Stopped | Done
+  deriving stock (Eq, Show)
+
+-- | Run the body with the terminal in raw mode, and put it back as it was
+-- however the body ends: no echo, no line editing, no signals from keys
+-- (Ctrl-C, Ctrl-Z and Ctrl-\\ are bytes), no flow control (Ctrl-S and Ctrl-Q
+-- are bytes), CR not made LF, and a read that returns once one byte has
+-- come. Output processing is kept, as prompt_toolkit keeps it. The action
+-- is run after each return from a stop, raw mode entered again: it should
+-- redraw, since the shell has drawn over the live region. It runs on a
+-- signal handler's thread.
+withRaw :: Tty -> IO () -> (Raw -> IO a) -> IO a
+withRaw t onResume body = do
+  cooked <- getTerminalAttributes t.input
+  st <- newMVar RawState {modes = mempty, phase = Entered}
+  let r = Raw {tty = t, cooked, rawAttributes = makeRaw cooked, resumed = onResume, state = st}
+  bracket (enter r) (leave r) (const (body r))
+  where
+    enter r = do
+      setTerminalAttributes r.tty.input r.rawAttributes Immediately
+      traverse (\(s, h) -> (s,) <$> installHandler s h Nothing) (handlers r)
+    leave r olds = do
+      modifyMVar_ r.state $ \s -> do
+        when (s.phase == Entered) (restore r s.modes)
+        pure s {phase = Done}
+      traverse_ (\(s, h) -> installHandler s h Nothing) olds
+
+-- | The handlers 'withRaw' installs.
+handlers :: Raw -> [(Signal, Handler)]
+handlers r =
+  [ (sigTSTP, Catch (stop r)),
+    (sigCONT, Catch (continue r)),
+    (sigHUP, Catch (fatal r sigHUP)),
+    (sigTERM, Catch (fatal r sigTERM)),
+    (sigQUIT, Catch (fatal r sigQUIT))
+  ]
+
+-- | Raw attributes from cooked ones.
+makeRaw :: TerminalAttributes -> TerminalAttributes
+makeRaw a =
+  foldl'
+    withoutMode
+    a
+    [ EnableEcho,
+      ProcessInput,
+      KeyboardInterrupts,
+      ExtendedFunctions,
+      StartStopOutput,
+      StartStopInput,
+      MapCRtoLF,
+      MapLFtoCR,
+      IgnoreCR
+    ]
+    `withMinInput` 1
+    `withTime` 0
+
+-- | Turn modes on, in place of any turned on before (which are sent off
+-- first), and send them off when raw mode is left or stopped.
+useModes :: Raw -> Modes -> IO ()
+useModes r m = modifyMVar_ r.state $ \s -> do
+  when (s.phase == Entered) (send r.tty (s.modes.off <> m.on))
+  pure s {modes = m}
+
+-- | Stop the program as Ctrl-Z would in a cooked terminal: send @SIGTSTP@
+-- to its process group. The handler 'withRaw' installed puts the terminal
+-- back before the stop, and enters raw mode again after it. Returns at
+-- once.
+suspend :: Raw -> IO ()
+suspend _ = getProcessGroupID >>= signalProcessGroup sigTSTP
+
+-- | @SIGTSTP@: put the terminal back and stop, as the default action would;
+-- on the return, have the handler back for the next.
+stop :: Raw -> IO ()
+stop r = do
+  modifyMVar_ r.state $ \s ->
+    if s.phase == Entered
+      then s {phase = Stopped} <$ restore r s.modes
+      else pure s
+  void (installHandler sigTSTP Default Nothing)
+  raiseSignal sigTSTP
+  -- Not once 'withRaw' has put the handler before back.
+  s <- readMVar r.state
+  when (s.phase /= Done) (void (installHandler sigTSTP (Catch (stop r)) Nothing))
+
+-- | @SIGCONT@: enter raw mode again after a stop. After a stop the program
+-- could not catch (@SIGSTOP@) the terminal is put in raw mode again too, in
+-- case the shell put it back. Either way the caller redraws.
+continue :: Raw -> IO ()
+continue r = do
+  live <- modifyMVar r.state $ \s -> case s.phase of
+    Stopped -> do
+      setTerminalAttributes r.tty.input r.rawAttributes Immediately
+      send r.tty s.modes.on
+      pure (s {phase = Entered}, True)
+    Entered -> do
+      setTerminalAttributes r.tty.input r.rawAttributes Immediately
+      pure (s, True)
+    Done -> pure (s, False)
+  when live r.resumed
+
+-- | A fatal signal: put the terminal back, then die of it.
+fatal :: Raw -> Signal -> IO ()
+fatal r sig = do
+  modifyMVar_ r.state $ \s -> do
+    when (s.phase == Entered) (restore r s.modes)
+    pure s {phase = Done}
+  void (installHandler sig Default Nothing)
+  raiseSignal sig
+
+-- | Send the modes off and put the terminal's attributes back, once what
+-- was written has gone out. Best effort: a terminal that hung up cannot be
+-- put back, and that is no error.
+restore :: Raw -> Modes -> IO ()
+restore r m = do
+  void (try @IOException (send r.tty m.off))
+  void (try @IOException (setTerminalAttributes r.tty.input r.cooked WhenDrained))
+
+-- * Size
+
+foreign import capi unsafe "tendril_tty.h tendril_tty_size"
+  c_tendril_tty_size :: CInt -> IO Word64
+
+-- | The terminal's size, as the kernel has it: columns and rows, and the
+-- text area in pixels (0 where the terminal does not say). 'Nothing' when
+-- the output is no terminal.
+size :: Tty -> IO (Maybe Size)
+size t = do
+  let Fd fd = t.output
+  w <- c_tendril_tty_size fd
+  pure $
+    if w == maxBound
+      then Nothing
+      else Just Size {rows = field 0 w, columns = field 16 w, width = field 32 w, height = field 48 w}
+  where
+    field n w = fromIntegral ((w `shiftR` n) .&. 0xFFFF)
+
+-- | Run the body with the action run on each @SIGWINCH@, on a signal
+-- handler's thread: the terminal's size changed, and 'size' gives the new
+-- one. The handler before is put back after.
+onResize :: IO () -> IO a -> IO a
+onResize act body =
+  bracket
+    (installHandler sigWINCH (Catch act) Nothing)
+    (\old -> installHandler sigWINCH old Nothing)
+    (const body)
+
+-- * Bytes
+
+-- | Write all of the bytes.
+send :: Tty -> ByteString -> IO ()
+send t bs
+  | BS.null bs = pure ()
+  | otherwise = do
+      n <- fdWrite t.output bs
+      send t (BS.drop (fromIntegral n) bs)
+
+-- | What a read gave.
+data Received
+  = -- | bytes, never empty
+    Bytes ByteString
+  | -- | nothing within the time allowed
+    Quiet
+  | -- | the terminal is gone: end of file, or it hung up
+    Closed
+  deriving stock (Eq, Show)
+
+-- | Read what the terminal has sent, waiting for it for at most this many
+-- microseconds, or with 'Nothing' as long as it takes. Other threads run
+-- while it waits.
+receive :: Tty -> Maybe Int -> IO Received
+receive t limit = do
+  ready <- case limit of
+    Nothing -> True <$ threadWaitRead t.input
+    Just us -> isJust <$> timeout (max 0 us) (threadWaitRead t.input)
+  if not ready
+    then pure Quiet
+    else
+      try @IOException (fdRead t.input 4096) >>= \case
+        Right bs | not (BS.null bs) -> pure (Bytes bs)
+        Right _ -> pure Closed
+        Left e | e.ioe_errno == Just hangup -> pure Closed
+        Left e -> throwIO e
+  where
+    Errno hangup = eIO
+
+-- | Probe the host ("Tendril.Term.Caps"): send the queries, and read until
+-- DA1's reply comes or this many microseconds pass. Gives what the replies
+-- said, every other event read meanwhile (keys typed ahead, and replies
+-- after DA1's), in order, and the decoder after them, which may hold the
+-- start of a sequence. The terminal should be in raw mode, or its replies
+-- wait for a line's end.
+probe :: Tty -> Int -> Decoder -> IO (Caps, [InputEvent], Decoder)
+probe t limit d0 = do
+  send t queries
+  start <- getMonotonicTimeNSec
+  let deadline = start + fromIntegral (max 0 limit) * 1000
+      go caps evs d = do
+        now <- getMonotonicTimeNSec
+        if complete caps || now >= deadline
+          then pure (caps, reverse evs, d)
+          else
+            receive t (Just (fromIntegral ((deadline - now) `div` 1000))) >>= \case
+              Bytes bs -> do
+                let (es, d') = decode bs d
+                    (caps', evs') = foldl' take1 (caps, evs) es
+                go caps' evs' d'
+              Quiet -> pure (caps, reverse evs, d)
+              Closed -> pure (caps, reverse evs, d)
+      take1 (caps, evs) = \case
+        Reply r | not (complete caps) -> (heard r caps, evs)
+        e -> (caps, e : evs)
+  go unknown [] d0

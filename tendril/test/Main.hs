@@ -11,8 +11,10 @@ import Test.Tendril.Keymap qualified
 import Test.Tendril.Keymap.Emacs qualified
 import Test.Tendril.Render qualified
 import Test.Tendril.Render.Diff qualified
+import Test.Tendril.Term.Caps qualified
 import Test.Tendril.Term.Input qualified
 import Test.Tendril.Term.Roundtrip qualified
+import Test.Tendril.Term.Tty qualified
 import Test.Tendril.Text.Buffer qualified
 import Test.Tendril.Text.Grapheme qualified
 import Test.Tendril.Text.Oracle qualified
@@ -42,6 +44,8 @@ main =
         Test.Tendril.Keymap.Emacs.tests,
         Test.Tendril.Term.Input.tests,
         Test.Tendril.Term.Roundtrip.tests,
+        Test.Tendril.Term.Caps.tests,
+        Test.Tendril.Term.Tty.tests,
         Test.Tendril.Render.tests,
         Test.Tendril.Render.Diff.tests,
         Test.Tendril.Widget.tests

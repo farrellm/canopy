@@ -48,8 +48,10 @@ library
     Tendril.Render.Grid
     Tendril.Render.Layout
     Tendril.Render.Style
+    Tendril.Term.Caps
     Tendril.Term.Input
     Tendril.Term.Output
+    Tendril.Term.Tty
     Tendril.Text.Buffer
     Tendril.Text.Grapheme
     Tendril.Text.Unicode.Tables
@@ -64,6 +66,12 @@ library
   other-modules:    Paths_tendril
   autogen-modules:  Paths_tendril
   hs-source-dirs:   src
+
+  -- The window size comes back from TIOCGWINSZ packed into one integer, so
+  -- tendril holds no raw pointer (DESIGN.md §10.6).
+  include-dirs:     include
+  includes:         tendril_tty.h
+  c-sources:        cbits/tendril_tty.c
   build-depends:
     , base ^>=4.21.2.0
     , bytestring ^>=0.12
@@ -71,6 +79,7 @@ library
     , containers ^>=0.7
     , text ^>=2.1
     , text-rope ^>=0.3
+    , unix ^>=2.8
 
   mixins:
     base hiding (Prelude),
@@ -100,6 +109,10 @@ test-suite tendril-test
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test
   main-is:          Main.hs
+
+  -- Test.Tendril.Term.Tty sets a pseudo-terminal's size, which tendril never
+  -- does.
+  c-sources:        test/cbits/tendril_test_tty.c
   other-modules:
     Test.Tendril
     Test.Tendril.Edit.Command
@@ -112,8 +125,10 @@ test-suite tendril-test
     Test.Tendril.Render
     Test.Tendril.Render.Diff
     Test.Tendril.Render.Host
+    Test.Tendril.Term.Caps
     Test.Tendril.Term.Input
     Test.Tendril.Term.Roundtrip
+    Test.Tendril.Term.Tty
     Test.Tendril.Text.Buffer
     Test.Tendril.Text.Gen
     Test.Tendril.Text.Grapheme
@@ -140,6 +155,7 @@ test-suite tendril-test
     , tendril
     , text ^>=2.1
     , text-rope ^>=0.3
+    , unix ^>=2.8
     , vector ^>=0.13
 
   mixins:

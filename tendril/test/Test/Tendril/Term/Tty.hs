@@ -1,0 +1,190 @@
+-- | "Tendril.Term.Tty" on a pseudo-terminal the test plays the host of
+-- (DESIGN.md §5.7, §5.8): raw mode entered and put back, by the body's end,
+-- an exception, a stop and a fatal signal; the size; and the probe. A stop
+-- and a fatal signal are sent to a forked process, which has a process group
+-- of its own, so that a stop is not discarded as one to an orphaned group.
+module Test.Tendril.Term.Tty (tests) where
+
+import Control.Concurrent (threadDelay)
+import Control.Exception (ErrorCall (..), throwIO, try)
+import Data.ByteString qualified as BS
+import Foreign.C.Types (CInt (..), CUShort (..))
+import System.Exit (ExitCode (..))
+import System.Posix.IO (closeFd)
+import System.Posix.Process
+  ( ProcessStatus (..),
+    createProcessGroupFor,
+    exitImmediately,
+    forkProcess,
+    getProcessID,
+    getProcessStatus,
+  )
+import System.Posix.Signals (raiseSignal, sigCONT, sigTERM, sigTSTP, signalProcess)
+import System.Posix.Signals.Exts (sigWINCH)
+import System.Posix.Terminal (TerminalMode (..), getTerminalAttributes, openPseudoTerminal, terminalMode)
+import System.Posix.Types (Fd (..), ProcessID)
+import System.Timeout (timeout)
+import Tendril.Keymap (Key (..), key)
+import Tendril.Term.Caps (Caps (..), Modes (..), queries)
+import Tendril.Term.Input (InputEvent (..), KeyEvent (..), Size (..), decoder)
+import Tendril.Term.Tty
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
+
+foreign import ccall unsafe "tendril_test_set_size"
+  c_set_size :: CInt -> CUShort -> CUShort -> CUShort -> CUShort -> IO CInt
+
+tests :: TestTree
+tests =
+  testGroup
+    "Tendril.Term.Tty"
+    [ testCase "raw mode while the body runs, and put back after" $ withPty $ \master slave -> do
+        before <- modesOf slave
+        withRaw (tty slave) pass $ \_ -> do
+          now <- modesOf slave
+          now @?= [False | _ <- now]
+        after <- modesOf slave
+        after @?= before
+        void (drain master),
+      testCase "put back after an exception" $ withPty $ \_ slave -> do
+        before <- modesOf slave
+        r <- try @ErrorCall (withRaw (tty slave) pass (\_ -> throwIO (ErrorCall "boom") :: IO ()))
+        r @?= Left (ErrorCall "boom")
+        after <- modesOf slave
+        after @?= before,
+      testCase "the modes are turned on, replaced, and sent off on leaving" $ withPty $ \master slave -> do
+        withRaw (tty slave) pass $ \r -> do
+          useModes r (Modes "<a>" "</a>")
+          useModes r (Modes "<b>" "</b>")
+        out <- drain master
+        out @?= "<a></a><b></b>",
+      testCase "a SIGCONT with no stop enters raw mode again and redraws" $ withPty $ \_ slave -> do
+        redrawn <- newEmptyMVar
+        withRaw (tty slave) (putMVar redrawn ()) $ \_ -> do
+          raiseSignal sigCONT
+          got <- timeout 2_000_000 (takeMVar redrawn)
+          got @?= Just (),
+      testCase "a stop puts the terminal back, and the return enters raw mode again" $ withPty $ \master slave -> do
+        before <- modesOf slave
+        pid <- forkProcess $ do
+          _ <- getProcessID >>= createProcessGroupFor
+          redrawn <- newEmptyMVar
+          ok <- withRaw (tty slave) (putMVar redrawn ()) $ \r -> do
+            useModes r (Modes "<on>" "<off>")
+            got <- timeout 5_000_000 (takeMVar redrawn)
+            now <- modesOf slave
+            pure (isJust got && not (or now))
+          exitImmediately (if ok then ExitSuccess else ExitFailure 1)
+        expect master "<on>"
+        signalProcess sigTSTP pid
+        st <- waitFor pid
+        st @?= Just (Stopped sigTSTP)
+        stopped <- modesOf slave
+        stopped @?= before
+        expect master "<off>"
+        signalProcess sigCONT pid
+        end <- waitFor pid
+        end @?= Just (Exited ExitSuccess)
+        expect master "<on><off>"
+        after <- modesOf slave
+        after @?= before,
+      testCase "a fatal signal puts the terminal back, then kills" $ withPty $ \master slave -> do
+        before <- modesOf slave
+        pid <- forkProcess $ do
+          withRaw (tty slave) pass $ \r -> do
+            useModes r (Modes "<on>" "<off>")
+            threadDelay 5_000_000
+          exitImmediately (ExitFailure 1)
+        expect master "<on>"
+        signalProcess sigTERM pid
+        end <- waitFor pid
+        end @?= Just (Terminated sigTERM False)
+        expect master "<off>"
+        after <- modesOf slave
+        after @?= before,
+      testCase "the size" $ withPty $ \_ slave -> do
+        let Fd fd = slave
+        rc <- c_set_size fd 24 80 640 480
+        rc @?= 0
+        s <- size (tty slave)
+        s @?= Just Size {columns = 80, rows = 24, width = 640, height = 480}
+        none <- size Tty {input = Fd (-1), output = Fd (-1)}
+        none @?= Nothing,
+      testCase "a resize runs the action" $ do
+        resized <- newEmptyMVar
+        onResize (putMVar resized ()) $ do
+          raiseSignal sigWINCH
+          got <- timeout 2_000_000 (takeMVar resized)
+          got @?= Just (),
+      testCase "a read waits no longer than it is allowed" $ withPty $ \master slave -> do
+        withRaw (tty slave) pass $ \_ -> do
+          quiet <- receive (tty slave) (Just 10_000)
+          quiet @?= Quiet
+          send (tty master) "ab"
+          got <- receive (tty slave) (Just 1_000_000)
+          got @?= Bytes "ab",
+      testCase "the probe reads the replies, and keeps the keys typed ahead" $ withPty $ \master slave -> do
+        withRaw (tty slave) pass $ \_ -> do
+          -- A key typed before the replies, and one after DA1's.
+          send (tty master) "x\ESC[?1u\ESC[?2026;2$y\ESC[?62c"
+          send (tty master) "y"
+          (caps, evs, _) <- probe (tty slave) 1_000_000 decoder
+          caps.kittyFlags @?= Just 1
+          caps.primary @?= Just [62]
+          [k.chord | Key k <- evs] @?= [key (Char 'x'), key (Char 'y')]
+        sent <- drain master
+        sent @?= queries,
+      testCase "the probe gives up at its timeout" $ withPty $ \_ slave -> do
+        withRaw (tty slave) pass $ \_ -> do
+          (caps, evs, _) <- probe (tty slave) 50_000 decoder
+          caps.primary @?= Nothing
+          evs @?= []
+    ]
+
+-- | A pseudo-terminal, master and slave, closed after.
+withPty :: (Fd -> Fd -> IO a) -> IO a
+withPty f = do
+  (m, s) <- openPseudoTerminal
+  f m s <* closeFd s <* closeFd m
+
+-- | Both ends of a terminal on one descriptor.
+tty :: Fd -> Tty
+tty fd = Tty {input = fd, output = fd}
+
+-- | The modes raw mode turns off, whether each is on.
+modesOf :: Fd -> IO [Bool]
+modesOf fd = do
+  a <- getTerminalAttributes fd
+  pure (map (`terminalMode` a) [EnableEcho, ProcessInput, KeyboardInterrupts, ExtendedFunctions, StartStopOutput, MapCRtoLF])
+
+-- | What has been written to the terminal, read from the master, waiting a
+-- little for more.
+drain :: Fd -> IO ByteString
+drain m = go ""
+  where
+    go acc =
+      receive (tty m) (Just 100_000) >>= \case
+        Bytes bs -> go (acc <> bs)
+        _ -> pure acc
+
+-- | Read exactly these bytes from the master, waiting up to five seconds.
+expect :: Fd -> ByteString -> Assertion
+expect m want = go ""
+  where
+    go acc
+      | BS.length acc >= BS.length want = acc @?= want
+      | otherwise =
+          receive (tty m) (Just 5_000_000) >>= \case
+            Bytes bs -> go (acc <> bs)
+            other -> assertFailure ("expected " <> show want <> ", got " <> show acc <> " then " <> show other)
+
+-- | A child's next status, waiting up to five seconds ('Nothing' if it
+-- does not change).
+waitFor :: ProcessID -> IO (Maybe ProcessStatus)
+waitFor pid = go (500 :: Int)
+  where
+    go 0 = pure Nothing
+    go n =
+      getProcessStatus False True pid >>= \case
+        Just st -> pure (Just st)
+        Nothing -> threadDelay 10_000 >> go (n - 1)

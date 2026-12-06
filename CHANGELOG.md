@@ -412,6 +412,18 @@ Written as changes land, not at release (DESIGN.md §2.9).
     it (regression 67); with no match shown, a key that would take one waits for the answer, with
     the input after it (regression 68, §5.8, D44).
 
+- T5's terminal I/O (M2.13, DESIGN.md §5.7, D42): `Tendril.Term.Caps`, pure, gives the startup
+  queries (the kitty keyboard flags, DECRQM for 2026, 2027 and 2004, then DA1 as the sentinel),
+  folds the replies, and derives `sync`, `widthMode` and the modes to turn on and off: the kitty
+  protocol pushed with flags 5 and popped, 2027 where settable, bracketed paste, and none a host
+  had set already. `Tendril.Term.Tty` enters raw mode under `bracket`, puts the terminal back and
+  the modes off around a stop (`SIGTSTP`, and `suspend`) and on `SIGHUP`, `SIGTERM` and `SIGQUIT`,
+  and back on with a redraw on `SIGCONT`; it reads the size through a C function returning
+  `TIOCGWINSZ` packed in an integer, runs an action on `SIGWINCH`, reads with a timeout and probes
+  the host, keeping keys typed ahead. tendril depends on `unix`. `tendril-test` gains
+  `Test.Tendril.Term.Caps` and `Test.Tendril.Term.Tty`, which plays the host on a pseudo-terminal
+  and stops and kills a forked child to check the terminal is put back.
+
 ### M1: ghostty
 
 - `ghostty-vt-ffi-test` is the full layout test (DESIGN.md §3.4): it parses the linked library's

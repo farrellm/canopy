@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), and M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30). M2 has
-started: M2.1–M2.12 are done. Steps
+started: M2.1–M2.13 are done. Steps
 are numbered `M<n>.<k>`
 and are in dependency order within a milestone.
 
@@ -411,6 +411,18 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
 - `Tendril.Term.Tty`: raw mode under `bracket`, restored on `SIGTSTP`/`SIGCONT` and fatal signals;
   size and SIGWINCH.
 - `Tendril.Term.Caps`: probing with DA1 sentinel, kitty keyboard, 2026, 2027 (§5.7).
+- `Caps` is pure and `Tty` does its IO (D42): `queries`, `heard` and `complete` (DA1's reply),
+  and from what was heard `sync`, `widthMode`, `kittyKeyboard` and `modes`, the bytes that turn on
+  the kitty protocol (pushed, flags 5), 2027 where settable and bracketed paste (2004, also asked),
+  and put them back, leaving a mode the host had set alone. `Tty` gives `withRaw` (prompt_toolkit's
+  raw mode, output processing kept), `useModes`, `suspend`, `size` (`TIOCGWINSZ` packed into one
+  integer by a C function, so no raw pointer, §10.6), `onResize`, `send`, `receive` with a timeout,
+  and `probe`, which returns the keys typed ahead with the replies. A stop sends the modes off and
+  restores the cooked terminal, and the return puts both back and runs the caller's redraw; `SIGHUP`,
+  `SIGTERM` and `SIGQUIT` restore and then kill; `SIGINT` stays GHC's. `Test.Tendril.Term.Tty`
+  plays the host on a pseudo-terminal and sends the stop and the fatal signal to a forked child in a
+  process group of its own (a stop to an orphaned group is discarded); each fails with its restore
+  taken out. **Done.**
 
 ### M2.14 Driver, effects and history
 
