@@ -46,8 +46,9 @@ module Tendril.Term.Tty
   )
 where
 
+import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (modifyMVar, modifyMVar_, withMVar)
-import Control.Exception (bracket, onException, throwIO, try)
+import Control.Exception (bracket, finally, onException, throwIO, try)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString qualified as BS
 import Foreign.C.Error (Errno (..), eIO)
@@ -269,12 +270,25 @@ finish r = modifyMVar_ r.state $ \s -> do
   when (s.phase == Entered) (restore r s.modes)
   pure s {phase = Done}
 
--- | A fatal signal: put the terminal back, then die of it.
+-- | A fatal signal: put the terminal back, then die of it. Putting it back
+-- waits for the lock, which a write blocked on a host that reads nothing
+-- holds, and its own write would block too; so after 'fatalWait' the
+-- cooked attributes are set at once, with no lock and nothing written, and
+-- the program dies anyway (D42).
 fatal :: Raw -> Signal -> IO ()
 fatal r sig = do
-  finish r
+  done <- newEmptyMVar
+  _ <- forkIO (finish r `finally` putMVar done ())
+  back <- timeout fatalWait (takeMVar done)
+  when (isNothing back) $
+    void (try @IOException (setTerminalAttributes r.tty.input r.cooked Immediately))
   void (installHandler sig Default Nothing)
   raiseSignal sig
+
+-- | How long a fatal signal waits to put the terminal back properly, in
+-- microseconds.
+fatalWait :: Int
+fatalWait = 200_000
 
 -- | Send the modes off, show the cursor (a frame may have hidden it), and
 -- put the terminal's attributes back, once what was written has gone out.
@@ -345,7 +359,9 @@ data Received
 
 -- | Read what the terminal has sent, waiting for it for at most this many
 -- microseconds, or with 'Nothing' as long as it takes. Other threads run
--- while it waits.
+-- while it waits. A limit of 0 or less is no poll: it reads nothing and
+-- gives 'Quiet', even with bytes waiting. So a driver expires the decoder's
+-- held bytes (D37) only after a positive wait gave 'Quiet'.
 receive :: Tty -> Maybe Int -> IO Received
 receive t limit = do
   ready <- case limit of

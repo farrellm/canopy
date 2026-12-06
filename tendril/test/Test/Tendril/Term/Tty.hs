@@ -223,6 +223,64 @@ tests =
           signalProcess sigKILL pid
           void (waitFor pid)
         end @?= Just (Exited ExitSuccess),
+      testCase "regression 74: a stop after withRaw leaves the handler for the next" $ withPty $ \master slave -> do
+        -- Regression 74 (DESIGN.md §5.7, D42): stop put its own handler
+        -- back after the stop without the lock, so a stop as the body
+        -- returned could put it back over the caller's, whose next SIGTSTP
+        -- then went to a stop with no terminal to put back. As in
+        -- regression 73, the handler withRaw installed is run once withRaw
+        -- has returned; the caller's handler must catch the next stop too.
+        pid <- forkProcess $ do
+          closeFd master
+          _ <- getProcessID >>= createProcessGroupFor
+          caught <- newEmptyMVar
+          _ <- installHandler sigTSTP (Catch (putMVar caught ())) Nothing
+          late <- withRaw (tty slave) pass $ \_ -> do
+            h <- installHandler sigTSTP Ignore Nothing
+            _ <- installHandler sigTSTP h Nothing
+            pure h
+          case late of
+            Catch stopLate -> stopLate
+            _ -> exitImmediately (ExitFailure 2)
+          once <- timeout 2_000_000 (takeMVar caught)
+          raiseSignal sigTSTP
+          again <- timeout 2_000_000 (takeMVar caught)
+          exitImmediately (if isJust once && isJust again then ExitSuccess else ExitFailure 1)
+        end <- waitFor pid
+        when (isNothing end || end == Just (Stopped sigTSTP)) $ do
+          signalProcess sigKILL pid
+          void (waitFor pid)
+        end @?= Just (Exited ExitSuccess),
+      testCase "regression 75: a probe once raw mode is left sends nothing" $ withPty $ \master slave -> do
+        -- Regression 75 (DESIGN.md §5.7, D42): probe wrote its queries
+        -- without the lock, whatever the phase, so they could land inside a
+        -- handler's bytes, or reach a shell after raw mode was left.
+        r <- withRaw (tty slave) pass pure
+        _ <- drain master
+        (caps, evs, _) <- probe r 50_000 decoder
+        caps.primary @?= Nothing
+        evs @?= []
+        out <- drain master
+        out @?= "",
+      testCase "regression 76: a fatal signal kills while a write is blocked" $ withPty $ \master slave -> do
+        -- Regression 76 (DESIGN.md §5.7, D42): with the host reading
+        -- nothing, a frame's write blocks holding the lock, and a fatal
+        -- signal waited for the lock for ever, so the program never died.
+        before <- modesOf slave
+        pid <- forkProcess $ do
+          closeFd master
+          _ <- getProcessID >>= createProcessGroupFor
+          withRaw (tty slave) pass $ \r -> void (write r (BS.replicate 1_000_000 0x78))
+          exitImmediately (ExitFailure 1)
+        threadDelay 300_000
+        signalProcess sigTERM pid
+        end <- waitFor pid
+        when (isNothing end) $ do
+          signalProcess sigKILL pid
+          void (waitFor pid)
+        end @?= Just (Terminated sigTERM False)
+        after <- modesOf slave
+        after @?= before,
       testCase "the probe gives up at its timeout" $ withPty $ \_ slave -> do
         withRaw (tty slave) pass $ \r -> do
           (caps, evs, _) <- probe r 50_000 decoder

@@ -1529,7 +1529,12 @@ around a stop (a signal that was ignored stays ignored): on `SIGTSTP` the `Modes
 program stops itself with the default action, and on `SIGCONT` raw mode and the modes return and
 the caller's action runs, to redraw; a stop the kernel discards (an orphaned process group) returns
 the same way. Putting the terminal back also shows the cursor, which a frame may have hidden.
-`SIGHUP`, `SIGTERM` and `SIGQUIT` put the terminal back and then kill as the signal would have; `SIGINT` is left to GHC's runtime, whose `UserInterrupt`
+`SIGHUP`, `SIGTERM` and `SIGQUIT` put the terminal back and then kill as the signal would have. A
+host that reads nothing (a frozen terminal, a stalled ssh link) blocks a write holding the lock, and
+putting the terminal back would wait for the lock and then block on its own write; so a fatal signal
+waits for it at most 200 ms, then sets the cooked attributes at once, with no lock and nothing
+written, and kills anyway. A handler runs while a write blocks only on the threaded runtime, which
+a program using `Tendril.Term.Tty` is built with (`tendril-demo`, `tendril-test`, canopy). `SIGINT` is left to GHC's runtime, whose `UserInterrupt`
 reaches `bracket`, and in raw mode Ctrl-C is a key anyway. `suspend` sends `SIGTSTP` to the
 process group, which is Ctrl-Z for a program whose terminal no longer sends it. `size` reads
 `TIOCGWINSZ` through one C function that returns the four fields packed in an integer, so tendril
@@ -1537,7 +1542,8 @@ holds no raw pointer (§10.6); `onResize` runs an action on `SIGWINCH`, on a sig
 which should only queue an event for the thread that draws (§5.6's `resized`). A frame goes out
 through `write`, which holds the lock the handlers take, so their bytes never land inside a frame's
 (a write a signal cuts short is resumed by another), and which writes nothing while the program is
-stopped. `receive` reads with a timeout, and `probe`, given the `Raw`, writes `Caps`' queries through `write` and reads until DA1's reply or its timeout, returning
+stopped. `receive` reads with a timeout (a limit of 0 or less reads nothing, so it is no poll, and a
+driver expires the decoder only after a positive wait comes back empty), and `probe`, given the `Raw`, writes `Caps`' queries through `write` and reads until DA1's reply or its timeout, returning
 every other event read meanwhile (keys typed ahead) and the decoder.
 
 libghostty-vt has encoders but no decoder; the decoder is tendril's. The roundtrip test — ghostty's
@@ -2734,7 +2740,9 @@ a frame keeps one for every coloured cell and style (§12.3). `Cell` is not: str
 
 tasty, tasty-quickcheck with a fixed seed in CI (cassini's `QUICKCHECK_SEED`), tasty-golden with the
 cassini rule: **goldens are read before they are accepted**, and the commit says why the new output is
-right. Every fixed bug adds a numbered regression case.
+right. Every fixed bug adds a numbered regression case. The one exception is a race whose window
+a test cannot arrange (a signal between two instructions, a `write()` cut short): its
+`CHANGELOG.md` line says so and why, and the fix is reasoned in its commit instead.
 
 ### 11.2 libghostty as an oracle
 
@@ -3191,7 +3199,7 @@ input; a per-session toggle hides them.
 | D39 | A `Revision` is the edit state's `version` paired with a count of the undo trees the editor has started, since recalling history starts a tree and returning to the input puts back an older version; so revisions only grow and one revision is one text. History is browsed by paged `HistoryQuery`s named by the revision browsing started at, and a move past the entries recalled waits for the answer (M2.11) | §5.5, §5.8 |
 | D40 | A hold keeps back every input that could change the text, the answers `Edited` and `Recalled` with host input, so `Validated` for the held revision is always the verdict on the text Enter was pressed on, and Enter never submits text that arrived after it. Ending input is a command, `DeleteOrEndInput` (readline's `delete-char-or-eof`), that a keymap binds, not a check on which chord ran `Delete NextCluster` (M2.11) | §5.4, §5.5, §5.8 |
 | D41 | The widgets are pure T3 values the editor holds, and while one is open a key is read by the command it is bound to at the keymap's root, so a widget follows any keymap; Escape and Shift-Tab, which no keymap binds, are read as themselves. A history search sends its text to the history (`HistoryQuery`'s `matching`) and leaves the input alone until a match is taken, which starts an undo tree as a recalled entry does; the external editor's text, come during a search, ends it first. A motion forward from the end of the input takes the hint (fish). The renderer is `view`, pure, given the host's width mode for the prompt's and the menu's columns (M2.12) | §5.4, §5.5, §5.8 |
-| D42 | tendril's capability probing is pure (`Tendril.Term.Caps`: the queries, a fold over the replies, the modes to turn on and off) and its IO is `Tendril.Term.Tty`'s, which owns raw mode and its signals. Every mode tendril turns on is sent off whenever the terminal is put back, on a stop as on leaving, and on again on the return, so a shell never receives kitty-encoded keys; a mode the host already had set is left alone. A fatal signal puts the terminal back and then kills as the signal would; `SIGINT` stays GHC's, whose exception reaches `bracket`. Putting the terminal back shows the cursor, and every byte written goes through `Raw`'s lock (`write`), the probe's queries included; the lock-free `send` is not exported (M2.13) | §5.7 |
+| D42 | tendril's capability probing is pure (`Tendril.Term.Caps`: the queries, a fold over the replies, the modes to turn on and off) and its IO is `Tendril.Term.Tty`'s, which owns raw mode and its signals. Every mode tendril turns on is sent off whenever the terminal is put back, on a stop as on leaving, and on again on the return, so a shell never receives kitty-encoded keys; a mode the host already had set is left alone. A fatal signal puts the terminal back and then kills as the signal would; `SIGINT` stays GHC's, whose exception reaches `bracket`. Putting the terminal back shows the cursor, and every byte written goes through `Raw`'s lock (`write`), the probe's queries included; the lock-free `send` is not exported (M2.13). A fatal signal waits for the lock at most 200 ms, then sets the cooked attributes with no lock and nothing written, and kills; so a program using `Tendril.Term.Tty` is built `-threaded`, on which a handler runs while a write blocks (M2.13 review) | §5.7 |
 | D43 | After a resize, tendril returns to the live region's first row by working out where the host's reflow put it, not by asking: `Output.resized` packs the rows the `Region` knows it drew (each up to its trailing blanks, from which a frame always erases) into rows of the new width as libghostty-vt rewraps them, or counts them as they were for a host that cuts rows, then erases below and draws whole. A cursor position report (the driver's, M2.14) can confirm it; the region's rows a host pushed into its scrollback stay there (M2.13) | §5.6 |
 | D44 | A history search's new text, typed or deleted, keeps the match shown while it contains the text, and moves made before the text's matches come go on from it; a key that would take the match, pressed with none shown while the history is asked for one, waits for the answer with the input after it, as a hold does (D40). Before, typing started again from the newest entry, so Enter pressed ahead of the answer took nothing and the match shown flickered to the input on each key (M2.12 review; D42 and D43 are M2.13's) | §5.8 |
 

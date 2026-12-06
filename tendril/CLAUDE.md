@@ -89,7 +89,9 @@ against a libghostty terminal by `Test.Tendril.Render` (M2.9); and the diff with
   holds the lock the signal handlers take; the lock-free `send` is not exported. Its tests run on a pseudo-terminal
   (`openPseudoTerminal`), and a signal that stops or kills goes to a forked child with a process
   group of its own, never to the test process. A forked child closes its copy of the master, or a
-  failed test leaves it blocked on a write nobody reads. `include/tendril_tty.h` is tendril's one C function, and returns integers, not
+  failed test leaves it blocked on a write nobody reads. A program using it is built `-threaded`
+  (`tendril-demo`, `tendril-test`, canopy): a fatal signal's handler must run while a write
+  blocks on a host that reads nothing, and only that runtime runs it then. `include/tendril_tty.h` is tendril's one C function, and returns integers, not
   pointers (§10.6).
 - **A resize goes through `Output.resized`** (D43): it works out where the host's reflow put the
   region's first row from the rows the `Region` last drew, each up to its trailing blanks. That

@@ -440,8 +440,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A stop or fatal signal ignored before `withRaw` (`nohup`'s `SIGHUP`) was caught, and then
     stopped or killed the program. It now stays ignored; `SIGCONT` is always caught (regression 70).
   - `stop` put its handler back outside the lock, so it could do so after `withRaw` had put back
-    the one before. It now does so under the lock. No regression case: the window is too narrow
-    to hit on purpose.
+    the one before. It now does so under the lock (regression 74, which runs the handler once
+    `withRaw` has returned).
   - DESIGN.md's D42 and D43 rows gain their sections column, and `frame`'s Haddock points to
     `resized`. The fatal-signal test's child now has a process group of its own.
   - Putting the terminal back did not show the cursor, so after a stop or a fatal signal during a
@@ -449,13 +449,15 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A signal's bytes could land inside a frame's, since `send` took no lock. A frame now goes
     through `Raw`'s `write`, which holds the handlers' lock and writes nothing while the program is
     stopped. No regression case: Linux writes one `write()` to a terminal whole, so the
-    interleaving needs a frame's write cut short by a signal, which a test cannot arrange.
+    interleaving needs a frame's write cut short by a signal, which a test cannot arrange
+    (§11.1's exception).
   - A fatal signal between raw mode and its handlers left the terminal raw. `withRaw` now installs
     the handlers first, and enters raw mode under the lock unless a handler has put the terminal
-    back. No regression case: the window is a few instructions wide.
+    back. No regression case: the window is a few instructions wide (§11.1's exception).
   - `probe` took a `Tty` and wrote its queries with `send`, outside the lock. It now takes the
-    `Raw` and writes them through `write`, and `send` is no longer exported, so every byte written
-    to the terminal goes through the lock (D42). DESIGN.md gains D-deferred-16: how `resized`
+    `Raw` and writes them through `write` (regression 75: once raw mode is left it sends
+    nothing), and `send` is no longer exported, so every byte written to the terminal goes through
+    the lock (D42). DESIGN.md gains D-deferred-16: how `resized`
     learns how far up the region's first row can be, answered by M2.14's cursor position report.
   - `probe` dropped a reply before DA1's that was to none of its queries, so a caller waiting for
     the answer to a query it sent before (a cursor position, DA2) waited for ever. A reply that
@@ -464,6 +466,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
     could install it after `withRaw` had put the caller's handler back, and every later `SIGTSTP`
     stopped the program unseen by that handler. The default is now installed under the lock, and
     not once raw mode is left (regression 73).
+  - A fatal signal while a write blocked (a host reading nothing) waited for the lock the write
+    held, and its own write would have blocked too, so `kill` never killed. It now waits at most
+    200 ms, then sets the cooked attributes with no lock and nothing written, and kills
+    (regression 76). That needs the threaded runtime, on which a handler runs while a write
+    blocks: `tendril-demo` and `tendril-test` are now built `-threaded` (§5.7, D42).
+  - `receive`'s Haddock says a limit of 0 or less reads nothing, so it is no poll, and that a
+    driver expires the decoder only after a positive wait came back `Quiet`.
 
 ### M1: ghostty
 

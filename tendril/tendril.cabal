@@ -91,6 +91,7 @@ executable tendril-demo
   import:           warnings, extensions
   main-is:          Main.hs
   hs-source-dirs:   demo
+  ghc-options:      -threaded
   build-depends:
     , base ^>=4.21.2.0
     , canopy-prelude
@@ -113,6 +114,10 @@ test-suite tendril-test
   -- Test.Tendril.Term.Tty sets a pseudo-terminal's size, which tendril never
   -- does.
   c-sources:        test/cbits/tendril_test_tty.c
+
+  -- Tendril.Term.Tty's handlers run while a write blocks only on the threaded
+  -- runtime, which a program using it is built with (§5.7, D42).
+  ghc-options:      -threaded
   other-modules:
     Test.Tendril
     Test.Tendril.Edit.Command
