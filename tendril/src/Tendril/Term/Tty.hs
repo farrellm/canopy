@@ -38,7 +38,6 @@ module Tendril.Term.Tty
     onResize,
 
     -- * Bytes
-    send,
     Received (..),
     receive,
 
@@ -204,8 +203,8 @@ useModes r m = modifyMVar_ r.state $ \s -> do
 -- is written while the program is stopped or once raw mode is left, and
 -- then 'False' is returned: what the frame assumed drawn is not, so the
 -- driver draws whole next, as it does when 'withRaw''s action runs on the
--- return. 'send' takes no lock: keep it for bytes no handler's could
--- harm ('probe''s queries, sent before any mode is on, and a test's host).
+-- return. Every byte tendril writes to the terminal goes through this or
+-- through a handler, under the lock.
 write :: Raw -> ByteString -> IO Bool
 write r bs = withMVar r.state $ \s ->
   if s.phase == Entered then True <$ send r.tty bs else pure False
@@ -323,8 +322,8 @@ onResize act body =
 
 -- * Bytes
 
--- | Write all of the bytes, taking no lock: in raw mode, a frame goes
--- through 'write'.
+-- | Write all of the bytes, taking no lock: only under it, or for 'withRaw'
+-- itself.
 send :: Tty -> ByteString -> IO ()
 send t bs
   | BS.null bs = pure ()
@@ -365,13 +364,14 @@ receive t limit = do
 -- DA1's reply comes or this many microseconds pass. Gives what the replies
 -- said, every other event read meanwhile (keys typed ahead, and replies
 -- after DA1's), in order, and the decoder after them, which may hold the
--- start of a sequence. The terminal should be in raw mode, or its replies
--- wait for a line's end.
-probe :: Tty -> Int -> Decoder -> IO (Caps, [InputEvent], Decoder)
-probe t limit d0 = do
-  send t queries
+-- start of a sequence. The queries go through 'write': while the program is
+-- stopped, or once raw mode is left, none is sent and none waited for.
+probe :: Raw -> Int -> Decoder -> IO (Caps, [InputEvent], Decoder)
+probe r limit d0 = do
+  sent <- write r queries
   start <- getMonotonicTimeNSec
-  let deadline = start + fromIntegral (max 0 limit) * 1000
+  let t = r.tty
+      deadline = start + (if sent then fromIntegral (max 0 limit) * 1000 else 0)
       go caps evs d = do
         now <- getMonotonicTimeNSec
         let done = pure (caps, reverse evs, d)
@@ -386,6 +386,6 @@ probe t limit d0 = do
               Quiet -> done
               Closed -> done
       take1 (caps, evs) = \case
-        Reply r | not (complete caps) -> (heard r caps, evs)
+        Reply reply | not (complete caps) -> (heard reply caps, evs)
         e -> (caps, e : evs)
   go unknown [] d0

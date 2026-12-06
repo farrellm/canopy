@@ -453,6 +453,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A fatal signal between raw mode and its handlers left the terminal raw. `withRaw` now installs
     the handlers first, and enters raw mode under the lock unless a handler has put the terminal
     back. No regression case: the window is a few instructions wide.
+  - `probe` took a `Tty` and wrote its queries with `send`, outside the lock. It now takes the
+    `Raw` and writes them through `write`, and `send` is no longer exported, so every byte written
+    to the terminal goes through the lock (D42). DESIGN.md gains D-deferred-16: how `resized`
+    learns how far up the region's first row can be, answered by M2.14's cursor position report.
 
 ### M1: ghostty
 

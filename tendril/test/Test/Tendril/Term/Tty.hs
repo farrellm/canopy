@@ -11,6 +11,7 @@ import Data.ByteString qualified as BS
 import Foreign.C.Types (CInt (..), CUShort (..))
 import System.Exit (ExitCode (..))
 import System.Posix.IO (closeFd)
+import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Process
   ( ProcessStatus (..),
     createProcessGroupFor,
@@ -173,23 +174,23 @@ tests =
         withRaw (tty slave) pass $ \_ -> do
           quiet <- receive (tty slave) (Just 10_000)
           quiet @?= Quiet
-          send (tty master) "ab"
+          hostSend master "ab"
           got <- receive (tty slave) (Just 1_000_000)
           got @?= Bytes "ab",
       testCase "the probe reads the replies, and keeps the keys typed ahead" $ withPty $ \master slave -> do
-        withRaw (tty slave) pass $ \_ -> do
+        withRaw (tty slave) pass $ \r -> do
           -- A key typed before the replies, and one after DA1's.
-          send (tty master) "x\ESC[?1u\ESC[?2026;2$y\ESC[?62c"
-          send (tty master) "y"
-          (caps, evs, _) <- probe (tty slave) 1_000_000 decoder
+          hostSend master "x\ESC[?1u\ESC[?2026;2$y\ESC[?62c"
+          hostSend master "y"
+          (caps, evs, _) <- probe r 1_000_000 decoder
           caps.kittyFlags @?= Just 1
           caps.primary @?= Just [62]
           [k.chord | Key k <- evs] @?= [key (Char 'x'), key (Char 'y')]
         sent <- drain master
         sent @?= queries <> shown,
       testCase "the probe gives up at its timeout" $ withPty $ \_ slave -> do
-        withRaw (tty slave) pass $ \_ -> do
-          (caps, evs, _) <- probe (tty slave) 50_000 decoder
+        withRaw (tty slave) pass $ \r -> do
+          (caps, evs, _) <- probe r 50_000 decoder
           caps.primary @?= Nothing
           evs @?= []
     ]
@@ -208,6 +209,12 @@ withPty f = do
 -- | Both ends of a terminal on one descriptor.
 tty :: Fd -> Tty
 tty fd = Tty {input = fd, output = fd}
+
+-- | Write bytes as the host, all of them.
+hostSend :: Fd -> ByteString -> IO ()
+hostSend fd bs = unless (BS.null bs) $ do
+  n <- fdWrite fd bs
+  hostSend fd (BS.drop (fromIntegral n) bs)
 
 -- | The modes raw mode turns off, whether each is on.
 modesOf :: Fd -> IO [Bool]

@@ -84,9 +84,9 @@ against a libghostty terminal by `Test.Tendril.Render` (M2.9); and the diff with
   never on a chord written into the editor, except Escape and Shift-Tab, which no keymap binds. A
   search never touches the buffer until a match is taken, which goes through `newTree`.
 - **`Tendril.Term.Tty` is the only module that touches the terminal** (D42). Anything it turns on
-  goes through `useModes`, so that a stop, a fatal signal and leaving send it off; never write a
-  mode's bytes with `send` alone. A frame goes through `write`, which holds the lock the signal
-  handlers take; `send` is for the probe and a test's host. Its tests run on a pseudo-terminal
+  goes through `useModes`, so that a stop, a fatal signal and leaving send it off. Every other byte
+  written to the terminal (a frame, the probe's queries) goes through a `Raw`'s `write`, which
+  holds the lock the signal handlers take; the lock-free `send` is not exported. Its tests run on a pseudo-terminal
   (`openPseudoTerminal`), and a signal that stops or kills goes to a forked child with a process
   group of its own, never to the test process. A forked child closes its copy of the master, or a
   failed test leaves it blocked on a write nobody reads. `include/tendril_tty.h` is tendril's one C function, and returns integers, not
