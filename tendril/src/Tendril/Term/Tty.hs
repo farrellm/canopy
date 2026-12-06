@@ -220,11 +220,13 @@ suspend _ = getProcessGroupID >>= signalProcessGroup sigTSTP
 -- on the return, have the handler back for the next.
 stop :: Raw -> IO ()
 stop r = do
-  modifyMVar_ r.state $ \s ->
+  -- The default action is installed under the lock too, and not once
+  -- 'withRaw' has put the handler before back, which it would overwrite.
+  modifyMVar_ r.state $ \s -> do
+    when (s.phase /= Done) (void (installHandler sigTSTP Default Nothing))
     if s.phase == Entered
       then s {phase = Stopped} <$ restore r s.modes
       else pure s
-  void (installHandler sigTSTP Default Nothing)
   raiseSignal sigTSTP
   -- Back from the stop, or from none: a stop to an orphaned process group
   -- (a program its terminal started, with no shell's job control) is
@@ -385,7 +387,12 @@ probe r limit d0 = do
                 go caps' evs' d'
               Quiet -> done
               Closed -> done
+      -- A reply that is to none of the queries (one to a query the caller
+      -- sent before) is kept with the other events, not dropped.
       take1 (caps, evs) = \case
-        Reply reply | not (complete caps) -> (heard reply caps, evs)
+        e@(Reply reply)
+          | not (complete caps) ->
+              let caps' = heard reply caps
+               in if caps' == caps then (caps, e : evs) else (caps', evs)
         e -> (caps, e : evs)
   go unknown [] d0

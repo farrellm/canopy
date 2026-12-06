@@ -21,14 +21,14 @@ import System.Posix.Process
     getProcessID,
     getProcessStatus,
   )
-import System.Posix.Signals (Handler (..), installHandler, raiseSignal, sigCONT, sigHUP, sigTERM, sigTSTP, signalProcess)
+import System.Posix.Signals (Handler (..), installHandler, raiseSignal, sigCONT, sigHUP, sigKILL, sigTERM, sigTSTP, signalProcess)
 import System.Posix.Signals.Exts (sigWINCH)
 import System.Posix.Terminal (TerminalMode (..), getTerminalAttributes, openPseudoTerminal, terminalMode)
 import System.Posix.Types (Fd (..), ProcessID)
 import System.Timeout (timeout)
 import Tendril.Keymap (Key (..), key)
 import Tendril.Term.Caps (Caps (..), Modes (..), queries)
-import Tendril.Term.Input (InputEvent (..), KeyEvent (..), Size (..), decoder)
+import Tendril.Term.Input (InputEvent (..), KeyEvent (..), Size (..), TerminalReply (..), decoder)
 import Tendril.Term.Tty
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
@@ -188,6 +188,41 @@ tests =
           [k.chord | Key k <- evs] @?= [key (Char 'x'), key (Char 'y')]
         sent <- drain master
         sent @?= queries <> shown,
+      testCase "regression 72: the probe keeps a reply to none of its queries" $ withPty $ \master slave -> do
+        -- Regression 72 (DESIGN.md §5.7, D42): a reply before DA1's to a
+        -- query the caller sent before (here DA2) was dropped, so the caller
+        -- waited for it for ever.
+        withRaw (tty slave) pass $ \r -> do
+          hostSend master "\ESC[>1;10;0c\ESC[?1u\ESC[?62c"
+          (caps, evs, _) <- probe r 1_000_000 decoder
+          caps.kittyFlags @?= Just 1
+          [rep | Reply rep <- evs] @?= [SecondaryAttributes [1, 10, 0]]
+        void (drain master),
+      testCase "regression 73: a stop after withRaw leaves the handler before" $ withPty $ \master slave -> do
+        -- Regression 73 (DESIGN.md §5.7, D42): a SIGTSTP as the body
+        -- returned ran stop after withRaw had put the caller's handler back,
+        -- and stop then installed the default action over it. Here the
+        -- handler withRaw installed is taken from it and run once withRaw
+        -- has returned: the caller's handler must still catch the stop.
+        pid <- forkProcess $ do
+          closeFd master
+          _ <- getProcessID >>= createProcessGroupFor
+          caught <- newEmptyMVar
+          _ <- installHandler sigTSTP (Catch (putMVar caught ())) Nothing
+          late <- withRaw (tty slave) pass $ \_ -> do
+            h <- installHandler sigTSTP Ignore Nothing
+            _ <- installHandler sigTSTP h Nothing
+            pure h
+          case late of
+            Catch stopLate -> stopLate
+            _ -> exitImmediately (ExitFailure 2)
+          got <- timeout 2_000_000 (takeMVar caught)
+          exitImmediately (if isJust got then ExitSuccess else ExitFailure 1)
+        end <- waitFor pid
+        when (end == Just (Stopped sigTSTP)) $ do
+          signalProcess sigKILL pid
+          void (waitFor pid)
+        end @?= Just (Exited ExitSuccess),
       testCase "the probe gives up at its timeout" $ withPty $ \_ slave -> do
         withRaw (tty slave) pass $ \r -> do
           (caps, evs, _) <- probe r 50_000 decoder

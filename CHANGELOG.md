@@ -457,6 +457,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
     `Raw` and writes them through `write`, and `send` is no longer exported, so every byte written
     to the terminal goes through the lock (D42). DESIGN.md gains D-deferred-16: how `resized`
     learns how far up the region's first row can be, answered by M2.14's cursor position report.
+  - `probe` dropped a reply before DA1's that was to none of its queries, so a caller waiting for
+    the answer to a query it sent before (a cursor position, DA2) waited for ever. A reply that
+    changes nothing in the `Caps` is now kept with the other events (regression 72).
+  - `stop` installed `SIGTSTP`'s default action outside the lock, so a stop as the body returned
+    could install it after `withRaw` had put the caller's handler back, and every later `SIGTSTP`
+    stopped the program unseen by that handler. The default is now installed under the lock, and
+    not once raw mode is left (regression 73).
 
 ### M1: ghostty
 
