@@ -91,7 +91,8 @@ deleteBack s = for (T.concat (fromMaybe [] (viaNonEmpty init (clusters s.needle'
 older :: Search -> Search
 older s
   | T.null s.needle' = s
-  | otherwise = resolve s {goal = Just (maybe (maybe 0 (+ 1) s.at) (+ 1) s.goal)}
+  -- A move that waits for its match has not failed yet.
+  | otherwise = resolve s {goal = Just (maybe (maybe 0 (+ 1) s.at) (+ 1) s.goal), missed = False}
 
 -- | The next newer match; at the newest, the search fails.
 --
@@ -101,7 +102,7 @@ older s
 -- True
 newer :: Search -> Search
 newer s = case s.goal <|> s.at of
-  Just i | i > 0 -> resolve s {goal = Just (i - 1)}
+  Just i | i > 0 -> resolve s {goal = Just (i - 1), missed = False}
   _ -> s {missed = not (T.null s.needle')}
 
 -- | Show the match a move waits for, if it is loaded; fail if there are no

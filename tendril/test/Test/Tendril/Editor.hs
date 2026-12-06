@@ -349,6 +349,21 @@ tests =
         let s2 = fst (step defaultPlugins (millis 0) (Answer (Edited r "new")) s1)
         (text s2, isJust s2.search) @?= ("new", False)
         text (fst (run defaultPlugins [c '_'] s2)) @?= "ab",
+      testCase "regression 64: a prefix before the completions come keeps the menu shut" $ do
+        let s1 = fst (run defaultPlugins (typing "pr" <> [key' Tab, c 'x']) start)
+            answered cs = fst (step defaultPlugins (millis 0) (Answer (Completed s1.revision (completions 0 2 cs))) s1)
+            several = answered ["print", "prod"]
+            single = answered ["print"]
+        (isJust several.menu, several.pending, text single, isJust single.menu) @?= (False, True, "pr", False),
+      testCase "regression 65: a move that waits for the next page is not failing" $ do
+        let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'a')] start
+        q <- historyQuery rs1
+        -- A full page of one match, repeated: one match loaded, and more to come.
+        let s2 = fst (step defaultPlugins (millis 0) (Answer (Recalled q (replicate (fromIntegral historyPage) (HistoryEntry "x a")))) s1)
+            s3 = fst (run defaultPlugins [c 's'] s2)
+            (s4, rs4) = run defaultPlugins [c 'r'] s3
+        fmap failing s3.search @?= Just True
+        (fmap failing s4.search, [x.skip | WantHistory x <- rs4]) @?= (Just False, [historyPage]),
       testCase "history search: a move waits for the next page" $ do
         let (s1, rs1) = run defaultPlugins [c 'r', key' (Char 'e')] start
         q <- historyQuery rs1

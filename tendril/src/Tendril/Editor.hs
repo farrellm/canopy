@@ -503,7 +503,10 @@ onKey p t e s
   | otherwise = case s.edKeys of
       Keys km at -> case follow e.chord (fromMaybe km at) of
         Bound cmd -> command p t cmd (resetKeys s)
-        Prefix km' -> (s {edKeys = Keys km (Just km')}, [])
+        -- A prefix gives up a menu waiting for its completions, as a command
+        -- would, so they cannot open it, or put a candidate in, part way
+        -- through a key sequence. No menu is open here ('menuKey').
+        Prefix km' -> (s {edKeys = Keys km (Just km'), edMenu = Nothing}, [])
         Unbound
           | isJust at -> (resetKeys s, [])
           | otherwise -> maybe (s, []) (\txt -> command p t (Insert txt) s) (keyText e)
