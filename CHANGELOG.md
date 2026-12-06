@@ -432,6 +432,18 @@ Written as changes land, not at release (DESIGN.md §2.9).
   host can (`inBandResize`). `Test.Tendril.Render.Diff` gains a property, against libghostty-vt's
   reflow at any pair of widths: after output, a few frames, a resize, `resized` and a frame, the
   host shows what it shows given only the output, the resize and the frame.
+- Fixed in review of M2.13's terminal I/O (PR #48), each with a numbered regression case:
+  - A stop to an orphaned process group (canopy started straight from a terminal, with no shell's
+    job control) is discarded and no `SIGCONT` follows, so the editor went on in a cooked terminal
+    with its modes off. `stop` now enters raw mode again, sends the modes on and redraws when it
+    comes back still stopped (regression 69, §5.7, D42).
+  - A stop or fatal signal ignored before `withRaw` (`nohup`'s `SIGHUP`) was caught, and then
+    stopped or killed the program. It now stays ignored; `SIGCONT` is always caught (regression 70).
+  - `stop` put its handler back outside the lock, so it could do so after `withRaw` had put back
+    the one before. It now does so under the lock. No regression case: the window is too narrow
+    to hit on purpose.
+  - DESIGN.md's D42 and D43 rows gain their sections column, and `frame`'s Haddock points to
+    `resized`. The fatal-signal test's child now has a process group of its own.
 
 ### M1: ghostty
 

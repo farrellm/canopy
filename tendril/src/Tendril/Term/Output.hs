@@ -95,7 +95,8 @@ data Sync = Synchronized | Unsynchronized
 -- leaves them reset.
 --
 -- The grid is laid out at the host's width. After a resize the host may
--- have moved the region's rows, which only the driver can know: a grid of
+-- have moved the region's rows: send 'resized' first, which returns to the
+-- region's first row and gives a region with nothing drawn. A grid of
 -- another width or width mode is drawn whole, from where the region's rows
 -- were.
 frame :: Sync -> Word -> Grid -> Region -> (ByteString, Region)

@@ -14,12 +14,13 @@ import System.Posix.IO (closeFd)
 import System.Posix.Process
   ( ProcessStatus (..),
     createProcessGroupFor,
+    createSession,
     exitImmediately,
     forkProcess,
     getProcessID,
     getProcessStatus,
   )
-import System.Posix.Signals (raiseSignal, sigCONT, sigTERM, sigTSTP, signalProcess)
+import System.Posix.Signals (Handler (..), installHandler, raiseSignal, sigCONT, sigHUP, sigTERM, sigTSTP, signalProcess)
 import System.Posix.Signals.Exts (sigWINCH)
 import System.Posix.Terminal (TerminalMode (..), getTerminalAttributes, openPseudoTerminal, terminalMode)
 import System.Posix.Types (Fd (..), ProcessID)
@@ -88,9 +89,42 @@ tests =
         expect master "<on><off>"
         after <- modesOf slave
         after @?= before,
+      testCase "regression 69: a stop that is discarded enters raw mode again" $ withPty $ \master slave -> do
+        -- Regression 69 (DESIGN.md §5.7, D42): a stop to an orphaned
+        -- process group is discarded, and the editor went on in a cooked
+        -- terminal with its modes off. A session of its own makes the child's process group orphaned,
+        -- so the kernel discards the stop and no SIGCONT comes.
+        pid <- forkProcess $ do
+          _ <- createSession
+          redrawn <- newEmptyMVar
+          ok <- withRaw (tty slave) (putMVar redrawn ()) $ \r -> do
+            useModes r (Modes "<on>" "<off>")
+            suspend r
+            got <- timeout 5_000_000 (takeMVar redrawn)
+            now <- modesOf slave
+            pure (isJust got && not (or now))
+          exitImmediately (if ok then ExitSuccess else ExitFailure 1)
+        end <- waitFor pid
+        end @?= Just (Exited ExitSuccess)
+        expect master "<on><off><on><off>",
+      testCase "regression 70: a fatal signal ignored before stays ignored" $ withPty $ \master slave -> do
+        -- Regression 70 (DESIGN.md §5.7, D42): under nohup a SIGHUP is
+        -- ignored, but withRaw caught it and then died of it.
+        pid <- forkProcess $ do
+          _ <- getProcessID >>= createProcessGroupFor
+          _ <- installHandler sigHUP Ignore Nothing
+          withRaw (tty slave) pass $ \r -> do
+            useModes r (Modes "<on>" "<off>")
+            raiseSignal sigHUP
+            threadDelay 100_000
+          exitImmediately ExitSuccess
+        end <- waitFor pid
+        end @?= Just (Exited ExitSuccess)
+        expect master "<on><off>",
       testCase "a fatal signal puts the terminal back, then kills" $ withPty $ \master slave -> do
         before <- modesOf slave
         pid <- forkProcess $ do
+          _ <- getProcessID >>= createProcessGroupFor
           withRaw (tty slave) pass $ \r -> do
             useModes r (Modes "<on>" "<off>")
             threadDelay 5_000_000

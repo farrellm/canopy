@@ -137,7 +137,16 @@ withRaw t onResume body = do
   where
     enter r = do
       setTerminalAttributes r.tty.input r.rawAttributes Immediately
-      traverse (\(s, h) -> (s,) <$> installHandler s h Nothing) (handlers r)
+      traverse install (handlers r)
+    -- A stop or fatal signal ignored before (@nohup@'s @SIGHUP@, a launcher
+    -- without job control's @SIGTSTP@) stays ignored: it would neither stop
+    -- nor kill. @SIGCONT@'s continuing cannot be ignored, so it is caught.
+    install (s, h) = do
+      old <- installHandler s h Nothing
+      case old of
+        Ignore | s /= sigCONT -> void (installHandler s Ignore Nothing)
+        _ -> pass
+      pure (s, old)
     leave r olds = do
       modifyMVar_ r.state $ \s -> do
         when (s.phase == Entered) (restore r s.modes)
@@ -197,9 +206,17 @@ stop r = do
       else pure s
   void (installHandler sigTSTP Default Nothing)
   raiseSignal sigTSTP
-  -- Not once 'withRaw' has put the handler before back.
-  s <- readMVar r.state
-  when (s.phase /= Done) (void (installHandler sigTSTP (Catch (stop r)) Nothing))
+  -- Back from the stop, or from none: a stop to an orphaned process group
+  -- (a program its terminal started, with no shell's job control) is
+  -- discarded, and no SIGCONT follows, so raw mode is entered again here if
+  -- 'continue' has not. The handler is put back under the lock, so that
+  -- 'withRaw' cannot have put the one before back first.
+  back <- modifyMVar r.state $ \s -> do
+    when (s.phase /= Done) (void (installHandler sigTSTP (Catch (stop r)) Nothing))
+    case s.phase of
+      Stopped -> (s {phase = Entered}, True) <$ reenter r s.modes
+      _ -> pure (s, False)
+  when back r.resumed
 
 -- | @SIGCONT@: enter raw mode again after a stop. After a stop the program
 -- could not catch (@SIGSTOP@) the terminal is put in raw mode again too, in
@@ -207,15 +224,18 @@ stop r = do
 continue :: Raw -> IO ()
 continue r = do
   live <- modifyMVar r.state $ \s -> case s.phase of
-    Stopped -> do
-      setTerminalAttributes r.tty.input r.rawAttributes Immediately
-      send r.tty s.modes.on
-      pure (s {phase = Entered}, True)
+    Stopped -> (s {phase = Entered}, True) <$ reenter r s.modes
     Entered -> do
       setTerminalAttributes r.tty.input r.rawAttributes Immediately
       pure (s, True)
     Done -> pure (s, False)
   when live r.resumed
+
+-- | Raw mode and the modes back on, after a stop.
+reenter :: Raw -> Modes -> IO ()
+reenter r m = do
+  setTerminalAttributes r.tty.input r.rawAttributes Immediately
+  send r.tty m.on
 
 -- | A fatal signal: put the terminal back, then die of it.
 fatal :: Raw -> Signal -> IO ()
