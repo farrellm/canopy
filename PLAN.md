@@ -422,7 +422,16 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
   `SIGTERM` and `SIGQUIT` restore and then kill; `SIGINT` stays GHC's. `Test.Tendril.Term.Tty`
   plays the host on a pseudo-terminal and sends the stop and the fatal signal to a forked child in a
   process group of its own (a stop to an orphaned group is discarded); each fails with its restore
-  taken out. **Done.**
+  taken out.
+- A resize (D43, DESIGN.md §5.6): `Output.resized` returns the cursor to the region's first row
+  after the host's reflow (`Rewraps`) or cut (`Truncates`), erases below, and starts from nothing
+  drawn, so the next frame is whole; `Region` tracks each row's written spans for it, since the
+  host rewraps a written space. `Caps` asks for and turns on in-band resize reports (2048). A
+  property holds `resized` against libghostty-vt's reflow at any pair of widths: it found that a
+  written space counts, that an erase with no cells starts at the cursor's column, and where
+  libghostty-vt keeps a cursor that was on a wide glyph that moved. Left to M2.14: queueing the
+  `SIGWINCH` event and coalescing a burst, choosing `Rewraps` or `Truncates`, and checking the
+  region's first row with a cursor position report. **Done.**
 
 ### M2.14 Driver, effects and history
 

@@ -12,12 +12,15 @@
 -- timeout, and is then taken to have none of what was asked.
 --
 -- __What is asked__: the kitty keyboard protocol's flags (@CSI ? u@), and
--- DECRQM for synchronized output (2026), grapheme-cluster mode (2027) and
--- bracketed paste (2004). From the replies, tendril takes the kitty
--- protocol where the host has it ('kittyKeyboard'), sends frames in
--- synchronized output where it has that ('sync'), and measures text by
--- clusters where mode 2027 is set or can be ('widthMode'). 'modes' gives the
--- bytes that turn those on, and the bytes that put them back.
+-- DECRQM for synchronized output (2026), grapheme-cluster mode (2027),
+-- in-band resize reports (2048) and bracketed paste (2004). From the
+-- replies, tendril takes the kitty protocol where the host has it
+-- ('kittyKeyboard'), sends frames in synchronized output where it has that
+-- ('sync'), measures text by clusters where mode 2027 is set or can be
+-- ('widthMode'), and has the host report its size in its input where it can
+-- ('inBandResize'), in order with the keys, rather than by @SIGWINCH@
+-- alone. 'modes' gives the bytes that turn those on, and the bytes that put
+-- them back.
 module Tendril.Term.Caps
   ( -- * Probing
     Caps (..),
@@ -31,6 +34,7 @@ module Tendril.Term.Caps
     keyboardFlags,
     sync,
     widthMode,
+    inBandResize,
 
     -- * Modes
     Modes (..),
@@ -65,9 +69,9 @@ unknown = Caps {primary = Nothing, kittyFlags = Nothing, decModes = Map.empty}
 -- | The queries, in the order sent, DA1 last.
 --
 -- >>> queries
--- "\ESC[?u\ESC[?2026$p\ESC[?2027$p\ESC[?2004$p\ESC[c"
+-- "\ESC[?u\ESC[?2026$p\ESC[?2027$p\ESC[?2048$p\ESC[?2004$p\ESC[c"
 queries :: ByteString
-queries = "\ESC[?u" <> foldMap decrqm [synchronizedOutput, graphemeClusters, bracketedPaste] <> "\ESC[c"
+queries = "\ESC[?u" <> foldMap decrqm asked <> "\ESC[c"
   where
     decrqm m = "\ESC[?" <> BC.pack (show m) <> "$p"
 
@@ -80,7 +84,7 @@ heard r c
       PrimaryAttributes as -> c {primary = Just as}
       KittyKeyboardFlags f -> c {kittyFlags = Just f}
       ModeReport DecMode m s
-        | m `elem` [synchronizedOutput, graphemeClusters, bracketedPaste] ->
+        | m `elem` asked ->
             c {decModes = Map.insert m s c.decModes}
       _ -> c
 
@@ -117,6 +121,15 @@ sync c = if settable (Map.lookup synchronizedOutput c.decModes) then Synchronize
 widthMode :: Caps -> WidthMode
 widthMode c = if settable (Map.lookup graphemeClusters c.decModes) then Clusters else CodePoints
 
+-- | Whether the host reports its size in its input (mode 2048, a
+-- 'Tendril.Term.Input.Resize' event), once 'modes' are on: it reported the
+-- mode as one it knows and can set.
+--
+-- >>> inBandResize (heard (ModeReport DecMode 2048 Reset) unknown)
+-- True
+inBandResize :: Caps -> Bool
+inBandResize c = settable (Map.lookup inBandResizeMode c.decModes)
+
 -- | Whether a mode so reported is set, or can be.
 settable :: Maybe ModeSetting -> Bool
 settable = \case
@@ -146,8 +159,8 @@ instance Monoid Modes where
   mempty = Modes {on = "", off = ""}
 
 -- | What to turn on for these capabilities: the kitty keyboard protocol
--- with 'keyboardFlags', pushed onto its stack and popped off; mode 2027
--- where the host reported it reset; and bracketed paste (2004) unless the
+-- with 'keyboardFlags', pushed onto its stack and popped off; modes 2027 and
+-- 2048 where the host reported them reset; and bracketed paste (2004) unless the
 -- host reported it set already or does not know it. A host that does not
 -- answer DECRQM has bracketed paste turned on anyway: nearly every terminal
 -- has it, and one without ignores the mode.
@@ -155,7 +168,7 @@ instance Monoid Modes where
 -- >>> modes unknown
 -- Modes {on = "\ESC[?2004h", off = "\ESC[?2004l"}
 modes :: Caps -> Modes
-modes c = kitty <> setReset graphemeClusters (Map.lookup graphemeClusters c.decModes == Just Reset) <> paste
+modes c = kitty <> settableOff graphemeClusters <> settableOff inBandResizeMode <> paste
   where
     kitty
       | kittyKeyboard c = Modes {on = "\ESC[>" <> BC.pack (show keyboardFlags) <> "u", off = "\ESC[<u"}
@@ -164,6 +177,7 @@ modes c = kitty <> setReset graphemeClusters (Map.lookup graphemeClusters c.decM
       Nothing -> True
       Just Reset -> True
       Just _ -> False
+    settableOff m = setReset m (Map.lookup m c.decModes == Just Reset)
     setReset m b
       | b = Modes {on = "\ESC[?" <> BC.pack (show m) <> "h", off = "\ESC[?" <> BC.pack (show m) <> "l"}
       | otherwise = mempty
@@ -175,6 +189,14 @@ synchronizedOutput = 2026
 -- | Grapheme-cluster mode.
 graphemeClusters :: Int
 graphemeClusters = 2027
+
+-- | In-band resize reports.
+inBandResizeMode :: Int
+inBandResizeMode = 2048
+
+-- | The DEC modes asked about, in the order asked.
+asked :: [Int]
+asked = [synchronizedOutput, graphemeClusters, inBandResizeMode, bracketedPaste]
 
 -- | Bracketed paste.
 bracketedPaste :: Int

@@ -89,6 +89,12 @@ against a libghostty terminal by `Test.Tendril.Render` (M2.9); and the diff with
   signal that stops or kills goes to a forked child with a process group of its own, never to the
   test process. `include/tendril_tty.h` is tendril's one C function, and returns integers, not
   pointers (§10.6).
+- **A resize goes through `Output.resized`** (D43): it works out where the host's reflow put the
+  region's first row from the rows the `Region` knows were written (`inked`). Keep `inked` exact
+  in anything that writes or erases (a written space counts, `EL` erases from the cursor's
+  column); when `Test.Tendril.Render.Diff`'s resize property fails, compare with libghostty-vt's
+  reflow (`resize` on a headless terminal), never loosen it. A case where a host scrolled is
+  discarded: rows in the scrollback are out of reach.
 - Screen goldens are in `test/golden/render/` (layout) and `test/golden/widget/` (the renderer),
   written with `--accept` and read before they are committed; their `cells` section shows widths,
   which the plain text cannot.

@@ -17,21 +17,22 @@ tests =
     [ testCase "the decoder reads a reply to each query" $ do
         -- What a kitty-protocol terminal with 2026 set, 2027 reset and
         -- 2004 off answers, in order.
-        let bytes = "\ESC[?0u\ESC[?2026;2$y\ESC[?2027;2$y\ESC[?2004;2$y\ESC[?62;22c"
+        let bytes = "\ESC[?0u\ESC[?2026;2$y\ESC[?2027;2$y\ESC[?2048;2$y\ESC[?2004;2$y\ESC[?62;22c"
             (es, _) = decode bytes decoder
             caps = foldl' (\c -> \case Reply r -> heard r c; _ -> c) unknown es
         complete caps @?= True
         caps.kittyFlags @?= Just 0
-        Map.toList caps.decModes @?= [(2004, Reset), (2026, Reset), (2027, Reset)],
+        Map.toList caps.decModes @?= [(2004, Reset), (2026, Reset), (2027, Reset), (2048, Reset)],
       testCase "a host that answers everything" $ do
-        let caps = answers [KittyKeyboardFlags 0, mode 2026 Reset, mode 2027 Reset, mode 2004 Reset, da1]
+        let caps = answers [KittyKeyboardFlags 0, mode 2026 Reset, mode 2027 Reset, mode 2048 Reset, mode 2004 Reset, da1]
         kittyKeyboard caps @?= True
         sync caps @?= Synchronized
         widthMode caps @?= Clusters
+        inBandResize caps @?= True
         modes caps
           @?= Modes
-            { on = "\ESC[>5u\ESC[?2027h\ESC[?2004h",
-              off = "\ESC[?2004l\ESC[?2027l\ESC[<u"
+            { on = "\ESC[>5u\ESC[?2027h\ESC[?2048h\ESC[?2004h",
+              off = "\ESC[?2004l\ESC[?2048l\ESC[?2027l\ESC[<u"
             },
       testCase "a host that answers only DA1 has none of it, but bracketed paste" $ do
         let caps = answers [da1]
@@ -39,10 +40,12 @@ tests =
         kittyKeyboard caps @?= False
         sync caps @?= Unsynchronized
         widthMode caps @?= CodePoints
+        inBandResize caps @?= False
         modes caps @?= Modes {on = "\ESC[?2004h", off = "\ESC[?2004l"},
       testCase "a mode already set is left set" $ do
-        let caps = answers [mode 2027 Set, mode 2004 Set, da1]
+        let caps = answers [mode 2027 Set, mode 2048 Set, mode 2004 Set, da1]
         widthMode caps @?= Clusters
+        inBandResize caps @?= True
         modes caps @?= mempty,
       testCase "a mode the host does not know is not turned on" $ do
         let caps = answers [mode 2026 NotRecognized, mode 2027 PermanentlyReset, mode 2004 NotRecognized, da1]

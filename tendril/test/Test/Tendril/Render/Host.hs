@@ -6,6 +6,7 @@
 module Test.Tendril.Render.Host
   ( Host (..),
     host,
+    hostResized,
     hostCells,
     dump,
     describe,
@@ -21,7 +22,7 @@ import Ghostty.Effectful.Point (Point (..))
 import Ghostty.Effectful.Render (FrameData (..), allRows, cells, getF, withFrame, withRenderState)
 import Ghostty.Effectful.Render.Keys (Cursor (..), CursorPosition (..))
 import Ghostty.Effectful.Style qualified as G
-import Ghostty.Effectful.Terminal (GridSize (..), extent, feed, terminalConfig, withTerminal)
+import Ghostty.Effectful.Terminal (GridSize (..), extent, feed, noCellPixels, resize, terminalConfig, withTerminal)
 import Tendril.Render.Grid (Cell (..), Glyph (..), GridPos (..))
 import Tendril.Render.Style (Color (..), Style (..), Underline (..), plain)
 import Tendril.Text.Units (fromOffset, offset)
@@ -41,11 +42,20 @@ data Host = Host
 -- | A fresh terminal of @cols@ by @rows@, in grapheme-cluster mode (2027) for
 -- 'Clusters', fed the bytes.
 host :: WidthMode -> Word16 -> Word16 -> ByteString -> IO Host
-host mode cols rows bytes = do
+host mode cols rows bytes = hostResized mode cols rows bytes cols ""
+
+-- | A fresh terminal of @cols@ by @rows@, as 'host' makes, fed the first
+-- bytes, then made @cols'@ wide, which reflows its rows, and fed the
+-- second.
+hostResized :: WidthMode -> Word16 -> Word16 -> ByteString -> Word16 -> ByteString -> IO Host
+hostResized mode cols rows bytes cols' bytes' = do
   size <- maybe (fail "a zero extent") pure (GridSize <$> extent cols <*> extent rows)
+  size' <- maybe (fail "a zero extent") pure (GridSize <$> extent cols' <*> extent rows)
   oracle $ withTerminal (terminalConfig size) $ \t -> do
     _ <- feed t (if mode == Clusters then "\ESC[?2027h" else "")
     _ <- feed t bytes
+    when (cols' /= cols) (void (resize t size' noCellPixels))
+    _ <- feed t bytes'
     txt <- decodeUtf8 <$> format t (formatOptions Plain)
     withRenderState t $ \rs -> withFrame rs $ \f -> do
       cs <- traverse (fmap V.toList . cells) =<< allRows f

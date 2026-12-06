@@ -256,6 +256,14 @@ size t = do
 -- | Run the body with the action run on each @SIGWINCH@, on a signal
 -- handler's thread: the terminal's size changed, and 'size' gives the new
 -- one. The handler before is put back after.
+--
+-- The action should only tell the thread that draws (put an event on its
+-- queue), never draw itself: a frame drawn from two threads interleaves,
+-- and dragging a window's edge sends a burst of signals, which the drawing
+-- thread can take as one. That thread then sends
+-- "Tendril.Term.Output"'s @resized@ for the new width and draws whole. A
+-- host with in-band resize reports ("Tendril.Term.Caps"'s @inBandResize@)
+-- also reports the size in its input, in order with the keys.
 onResize :: IO () -> IO a -> IO a
 onResize act body =
   bracket
