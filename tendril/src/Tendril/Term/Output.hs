@@ -27,7 +27,6 @@ where
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as B
 import Data.ByteString.Lazy qualified as LBS
-import Data.List (partition)
 import Data.Sequence qualified as Seq
 import Data.Text.Encoding qualified as TE
 import GHC.Records (HasField (..))
@@ -57,13 +56,7 @@ data Region = Region
     -- Its column, unless a wrap is pending at the last.
     atCol :: Maybe Word,
     -- Whether it is shown, if known.
-    visible :: Maybe Bool,
-    -- For each row from the region's first, the cells the host holds
-    -- something in, as sorted disjoint spans: a space written counts, an
-    -- erased cell does not. A row's rewrap after a resize depends on where
-    -- the last ends ('resized'), and a cell the grid has blank may have been
-    -- written as a space.
-    inked :: Seq [(Word, Word)]
+    visible :: Maybe Bool
   }
 
 -- | The window last drawn, or 'Nothing' before the first frame.
@@ -77,7 +70,7 @@ instance HasField "top" Region Word where
 -- | Nothing drawn yet: the host's cursor is at the first column of the row
 -- the live region starts on, and every row below it is blank.
 region :: Region
-region = Region {shown_ = Nothing, top_ = 0, reached = 1, atRow = 0, atCol = Just 0, visible = Nothing, inked = Seq.empty}
+region = Region {shown_ = Nothing, top_ = 0, reached = 1, atRow = 0, atCol = Just 0, visible = Nothing}
 
 -- | Whether a frame is sent in synchronized output (mode 2026), which the
 -- host shows only once it is complete. Without it the host's cursor is
@@ -108,10 +101,7 @@ frame sync height g r = (toStrict bytes, r')
     newRows = fromIntegral (length w.rows)
     oldRows = maybe 0 (fromIntegral . length . (.rows)) r.shown_
     (drawn, at) = draw (fromOffset w.width) cs r
-    (erased, at') =
-      if oldRows > newRows
-        then bimap (<> "\ESC[J") (\a -> a {inked = Seq.take (fromIntegral newRows) a.inked}) (moveTo newRows 0 at)
-        else (mempty, at)
+    (erased, at') = if oldRows > newRows then first (<> "\ESC[J") (moveTo newRows 0 at) else (mempty, at)
     (placed, at'') = case w.cursor of
       Just p -> moveTo p.row (fromOffset p.col) at'
       Nothing -> (mempty, at')
@@ -150,10 +140,11 @@ data Reflow
 --
 -- Where the first row now is, is worked out from the window last drawn:
 -- under 'Rewraps' each row above the cursor's takes as many rows of the new
--- width as the cells the host holds something in need (a space written
--- counts, as the host counts it, and an erased cell does not), a wide glyph
--- that would not fit moved to the next; and the cursor's own row as many as
--- come before the cursor. A host that has
+-- width as its cells up to its trailing blanks need (the host counts a
+-- written space, and a frame erases a row from its trailing blanks, so it
+-- holds no written space after them), a wide glyph that would not fit moved
+-- to the next; and the cursor's own row as many as come before the cursor.
+-- A host that has
 -- scrolled the region's first rows into its scrollback to keep the cursor on
 -- its screen leaves them there: the cursor stops at the screen's top. A
 -- reflow with more rows than the screen holds may instead drop blank rows
@@ -186,30 +177,9 @@ resized reflow width r = (toStrict (B.toLazyByteString bytes), region)
             at = fromMaybe Seq.empty (Seq.lookup (fromIntegral r.atRow) w.rows)
             col = fromMaybe (fromOffset w.width - 1) r.atCol
             -- A row takes one row, and one more for each wrap of what it holds.
-            rowsOf i cs = case Seq.take (fromIntegral (maybe 0 inkEnd (Seq.lookup i r.inked))) cs of
-              held
-                | Seq.null held -> 1
-                | otherwise -> fst (rewrap width held) + 1
-         in sum (zipWith rowsOf [0 ..] above)
+            rowsOf cs = fst (rewrap width (Seq.take (Seq.length cs - trailingBlanks cs) cs)) + 1
+         in sum (map rowsOf above)
               + cursorRow width at col
-
--- | Spans with this one added, merged with any it meets.
-inkSpan :: Word -> Word -> [(Word, Word)] -> [(Word, Word)]
-inkSpan a b spans
-  | a >= b = spans
-  | otherwise = sortOn fst ((lo, hi) : apart)
-  where
-    (meeting, apart) = partition (\(x, y) -> x <= b && a <= y) spans
-    lo = foldl' min a (map fst meeting)
-    hi = foldl' max b (map snd meeting)
-
--- | Spans with every cell from this column on erased.
-eraseFrom :: Word -> [(Word, Word)] -> [(Word, Word)]
-eraseFrom x = mapMaybe (\(a, b) -> if a >= x then Nothing else Just (a, min b x))
-
--- | The column after the last cell held, or 0.
-inkEnd :: [(Word, Word)] -> Word
-inkEnd = foldl' (\m (_, b) -> max m b) 0
 
 -- | The cells packed into rows of the width: the row the last of them ends
 -- on, from 0, and the column after it. A wide glyph that does not fit at the
@@ -252,13 +222,7 @@ draw width cs r0 = foldl' step (mempty, r0) cs
     step (out, a) c =
       let (move, a') = moveTo c.row (fromOffset c.col) a
           end = fromOffset c.col + fromIntegral (Seq.length c.cells)
-          row = fromIntegral c.row
-          padded = a'.inked <> Seq.replicate (max 0 (row + 1 - Seq.length a'.inked)) []
-          old = fromMaybe [] (Seq.lookup row padded)
-          written = inkSpan (fromOffset c.col) end old
-          -- @EL@ erases from the end of what was written.
-          ink = if c.erase then eraseFrom end written else written
-          a'' = a' {atCol = if end >= width && not c.erase then Nothing else Just end, inked = Seq.update row ink padded}
+          a'' = a' {atCol = if end >= width && not c.erase then Nothing else Just end}
        in a'' `seq` (out <> move <> drawCells c.cells <> (if c.erase then "\ESC[K" else mempty), a'')
 
 -- | Move the host's cursor to a row and column of the region. Down to a row

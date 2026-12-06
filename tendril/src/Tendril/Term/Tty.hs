@@ -146,9 +146,8 @@ withRaw t onResume body = do
     -- already put the terminal back (a fatal signal) or is stopping.
     enter r = do
       olds <- traverse install (handlers r)
-      let raw = modifyMVar_ r.state $ \s ->
-            s <$ when (s.phase == Entered) (setTerminalAttributes r.tty.input r.rawAttributes Immediately)
-      raw `onException` traverse_ (\(s, h) -> installHandler s h Nothing) olds
+      let raw = modifyMVar_ r.state $ \s -> s <$ when (s.phase == Entered) (rawAgain r)
+      raw `onException` uninstall olds
       pure olds
     -- A stop or fatal signal ignored before (@nohup@'s @SIGHUP@, a launcher
     -- without job control's @SIGTSTP@) stays ignored: it would neither stop
@@ -159,11 +158,10 @@ withRaw t onResume body = do
         Ignore | s /= sigCONT -> void (installHandler s Ignore Nothing)
         _ -> pass
       pure (s, old)
+    uninstall = traverse_ (\(s, h) -> installHandler s h Nothing)
     leave r olds = do
-      modifyMVar_ r.state $ \s -> do
-        when (s.phase == Entered) (restore r s.modes)
-        pure s {phase = Done}
-      traverse_ (\(s, h) -> installHandler s h Nothing) olds
+      finish r
+      uninstall olds
 
 -- | The handlers 'withRaw' installs.
 handlers :: Raw -> [(Signal, Handler)]
@@ -237,7 +235,7 @@ stop r = do
   back <- modifyMVar r.state $ \s -> do
     when (s.phase /= Done) (void (installHandler sigTSTP (Catch (stop r)) Nothing))
     case s.phase of
-      Stopped -> (s {phase = Entered}, True) <$ reenter r s.modes
+      Stopped -> reenter r s
       _ -> pure (s, False)
   when back r.resumed
 
@@ -247,25 +245,33 @@ stop r = do
 continue :: Raw -> IO ()
 continue r = do
   live <- modifyMVar r.state $ \s -> case s.phase of
-    Stopped -> (s {phase = Entered}, True) <$ reenter r s.modes
-    Entered -> do
-      setTerminalAttributes r.tty.input r.rawAttributes Immediately
-      pure (s, True)
+    Stopped -> reenter r s
+    Entered -> (s, True) <$ rawAgain r
     Done -> pure (s, False)
   when live r.resumed
 
--- | Raw mode and the modes back on, after a stop.
-reenter :: Raw -> Modes -> IO ()
-reenter r m = do
-  setTerminalAttributes r.tty.input r.rawAttributes Immediately
-  send r.tty m.on
+-- | Raw mode and the modes back on, after a stop: the state entered again,
+-- and that the caller's action should run.
+reenter :: Raw -> RawState -> IO (RawState, Bool)
+reenter r s = do
+  rawAgain r
+  send r.tty s.modes.on
+  pure (s {phase = Entered}, True)
+
+-- | Put the terminal in raw mode.
+rawAgain :: Raw -> IO ()
+rawAgain r = setTerminalAttributes r.tty.input r.rawAttributes Immediately
+
+-- | Put the terminal back for good, unless it is already back.
+finish :: Raw -> IO ()
+finish r = modifyMVar_ r.state $ \s -> do
+  when (s.phase == Entered) (restore r s.modes)
+  pure s {phase = Done}
 
 -- | A fatal signal: put the terminal back, then die of it.
 fatal :: Raw -> Signal -> IO ()
 fatal r sig = do
-  modifyMVar_ r.state $ \s -> do
-    when (s.phase == Entered) (restore r s.modes)
-    pure s {phase = Done}
+  finish r
   void (installHandler sig Default Nothing)
   raiseSignal sig
 
@@ -368,16 +374,17 @@ probe t limit d0 = do
   let deadline = start + fromIntegral (max 0 limit) * 1000
       go caps evs d = do
         now <- getMonotonicTimeNSec
+        let done = pure (caps, reverse evs, d)
         if complete caps || now >= deadline
-          then pure (caps, reverse evs, d)
+          then done
           else
             receive t (Just (fromIntegral ((deadline - now) `div` 1000))) >>= \case
               Bytes bs -> do
                 let (es, d') = decode bs d
                     (caps', evs') = foldl' take1 (caps, evs) es
                 go caps' evs' d'
-              Quiet -> pure (caps, reverse evs, d)
-              Closed -> pure (caps, reverse evs, d)
+              Quiet -> done
+              Closed -> done
       take1 (caps, evs) = \case
         Reply r | not (complete caps) -> (heard r caps, evs)
         e -> (caps, e : evs)

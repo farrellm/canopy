@@ -73,7 +73,7 @@ unknown = Caps {primary = Nothing, kittyFlags = Nothing, decModes = Map.empty}
 queries :: ByteString
 queries = "\ESC[?u" <> foldMap decrqm asked <> "\ESC[c"
   where
-    decrqm m = "\ESC[?" <> BC.pack (show m) <> "$p"
+    decrqm m = dec m <> "$p"
 
 -- | Take in a reply. A reply to none of 'queries' changes nothing, and
 -- nothing changes once DA1's reply has come.
@@ -114,12 +114,12 @@ keyboardFlags = 5
 -- >>> sync unknown
 -- Unsynchronized
 sync :: Caps -> Sync
-sync c = if settable (Map.lookup synchronizedOutput c.decModes) then Synchronized else Unsynchronized
+sync c = if has synchronizedOutput c then Synchronized else Unsynchronized
 
 -- | How the host measures text: by clusters where mode 2027 is set, or
 -- reset but settable ('modes' sets it), by code points otherwise.
 widthMode :: Caps -> WidthMode
-widthMode c = if settable (Map.lookup graphemeClusters c.decModes) then Clusters else CodePoints
+widthMode c = if has graphemeClusters c then Clusters else CodePoints
 
 -- | Whether the host reports its size in its input (mode 2048, a
 -- 'Tendril.Term.Input.Resize' event), once 'modes' are on: it reported the
@@ -128,7 +128,11 @@ widthMode c = if settable (Map.lookup graphemeClusters c.decModes) then Clusters
 -- >>> inBandResize (heard (ModeReport DecMode 2048 Reset) unknown)
 -- True
 inBandResize :: Caps -> Bool
-inBandResize c = settable (Map.lookup inBandResizeMode c.decModes)
+inBandResize = has inBandResizeMode
+
+-- | Whether the host reported the mode set, or as one it can set.
+has :: Int -> Caps -> Bool
+has m c = settable (Map.lookup m c.decModes)
 
 -- | Whether a mode so reported is set, or can be.
 settable :: Maybe ModeSetting -> Bool
@@ -179,8 +183,12 @@ modes c = kitty <> settableOff graphemeClusters <> settableOff inBandResizeMode 
       Just _ -> False
     settableOff m = setReset m (Map.lookup m c.decModes == Just Reset)
     setReset m b
-      | b = Modes {on = "\ESC[?" <> BC.pack (show m) <> "h", off = "\ESC[?" <> BC.pack (show m) <> "l"}
+      | b = Modes {on = dec m <> "h", off = dec m <> "l"}
       | otherwise = mempty
+
+-- | A DEC private mode's parameter, for a sequence that ends after it.
+dec :: Int -> ByteString
+dec m = "\ESC[?" <> BC.pack (show m)
 
 -- | Synchronized output.
 synchronizedOutput :: Int

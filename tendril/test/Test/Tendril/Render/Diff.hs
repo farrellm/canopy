@@ -220,7 +220,7 @@ genResize = do
   output <- foldMap (\(n, c) -> encodeUtf8 (T.replicate n c) <> "\r\n") <$> resize 3 (listOf ((,) <$> choose (0, 30) <*> elements ["o", "\x5BBD"]))
   first' <- genDoc
   n <- choose (0, 2)
-  rest <- vectorOf n (mutate first')
+  rest <- mutations n first'
   pure (mode, sync, cols, cols', output, first' : rest)
 
 genCase :: Gen (WidthMode, Sync, Word16, Word16, [Doc])
@@ -233,11 +233,12 @@ genCase = do
   n <- choose (1, 3)
   rest <- mutations n first'
   pure (mode, sync, cols, height, first' : rest)
-  where
-    mutations :: Int -> Doc -> Gen [Doc]
-    mutations k d
-      | k <= 0 = pure []
-      | otherwise = mutate d >>= \d' -> (d' :) <$> mutations (k - 1) d'
+
+-- | So many documents, each like the one before.
+mutations :: Int -> Doc -> Gen [Doc]
+mutations k d
+  | k <= 0 = pure []
+  | otherwise = mutate d >>= \d' -> (d' :) <$> mutations (k - 1) d'
 
 -- | A document, sometimes taller than the screen.
 genTallDoc :: Gen Doc

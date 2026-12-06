@@ -19,7 +19,7 @@ tests =
         -- 2004 off answers, in order.
         let bytes = "\ESC[?0u\ESC[?2026;2$y\ESC[?2027;2$y\ESC[?2048;2$y\ESC[?2004;2$y\ESC[?62;22c"
             (es, _) = decode bytes decoder
-            caps = foldl' (\c -> \case Reply r -> heard r c; _ -> c) unknown es
+            caps = answers [r | Reply r <- es]
         complete caps @?= True
         caps.kittyFlags @?= Just 0
         Map.toList caps.decModes @?= [(2004, Reset), (2026, Reset), (2027, Reset), (2048, Reset)],

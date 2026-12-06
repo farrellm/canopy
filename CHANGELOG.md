@@ -426,9 +426,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - A resize (M2.13, DESIGN.md §5.6, D43): `Tendril.Term.Output`'s `resized` returns the cursor to
   the live region's first row after the host rewraps the region's rows (`Rewraps`) or cuts them
   (`Truncates`), erases below it, and starts from a region with nothing drawn, so the next frame
-  draws whole at the new width. `Region` now tracks the cells each row was written in, since a
-  host's reflow counts a written space and a frame can leave spaces where the grid has plain
-  blanks. `Tendril.Term.Caps` asks for in-band resize reports (2048) and turns them on where the
+  draws whole at the new width. A host's reflow counts a written space, so a frame's `EL` now
+  starts where a row's trailing plain blanks start, never later, and the host holds each row up to
+  them, as the grid has it. `Tendril.Term.Caps` asks for in-band resize reports (2048) and turns them on where the
   host can (`inBandResize`). `Test.Tendril.Render.Diff` gains a property, against libghostty-vt's
   reflow at any pair of widths: after output, a few frames, a resize, `resized` and a frame, the
   host shows what it shows given only the output, the resize and the frame.
