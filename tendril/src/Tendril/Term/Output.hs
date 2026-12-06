@@ -154,7 +154,11 @@ data Reflow
 -- that would not fit moved to the next; and the cursor's own row as many as
 -- come before the cursor. A host that has
 -- scrolled the region's first rows into its scrollback to keep the cursor on
--- its screen leaves them there: the cursor stops at the screen's top.
+-- its screen leaves them there: the cursor stops at the screen's top. A
+-- reflow with more rows than the screen holds may instead drop blank rows
+-- below the output to keep the cursor on the last row, as libghostty-vt's
+-- does, and then the first row is higher than worked out here; only a
+-- cursor position report finds it.
 --
 -- >>> import Tendril.Render.Grid (Cell (..), Glyph (..), GridPos (..), grid)
 -- >>> import Tendril.Text.Units (offset)

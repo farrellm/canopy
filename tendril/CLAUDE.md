@@ -94,7 +94,9 @@ against a libghostty terminal by `Test.Tendril.Render` (M2.9); and the diff with
   in anything that writes or erases (a written space counts, `EL` erases from the cursor's
   column); when `Test.Tendril.Render.Diff`'s resize property fails, compare with libghostty-vt's
   reflow (`resize` on a headless terminal), never loosen it. A case where a host scrolled is
-  discarded: rows in the scrollback are out of reach.
+  discarded: rows in the scrollback are out of reach. So is one whose reflow left the cursor on
+  the screen's last row, where libghostty-vt drops blank rows rather than scroll; the formatter's
+  text has no trailing blank rows, so count by the cursor's row, not by lines.
 - Screen goldens are in `test/golden/render/` (layout) and `test/golden/widget/` (the renderer),
   written with `--accept` and read before they are committed; their `cells` section shows widths,
   which the plain text cannot.

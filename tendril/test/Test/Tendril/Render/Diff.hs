@@ -195,10 +195,16 @@ resizeShowsPaint =
             above <- host mode cols (fromIntegral height) output
             let tallest = foldl' max 0 [length w.rows | (_, fr) <- fs, Just w <- [fr.shown]]
                 filled = length (T.lines (Host.text above)) + tallest + 1 >= fromIntegral height
-            -- The host just after the resize: the region's rows rewrapped.
-            reflowed <- hostResized mode cols (fromIntegral height) (output <> foldMap fst fs) cols' ""
+            -- The host just after the resize: the region's rows rewrapped,
+            -- and the cursor shown so that its row can be read.
+            reflowed <- hostResized mode cols (fromIntegral height) (output <> foldMap fst fs) cols' "\ESC[?25h"
             let wrong = cellDiffs "expected" (hostCells ours) (hostCells theirs)
-                scrolled = filled || any (\h -> length (T.lines (Host.text h)) >= fromIntegral height - 1) [theirs, reflowed]
+                -- A reflow with more rows than the screen holds leaves the
+                -- cursor on the last row: libghostty-vt drops blank rows below
+                -- the output to keep it there, rather than scrolling, and the
+                -- formatter's text has no trailing blank rows to count.
+                held = maybe False (\c -> c.row + 1 >= height) reflowed.cursor
+                scrolled = filled || held || any (\h -> length (T.lines (Host.text h)) >= fromIntegral height - 1) [theirs, reflowed]
             pure
               . counterexample ("sent: " <> show (output <> foldMap fst fs) <> " then " <> show (gone <> redrawn))
               . counterexample (toString (unlines wrong))
