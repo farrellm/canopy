@@ -10,7 +10,7 @@ module Tendril.Widget.Prompt
 where
 
 import Data.Text qualified as T
-import Tendril.Render.Doc (Inline (..), Line (..))
+import Tendril.Render.Doc (Inline (..), Line (..), withoutCursor)
 import Tendril.Render.Layout (measure, tabStop)
 import Tendril.Render.Style (Style, plain)
 import Tendril.Text.Width (WidthMode)
@@ -53,12 +53,11 @@ promptLines mode p = \case
   [] -> [opening]
   l : ls -> opening <> l : map (cont <>) ls
   where
-    opening = expandTabs mode (noCursor p.primary)
-    cont = maybe blanks (expandTabs mode . noCursor) p.continuation
+    opening = expandTabs mode (withoutCursor p.primary)
+    cont = maybe blanks (expandTabs mode . withoutCursor) p.continuation
     -- As wide as the prompt's last line, where the input starts.
     blanks = Line [Run plain (T.replicate (measure mode (snd (T.breakOnEnd "\n" (runs opening)))) " ")]
     runs l = mconcat [t | Run _ t <- l.inlines]
-    noCursor l = Line [i | i@(Run _ _) <- l.inlines]
 
 -- | A line drawn from the first column, each tab in it replaced by blanks to
 -- the next stop, every eight columns, as the layout moves to it. A line

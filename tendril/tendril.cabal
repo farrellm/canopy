@@ -117,7 +117,7 @@ test-suite tendril-test
   hs-source-dirs:   test
   main-is:          Main.hs
 
-  -- Test.Tendril.Term.Tty sets a pseudo-terminal's size, which tendril never
+  -- Test.Tendril.Term.Pty sets a pseudo-terminal's size, which tendril never
   -- does.
   c-sources:        test/cbits/tendril_test_tty.c
 
@@ -140,6 +140,7 @@ test-suite tendril-test
     Test.Tendril.Run
     Test.Tendril.Term.Caps
     Test.Tendril.Term.Input
+    Test.Tendril.Term.Pty
     Test.Tendril.Term.Roundtrip
     Test.Tendril.Term.Tty
     Test.Tendril.Text.Buffer

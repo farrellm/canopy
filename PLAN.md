@@ -450,7 +450,7 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
   newest request of each kind) and the `SIGWINCH` handler for its whole body, so keys typed ahead
   are kept; the editor's thread steps a burst of events and draws one frame, behind a screen lock
   so a commit may come from any thread. `Output` gains `commit` (erase the region, print above it,
-  draw it again, in one write) and `release` (end an input's region); `Tendril.Render.Doc` gains
+  draw it again, in one write), which also ends an input; `Tendril.Render.Doc` gains
   `Surface`. M2.13's leftovers: a burst of `SIGWINCH` read together is one resize, and the host's
   reflow is the `reflow` setting, `Rewraps` by default. The cursor position report is not sent:
   D-deferred-16 is restated with a new trigger. `Test.Tendril.Run` drives sessions on a

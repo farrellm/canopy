@@ -58,23 +58,22 @@ import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), w
 import Effectful.Dispatch.Dynamic (interpret)
 import GHC.Clock (getMonotonicTimeNSec)
 import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Plugins (..), Request (..), Revision, Time, Validity (..), defaultPlugins, editor, millis, step)
-import Tendril.Editor.View (Theme (..), defaultTheme, inputLines, view)
+import Tendril.Editor.View (Theme (..), defaultTheme, submitted, view)
 import Tendril.Editor.View qualified as View
 import Tendril.Effect (Completer, History, LineEditor (..), PromptSpec (..), ReadResult (..), completions, recall, remember, suggestion)
 import Tendril.Keymap.Emacs (emacs)
-import Tendril.Render.Doc (Doc (..), Inline (..), Line (..))
+import Tendril.Render.Doc (Doc)
 import Tendril.Render.Grid (Grid)
 import Tendril.Render.Layout (layout)
 import Tendril.Term.Caps (modes, widthMode)
 import Tendril.Term.Caps qualified as Caps
 import Tendril.Term.Input (Decoder, InputEvent (..), Size (..), decode, decoder, expire, waiting)
-import Tendril.Term.Output (Reflow (..), Region, Sync, frame, region, release, resized)
+import Tendril.Term.Output (Reflow (..), Region, Sync, frame, region, resized)
 import Tendril.Term.Output qualified as Output
 import Tendril.Term.Tty (Raw, Received (..), Tty, onResize, probe, receive, size, stdTty, useModes, withRaw, write)
 import Tendril.Text.Buffer (Buffer)
 import Tendril.Text.Units (Offset, Unit (..), offset)
 import Tendril.Text.Width (WidthMode)
-import Tendril.Widget.Prompt (promptLines)
 
 -- | How the editor runs.
 data Settings = Settings
@@ -190,7 +189,7 @@ runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unli
     writeIORef resume (resumed d)
     t0 <- now
     atomically (traverse_ (writeTQueue events . Input t0) early)
-    bracket (forkIO (inputThread d cfg.escapeTimeout dec)) killThread $ \_ ->
+    bracket (forkIO (inputThread d dec)) killThread $ \_ ->
       bracket (forkIO (completerThread d unlift)) killThread $ \_ ->
         onResize (atomically (writeTQueue events Winch)) $
           unlift $
@@ -206,15 +205,14 @@ now = millis . (`div` 1_000_000) <$> getMonotonicTimeNSec
 -- * Threads
 
 -- | Read and decode the terminal until it is gone.
-inputThread :: Driver -> Int -> Decoder -> IO ()
-inputThread d esc = go
+inputThread :: Driver -> Decoder -> IO ()
+inputThread d = go
   where
     go dec =
-      try @IOException (receive d.settings.tty (if waiting dec then Just esc else Nothing)) >>= \case
+      try @IOException (receive d.settings.tty (if waiting dec then Just d.settings.escapeTimeout else Nothing)) >>= \case
         Right (Bytes bs) -> next (decode bs dec)
         Right Quiet -> next (expire dec)
-        Right Closed -> atomically (writeTQueue d.events Gone)
-        Left _ -> atomically (writeTQueue d.events Gone)
+        _ -> atomically (writeTQueue d.events Gone)
     next (es, dec') = do
       t <- now
       atomically (traverse_ (writeTQueue d.events . Input t) es)
@@ -246,7 +244,7 @@ completerThread d unlift = forever $ do
 -- editor and its requests answered, then one frame.
 readInput :: (IOE :> es, History :> es) => Driver -> Theme -> Eff es ReadResult
 readInput d th = do
-  liftIO (size d.settings.tty >>= traverse_ (resizeTo d))
+  liftIO (resizeFromTty d)
   s0 <- readIORef d.editorState
   liftIO (showLive d th s0)
   waitFor s0
@@ -263,7 +261,7 @@ readInput d th = do
         -- Gone stays on the queue: the input thread has ended, so every
         -- input after this one ends at once too.
         Gone -> finish s s Eof (Gone : es)
-        Winch -> liftIO (size d.settings.tty >>= traverse_ (resizeTo d)) >> burst s es
+        Winch -> liftIO (resizeFromTty d) >> burst s es
         Input _ (Resize sz) -> liftIO (resizeTo d sz) >> burst s es
         Input t ev -> stepped t s (Host ev) es
         Answered a -> liftIO now >>= \t -> stepped t s (Answer a) es
@@ -304,30 +302,13 @@ readInput d th = do
       atomically $ do
         traverse_ (unGetTQueue d.events) (reverse es)
         writeTVar d.wanted (Wanted Nothing Nothing)
-      -- An input taller than the screen is printed whole, as a commit is:
-      -- a frame would draw only the window it is scrolled to.
+      -- The input is printed whole, as a commit is, so that one taller
+      -- than the screen is too: a frame would draw only the window it is
+      -- scrolled to.
       draw d $ \sc ->
-        let g = lay d sc (done d.mode p th before)
-            (bs, r')
-              | fromIntegral (length g.rows) > sc.high = Output.commit d.sync sc.high [g] Nothing sc.drawn
-              | otherwise =
-                  let (fbs, r) = frame d.sync sc.high g sc.drawn
-                      (out, released) = release r
-                   in (fbs <> out, released)
-         in (bs, sc {drawn = r', live = Nothing})
+        let (bs, r) = Output.commit d.sync sc.high [lay d sc (submitted d.mode p th before)] Nothing sc.drawn
+         in (bs, sc {drawn = r, live = Nothing})
       pure result
-
--- | The input as it ends: its prompt and text, highlighted, with no cursor,
--- hint, menu or message.
-done :: WidthMode -> Plugins -> Theme -> EditorState app -> Doc
-done mode p th s =
-  Doc
-    { lines = map noCursor (promptLines mode th.prompt (inputLines (toText b) (p.highlight s.revision b) [] s.state.cursor [])),
-      boxes = []
-    }
-  where
-    b = s.state.buffer
-    noCursor l = Line [i | i@(Run _ _) <- l.inlines]
 
 -- * The screen
 
@@ -368,15 +349,15 @@ commitDoc d doc = draw d $ \sc ->
 redrawLive :: Driver -> IO ()
 redrawLive d = draw d $ \sc -> case sc.live of
   Nothing -> ("", sc)
-  Just _ ->
-    let (gone, r) = resized Truncates sc.wide sc.drawn
-        (bs, sc') = frameLive d sc {drawn = r}
-     in (gone <> bs, sc')
+  Just doc ->
+    let (bs, r) = Output.commit d.sync sc.high [] (Just (lay d sc doc)) sc.drawn
+     in (bs, sc {drawn = r})
 
 -- | The host is this size now. A new width returns to the live region's
--- first row, wherever the host's reflow put it, and draws whole; a new
--- height only changes the window the next frame draws. A size of 0 is one
--- the terminal does not say, and keeps the one before.
+-- first row, wherever the host's reflow put it, so that the next frame
+-- draws whole; a new height only changes the window the next frame draws.
+-- It does not draw: 'readInput' draws a frame after each burst. A size of
+-- 0 is one the terminal does not say, and keeps the one before.
 resizeTo :: Driver -> Size -> IO ()
 resizeTo d sz = draw d $ \sc ->
   let sc' = sc {wide = known sc.wide sz.columns, high = known sc.high sz.rows}
@@ -384,10 +365,12 @@ resizeTo d sz = draw d $ \sc ->
         Just _
           | sc'.wide /= sc.wide ->
               let (gone, r) = resized d.settings.reflow sc'.wide sc.drawn
-                  (bs, sc'') = frameLive d sc' {drawn = r}
-               in (gone <> bs, sc'')
-          | sc'.high /= sc.high -> frameLive d sc'
+               in (gone, sc' {drawn = r})
         _ -> ("", sc')
+
+-- | Read the terminal's size, and take it ('resizeTo') if it says one.
+resizeFromTty :: Driver -> IO ()
+resizeFromTty d = size d.settings.tty >>= traverse_ (resizeTo d)
 
 -- | A width or height the terminal reports, or this one where it reports 0,
 -- as a pseudo-terminal nobody has sized does.

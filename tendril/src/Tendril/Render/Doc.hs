@@ -19,6 +19,7 @@ module Tendril.Render.Doc
     styled,
     text,
     cursorHere,
+    withoutCursor,
 
     -- * Boxes
     Box (..),
@@ -103,6 +104,10 @@ text = styled plain
 -- | A line that is only the cursor.
 cursorHere :: Line
 cursorHere = Line [Cursor]
+
+-- | A line with its cursor taken out, if it has one.
+withoutCursor :: Line -> Line
+withoutCursor l = Line [i | i@(Run _ _) <- l.inlines]
 
 -- | What an application draws on the host (DESIGN.md §5.6): the live region,
 -- redrawn every frame, and documents committed above it, printed once into

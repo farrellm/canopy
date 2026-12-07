@@ -51,14 +51,13 @@ import Control.Exception (IOException, try)
 import Data.ByteString qualified as BS
 import Data.Char (isAlphaNum, isMark)
 import Data.Sequence qualified as Seq
-import Data.Set qualified as Set
 import Data.Text qualified as T
 import Effectful (Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.State.Static.Shared qualified as Shared
 import Effectful.TH (makeEffect)
 import System.Directory (doesFileExist)
-import Tendril.Editor (Candidate (..), CompletionList (..), HistoryEntry (..), HistoryQuery (..), Revision, historyPage)
+import Tendril.Editor (Candidate (..), CompletionList (..), HistoryEntry (..), HistoryQuery (..), Revision)
 import Tendril.Render.Doc (Doc)
 import Tendril.Text.Buffer (Buffer, clustersBefore)
 import Tendril.Text.Units (Offset, Unit (..), range)
@@ -142,16 +141,13 @@ runCompleterFromHistory = interpret $ \_ -> \case
         pure CompletionList {replacing = start, candidates = [Candidate {insert = w, detail = Nothing} | w <- ws]}
   Suggestion rev b -> do
     let t = toText b
-    if T.null t then pure Nothing else hintFrom rev t 0
+    if T.null t
+      then pure Nothing
+      else do
+        es <- recall HistoryQuery {from = rev, matching = t, skip = 0, limit = hintEntries}
+        pure (listToMaybe [Hint (T.drop (T.length t) e) | HistoryEntry e <- es, t `T.isPrefixOf` e, e /= t])
   where
     isWord c = T.all isWordChar c && not (T.null c)
-    hintFrom rev t skipped = do
-      es <- recall HistoryQuery {from = rev, matching = t, skip = skipped, limit = historyPage}
-      case [Hint (T.drop (T.length t) e) | HistoryEntry e <- es, t `T.isPrefixOf` e, e /= t] of
-        h : _ -> pure (Just h)
-        []
-          | fromIntegral (length es) < historyPage || skipped >= hintEntries -> pure Nothing
-          | otherwise -> hintFrom rev t (skipped + historyPage)
 
 -- | No completions and no hints.
 runNoCompleter :: Eff (Completer : es) a -> Eff es a
@@ -163,8 +159,7 @@ runNoCompleter = interpret $ \_ -> \case
 completionEntries :: Word
 completionEntries = 1024
 
--- | How many entries the history completer passes over looking for a hint
--- before it gives up.
+-- | How many entries the history completer reads looking for a hint.
 hintEntries :: Word
 hintEntries = 4096
 
@@ -174,13 +169,7 @@ hintEntries = 4096
 -- >>> historyWords [HistoryEntry "map f xs", HistoryEntry "f x_1 = map"]
 -- ["map","f","xs","x_1"]
 historyWords :: [HistoryEntry] -> [Text]
-historyWords = go Set.empty . concatMap (\(HistoryEntry e) -> filter (not . T.null) (T.split (not . isWordChar) e))
-  where
-    go seen = \case
-      [] -> []
-      w : ws
-        | w `Set.member` seen -> go seen ws
-        | otherwise -> w : go (Set.insert w seen) ws
+historyWords = ordNub . concatMap (\(HistoryEntry e) -> filter (not . T.null) (T.split (not . isWordChar) e))
 
 -- | Whether a character is part of a word, for completion: a combining mark
 -- is, so that a letter written with one (@e@ and U+0301) stays in its word.

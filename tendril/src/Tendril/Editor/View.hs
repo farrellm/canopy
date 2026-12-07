@@ -19,6 +19,7 @@ module Tendril.Editor.View
   ( Theme (..),
     defaultTheme,
     view,
+    submitted,
     inputLines,
   )
 where
@@ -27,7 +28,7 @@ import Data.List qualified as List
 import Data.Text qualified as T
 import Tendril.Edit.Selection (region)
 import Tendril.Editor (Diag (..), EditorState, Plugins (..), Span (..))
-import Tendril.Render.Doc (Doc (..), Inline (..), Line (..))
+import Tendril.Render.Doc (Doc (..), Inline (..), Line (..), withoutCursor)
 import Tendril.Render.Style (Color (..), Style (..), Underline (..), plain)
 import Tendril.Text.Units (Offset, Range, Unit (..), fromOffset, offset, range)
 import Tendril.Text.Width (WidthMode)
@@ -93,21 +94,36 @@ view mode p th s =
       boxes = [menuBox mode th.menu m | Just m <- [s.menu]]
     }
   where
-    b = s.state.buffer
     body = case s.search of
       Just se
         | Just (m, at) <- showing se ->
             let end = offset (fromOffset at + fromIntegral (T.length se.needle))
              in inputLines m [] [(range at end, const th.match)] at []
       _ ->
-        let x = s.state.cursor
-            selected = [(r, const th.selection) | Just r <- [region s.state.selection], r.start /= r.end]
+        let selected = [(r, const th.selection) | Just r <- [region s.state.selection], r.start /= r.end]
             problem = [(r, \st -> st {underline = Curly, underlineColor = th.problem}) | Just d <- [s.diagnostic], Just r <- [d.at]]
             after = [ghost th.hint h | Just h <- [s.hint :: Maybe Hint]]
-         in inputLines (toText b) (p.highlight s.revision b) (selected <> problem) x after
+         in inputText p s (selected <> problem) after
     below = case s.search of
       Just se -> [searchLine th.searchLabel se]
       Nothing -> [Line [Run th.diagnostic d.message] | Just d <- [s.diagnostic]]
+
+-- | The input as it is submitted, and stays on the host: its prompt and
+-- text, highlighted as 'view' draws them, with no cursor, selection, hint,
+-- menu, search or message.
+submitted :: WidthMode -> Plugins -> Theme -> EditorState app -> Doc
+submitted mode p th s =
+  Doc
+    { lines = map withoutCursor (promptLines mode th.prompt (inputText p s [] [])),
+      boxes = []
+    }
+
+-- | The input's text, highlighted, with these overlays and the inlines
+-- after it.
+inputText :: Plugins -> EditorState app -> [(Range 'CodePoint, Style -> Style)] -> [Inline] -> [Line]
+inputText p s overlays = inputLines (toText b) (p.highlight s.revision b) overlays s.state.cursor
+  where
+    b = s.state.buffer
 
 -- | A text's lines, styled: the spans give the text its styles (where none
 -- does, it is 'plain'), each overlay then changes the style of what it

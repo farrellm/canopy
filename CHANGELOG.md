@@ -480,7 +480,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
   escape timeout, a completer thread asks only the newest request of each kind, and the caller's
   thread steps each burst of events and draws one frame, the screen behind a lock so a commit may
   come from any thread; a resize returns to the region's first row under the `reflow` setting.
-  `Tendril.Term.Output` gains `commit` and `release`, and `Tendril.Render.Doc` `Surface`. tendril
+  `Tendril.Term.Output` gains `commit`, and `Tendril.Render.Doc` `Surface`. tendril
   depends on `effectful-core`, `effectful-th`, `stm` and `directory`. `tendril-test` gains
   `Test.Tendril.Effect` and `Test.Tendril.Run`, which drives sessions on a pseudo-terminal,
   including a completer that answers late. DESIGN.md's D-deferred-16 is restated: the driver sends
