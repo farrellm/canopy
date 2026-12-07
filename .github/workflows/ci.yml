@@ -150,13 +150,16 @@ jobs:
 
       # 8: the allocation gate (§12.3). Allocation does not depend on the
       # machine, so a developer machine's baseline holds here; time is
-      # reported, not gated. The slack absorbs the few KB a run's bookkeeping
-      # varies by on the benchmarks whose per-byte work allocates nothing.
+      # reported, not gated. --hide-progress: tasty's progress display
+      # allocates on its own thread while a benchmark runs, which the
+      # runtime counts as the benchmark's. The slack absorbs the few hundred
+      # bytes a run's bookkeeping still varies by on the benchmarks whose
+      # per-byte work allocates nothing.
       - name: Benchmark allocation gate
         run: |
-          cabal bench ghostty-effectful-bench $CABAL_FLAGS --benchmark-options="--csv $RUNNER_TEMP/ghostty-effectful-bench.csv"
+          cabal bench ghostty-effectful-bench $CABAL_FLAGS --benchmark-options="--hide-progress --csv $RUNNER_TEMP/ghostty-effectful-bench.csv"
           python3 scripts/check-allocation.py --slack 4096 ghostty-effectful/bench/baseline/ghc-9.12.4.csv "$RUNNER_TEMP/ghostty-effectful-bench.csv"
-          cabal bench tendril-bench $CABAL_FLAGS --benchmark-options="--csv $RUNNER_TEMP/tendril-bench.csv"
+          cabal bench tendril-bench $CABAL_FLAGS --benchmark-options="--hide-progress --csv $RUNNER_TEMP/tendril-bench.csv"
           python3 scripts/check-allocation.py --slack 4096 tendril/bench/baseline/ghc-9.12.4.csv "$RUNNER_TEMP/tendril-bench.csv"
 
   lint:

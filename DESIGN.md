@@ -2909,7 +2909,12 @@ are. Its baseline is `<package>/bench/baseline/ghc-<version>.csv`, from `cabal b
 flags. `scripts/check-allocation.py` (cassini's) fails a benchmark that allocates more than 10%
 *and* more than the slack over its baseline. CI passes a 4 KiB slack, not cassini's 1 KiB: the
 streams whose per-byte work allocates nothing on the Haskell side allocate 4–8 KB per run, and
-that figure moves by up to 1.3 KB between runs. A per-byte regression on a 1 MiB stream is
+that figure moves between runs. CI runs the suites with `--hide-progress`: the runtime's
+`allocated_bytes` counts every thread, and tasty's progress display allocates on its own while a
+benchmark runs, more the longer it runs and the slower the machine. With it shown, those streams
+moved by up to 2.1 KB between runs on a developer machine and by 5.4 KB on CI, where the gate
+failed on a change that touched no Haskell they run (2026-12-07); with it hidden, by about 300
+bytes. A per-byte regression on a 1 MiB stream is
 megabytes, and the per-write case still catches 16 bytes a write. Only Haskell allocation is
 counted, so the gate guards the binding's work, not libghostty's.
 
