@@ -473,6 +473,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
     blocks: `tendril-demo` and `tendril-test` are now built `-threaded` (§5.7, D42).
   - `receive`'s Haddock says a limit of 0 or less reads nothing, so it is no poll, and that a
     driver expires the decoder only after a positive wait came back `Quiet`.
+- CI's allocation gate failed now and then on `ghostty-effectful-bench`'s `Feed.sgr` and
+  `Feed.unicode` with no change to what they run: tasty's progress display allocates on its own
+  thread while a benchmark runs, and the runtime counts it as the benchmark's. CI now passes
+  `--hide-progress` (DESIGN.md §12.3, §2.8). No regression case: the fault was the measurement's,
+  and its noise is what a run would have to catch.
 
 ### M1: ghostty
 
