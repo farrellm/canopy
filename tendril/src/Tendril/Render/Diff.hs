@@ -118,15 +118,21 @@ changes old new = concat (zipWith rowChanges [0 ..] (toList new.rows))
       Narrow t -> peakWidth t >= offset 2
       _ -> False
     -- The cells from @s@ to @e@, cut where the row's trailing plain blanks
-    -- start, which are erased instead when the span reaches them.
+    -- start, which are erased instead when the span reaches them. The erase
+    -- starts where they start, even before @s@: an earlier frame may have
+    -- written spaces there, and the host's reflow counts a written space
+    -- (D43). So what the host holds of a row is the row without its trailing
+    -- blanks, as 'Tendril.Term.Output.resized' takes it.
     span' r cs trailing (s, e) =
       let blanks = width - trailing
-          end = if e < blanks then e + 1 else max s blanks
+          erase = e >= blanks
+          start = if erase then min s blanks else s
+          end = if erase then blanks else e + 1
        in Change
             { row = r,
-              col = offset s,
-              cells = Seq.take (fromIntegral (end - s)) (Seq.drop (fromIntegral s) cs),
-              erase = trailing > 0 && e >= blanks
+              col = offset start,
+              cells = Seq.take (fromIntegral (end - start)) (Seq.drop (fromIntegral start) cs),
+              erase
             }
 
 -- | The spans of a row's differing cells, first and last column, joined

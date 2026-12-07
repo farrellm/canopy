@@ -412,6 +412,68 @@ Written as changes land, not at release (DESIGN.md §2.9).
     it (regression 67); with no match shown, a key that would take one waits for the answer, with
     the input after it (regression 68, §5.8, D44).
 
+- T5's terminal I/O (M2.13, DESIGN.md §5.7, D42): `Tendril.Term.Caps`, pure, gives the startup
+  queries (the kitty keyboard flags, DECRQM for 2026, 2027 and 2004, then DA1 as the sentinel),
+  folds the replies, and derives `sync`, `widthMode` and the modes to turn on and off: the kitty
+  protocol pushed with flags 5 and popped, 2027 where settable, bracketed paste, and none a host
+  had set already. `Tendril.Term.Tty` enters raw mode under `bracket`, puts the terminal back and
+  the modes off around a stop (`SIGTSTP`, and `suspend`) and on `SIGHUP`, `SIGTERM` and `SIGQUIT`,
+  and back on with a redraw on `SIGCONT`; it reads the size through a C function returning
+  `TIOCGWINSZ` packed in an integer, runs an action on `SIGWINCH`, reads with a timeout and probes
+  the host, keeping keys typed ahead. tendril depends on `unix`. `tendril-test` gains
+  `Test.Tendril.Term.Caps` and `Test.Tendril.Term.Tty`, which plays the host on a pseudo-terminal
+  and stops and kills a forked child to check the terminal is put back.
+- A resize (M2.13, DESIGN.md §5.6, D43): `Tendril.Term.Output`'s `resized` returns the cursor to
+  the live region's first row after the host rewraps the region's rows (`Rewraps`) or cuts them
+  (`Truncates`), erases below it, and starts from a region with nothing drawn, so the next frame
+  draws whole at the new width. A host's reflow counts a written space, so a frame's `EL` now
+  starts where a row's trailing plain blanks start, never later, and the host holds each row up to
+  them, as the grid has it. `Tendril.Term.Caps` asks for in-band resize reports (2048) and turns them on where the
+  host can (`inBandResize`). `Test.Tendril.Render.Diff` gains a property, against libghostty-vt's
+  reflow at any pair of widths: after output, a few frames, a resize, `resized` and a frame, the
+  host shows what it shows given only the output, the resize and the frame.
+- Fixed in review of M2.13's terminal I/O (PR #48), each with a numbered regression case:
+  - A stop to an orphaned process group (canopy started straight from a terminal, with no shell's
+    job control) is discarded and no `SIGCONT` follows, so the editor went on in a cooked terminal
+    with its modes off. `stop` now enters raw mode again, sends the modes on and redraws when it
+    comes back still stopped (regression 69, §5.7, D42).
+  - A stop or fatal signal ignored before `withRaw` (`nohup`'s `SIGHUP`) was caught, and then
+    stopped or killed the program. It now stays ignored; `SIGCONT` is always caught (regression 70).
+  - `stop` put its handler back outside the lock, so it could do so after `withRaw` had put back
+    the one before. It now does so under the lock (regression 74, which runs the handler once
+    `withRaw` has returned).
+  - DESIGN.md's D42 and D43 rows gain their sections column, and `frame`'s Haddock points to
+    `resized`. The fatal-signal test's child now has a process group of its own.
+  - Putting the terminal back did not show the cursor, so after a stop or a fatal signal during a
+    frame that hid it the shell had none. `restore` now sends DECTCEM's show (regression 71).
+  - A signal's bytes could land inside a frame's, since `send` took no lock. A frame now goes
+    through `Raw`'s `write`, which holds the handlers' lock and writes nothing while the program is
+    stopped. No regression case: Linux writes one `write()` to a terminal whole, so the
+    interleaving needs a frame's write cut short by a signal, which a test cannot arrange
+    (§11.1's exception).
+  - A fatal signal between raw mode and its handlers left the terminal raw. `withRaw` now installs
+    the handlers first, and enters raw mode under the lock unless a handler has put the terminal
+    back. No regression case: the window is a few instructions wide (§11.1's exception).
+  - `probe` took a `Tty` and wrote its queries with `send`, outside the lock. It now takes the
+    `Raw` and writes them through `write` (regression 75: once raw mode is left it sends
+    nothing), and `send` is no longer exported, so every byte written to the terminal goes through
+    the lock (D42). DESIGN.md gains D-deferred-16: how `resized`
+    learns how far up the region's first row can be, answered by M2.14's cursor position report.
+  - `probe` dropped a reply before DA1's that was to none of its queries, so a caller waiting for
+    the answer to a query it sent before (a cursor position, DA2) waited for ever. A reply that
+    changes nothing in the `Caps` is now kept with the other events (regression 72).
+  - `stop` installed `SIGTSTP`'s default action outside the lock, so a stop as the body returned
+    could install it after `withRaw` had put the caller's handler back, and every later `SIGTSTP`
+    stopped the program unseen by that handler. The default is now installed under the lock, and
+    not once raw mode is left (regression 73).
+  - A fatal signal while a write blocked (a host reading nothing) waited for the lock the write
+    held, and its own write would have blocked too, so `kill` never killed. It now waits at most
+    200 ms, then sets the cooked attributes with no lock and nothing written, and kills
+    (regression 76). That needs the threaded runtime, on which a handler runs while a write
+    blocks: `tendril-demo` and `tendril-test` are now built `-threaded` (§5.7, D42).
+  - `receive`'s Haddock says a limit of 0 or less reads nothing, so it is no poll, and that a
+    driver expires the decoder only after a positive wait came back `Quiet`.
+
 ### M1: ghostty
 
 - `ghostty-vt-ffi-test` is the full layout test (DESIGN.md §3.4): it parses the linked library's

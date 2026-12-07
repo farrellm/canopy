@@ -14,6 +14,10 @@ module Tendril.Term.Output
     Sync (..),
     frame,
 
+    -- * Resizes
+    Reflow (..),
+    resized,
+
     -- * Painting whole
     paint,
     sgr,
@@ -84,7 +88,8 @@ data Sync = Synchronized | Unsynchronized
 -- leaves them reset.
 --
 -- The grid is laid out at the host's width. After a resize the host may
--- have moved the region's rows, which only the driver can know: a grid of
+-- have moved the region's rows: send 'resized' first, which returns to the
+-- region's first row and gives a region with nothing drawn. A grid of
 -- another width or width mode is drawn whole, from where the region's rows
 -- were.
 frame :: Sync -> Word -> Grid -> Region -> (ByteString, Region)
@@ -116,6 +121,98 @@ frame sync height g r = (toStrict bytes, r')
       | otherwise = sent
     sent = B.toLazyByteString content
     r' = at'' {shown_ = Just w, top_ = top, visible = Just want}
+
+-- | What the host does to the rows on its screen when it becomes narrower.
+data Reflow
+  = -- | A row longer than the new width goes on in the rows below it, as
+    -- Ghostty, kitty, WezTerm, iTerm2, VTE and Konsole do. A row tendril drew
+    -- ended in a line break, not a wrap, so no row joins the one below when
+    -- the host widens.
+    Rewraps
+  | -- | A row is cut at the new width, as xterm does.
+    Truncates
+  deriving stock (Eq, Show)
+
+-- | After the host's width changed to this: return the cursor to where
+-- the region's first row now is, erase from there to the end of the
+-- screen, and start again from a region with nothing drawn, so the next
+-- 'frame' draws its grid whole at the new width.
+--
+-- Where the first row now is, is worked out from the window last drawn:
+-- under 'Rewraps' each row above the cursor's takes as many rows of the new
+-- width as its cells up to its trailing blanks need (the host counts a
+-- written space, and a frame erases a row from its trailing blanks, so it
+-- holds no written space after them), a wide glyph that would not fit moved
+-- to the next; and the cursor's own row as many as come before the cursor.
+-- A host that has
+-- scrolled the region's first rows into its scrollback to keep the cursor on
+-- its screen leaves them there: the cursor stops at the screen's top. A
+-- reflow with more rows than the screen holds may instead drop blank rows
+-- below the output to keep the cursor on the last row, as libghostty-vt's
+-- does, and then the first row is higher than worked out here; only a
+-- cursor position report finds it.
+--
+-- >>> import Tendril.Render.Grid (Cell (..), Glyph (..), GridPos (..), grid)
+-- >>> import Tendril.Text.Units (offset)
+-- >>> import Tendril.Text.Width (WidthMode (..))
+-- >>> let row = replicate 6 (Cell (Narrow "x") plain)
+-- >>> let g = grid Clusters (offset 6) [row, row, []] (Just (GridPos 2 (offset 0)))
+-- >>> let (_, r) = frame Synchronized 10 g region
+-- >>> fst (resized Rewraps 4 r)
+-- "\r\ESC[4A\ESC[J"
+-- >>> fst (resized Truncates 4 r)
+-- "\r\ESC[2A\ESC[J"
+-- >>> fst (resized Rewraps 4 region)
+-- "\r\ESC[J"
+resized :: Reflow -> Word -> Region -> (ByteString, Region)
+resized reflow width r = (toStrict (B.toLazyByteString bytes), region)
+  where
+    bytes = case r.shown_ of
+      Nothing -> "\r\ESC[J"
+      Just w -> "\r" <> csiN (up w) 'A' <> "\ESC[J"
+    up w = case reflow of
+      Truncates -> r.atRow
+      Rewraps ->
+        let above = toList (Seq.take (fromIntegral r.atRow) w.rows)
+            at = fromMaybe Seq.empty (Seq.lookup (fromIntegral r.atRow) w.rows)
+            col = fromMaybe (fromOffset w.width - 1) r.atCol
+            -- A row takes one row, and one more for each wrap of what it holds.
+            rowsOf cs = fst (rewrap width (Seq.take (Seq.length cs - trailingBlanks cs) cs)) + 1
+         in sum (map rowsOf above)
+              + cursorRow width at col
+
+-- | The cells packed into rows of the width: the row the last of them ends
+-- on, from 0, and the column after it. A wide glyph that does not fit at the
+-- end of a row starts the next.
+rewrap :: Word -> Seq Cell -> (Word, Word)
+rewrap width = foldl' place (0, 0)
+  where
+    place (row, col) c = case c.glyph of
+      WideTail -> (row, col)
+      Wide _ -> fit 2 (row, col)
+      _ -> fit 1 (row, col)
+    fit n (row, col)
+      | col + n > width && col > 0 = (row + 1, n)
+      | otherwise = (row, col + n)
+
+-- | The row, from the first of its own, that the cursor is on when its row
+-- is packed into rows of the width: the row of the cell it is on (a wide
+-- glyph's, if it is on its tail), or past the cells, the row after the last
+-- if that is full. A cursor on a wide glyph that moves to the next row
+-- stays in the cell the glyph leaves blank at the end of the row before,
+-- as libghostty-vt's reflow keeps it.
+cursorRow :: Word -> Seq Cell -> Word -> Word
+cursorRow width cs col = case Seq.lookup (fromIntegral col) cs of
+  Just c
+    | Wide _ <- c.glyph,
+      (row, at) <- rewrap width (Seq.take (fromIntegral col) cs),
+      width > 1 && at + 1 == width ->
+        row
+  Just _ -> fst (rewrap width (Seq.take (fromIntegral col + 1) cs))
+  Nothing -> case rewrap width cs of
+    (row, c)
+      | c >= width -> row + 1
+      | otherwise -> row
 
 -- | The changes drawn in order, each from the plain style to the plain
 -- style, the cursor moved to each.

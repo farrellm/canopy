@@ -1005,7 +1005,7 @@ knowing either exists.
 | T2 modes | `Tendril.Keymap`, `Tendril.Keymap.Emacs`, `.Vi`, `.Helix` | no |
 | T3 widgets | `Tendril.Widget.Menu`, `.Hint`, `.Popup`, `.Prompt`, `.Search` | no |
 | T4 layout | `Tendril.Render.Style`, `.Doc`, `.Layout`, `.Grid`, `.Diff` | no |
-| T5 terminal | `Tendril.Term.Input` (decoder), `.Output` (VT emitter), `.Tty` (raw mode, size, SIGWINCH), `.Caps` (capability probing) | decoder and emitter no; `.Tty` yes |
+| T5 terminal | `Tendril.Term.Input` (decoder), `.Output` (VT emitter), `.Tty` (raw mode, size, SIGWINCH), `.Caps` (capability probing) | decoder, emitter and `.Caps` no; `.Tty` yes |
 | T6 driver | `Tendril.Editor` (`EditorState`, `step`; §5.8), `Tendril.Editor.View` (`view`, the renderer), `Tendril.Effect`, `Tendril.Run` | `.Editor` and `.Editor.View` no; the others yes |
 
 T0–T5's pure parts and `Tendril.Editor` are where nearly all the logic and all the property tests
@@ -1420,8 +1420,25 @@ data Surface = Surface
   link reset, and the first frame resets them as `paint` does. A frame is wrapped in synchronized
   output (2026) when the host supports it, so the user never sees half of one; without it the
   cursor is hidden while the frame draws. A frame that changes nothing sends nothing. A grid is
-  laid out at the host's width: what a resize does to the rows already drawn is the driver's to
-  handle (M2.13, M2.14).
+  laid out at the host's width.
+- **A resize finds the region's first row again** (M2.13, D43). A host made narrower rewraps
+  the rows tendril drew (Ghostty, kitty, WezTerm, iTerm2, VTE, Konsole), so the rows above the
+  cursor take more rows than the `Region` says; one that does not (xterm) cuts them. `Output`'s
+  `resized`, given the new width and which the host does (`Rewraps` or `Truncates`), returns the
+  cursor to where the region's first row now is, erases to the end of the screen with `ED`, and
+  gives a region with nothing drawn, so the next frame draws whole. Under `Rewraps` it packs each
+  row above the cursor's into rows of the new width as libghostty-vt's reflow does: the cells the
+  host holds something in, a written space included and an erased cell not, which are the row's
+  cells up to its trailing plain blanks, since a frame's `EL` starts where they start, never later
+  (an earlier frame may have written spaces there); a wide glyph that does not fit starts the next row; and the cursor is on the row of its
+  cell, or, on a wide glyph that moved, in the cell it left at the end of the row before. No row
+  joins the one below when the host widens, since every row tendril drew ends in a line break,
+  not a wrap. A property holds it against libghostty-vt: after output, a few frames, a resize to
+  any width, `resized` and a frame at the new width, the host shows what it shows given only the
+  output, the resize and the frame. What it cannot do: a region whose first rows the host pushed
+  into its scrollback (a region near the screen's bottom that a narrower width made taller than the
+  screen) leaves them there, out of the cursor's reach. Which hosts rewrap is the driver's to say
+  (M2.14), and a cursor position report there can check the region's first row.
 - **Committing above the live region** is erase-live-region, print commit, redraw live region; this is
   reedline's "external printer" and is how canopy shows child output that arrives *while the user is
   typing* (§8.3).
@@ -1491,7 +1508,43 @@ events decoding them at once does, which a property holds.
   ignores it.
 
 `Tendril.Term.Caps` probes the host at startup (DA1 as a sentinel after DECRQM/kitty queries, so
-unanswered probes time out deterministically) and enables the best protocol available.
+unanswered probes time out deterministically) and enables the best protocol available (M2.13,
+D42). It is pure: `queries` is the bytes sent (the kitty keyboard flags query `CSI ? u`, DECRQM
+for 2026, 2027, 2048 and 2004, then DA1), `heard` folds each reply into a `Caps`, and `complete`
+says DA1's reply has come, after which nothing more is heard. From a `Caps`: `sync` (frames in 2026
+where the host knows the mode), `widthMode` (clusters where 2027 is set or reset but settable),
+`inBandResize` (the host reports its size in its input, mode 2048, in order with the keys),
+`kittyKeyboard`, and `modes`, the bytes that turn on what tendril uses and the bytes that put it
+back. The kitty protocol is pushed with flags 5 (disambiguate, and alternate keys so that a shifted
+key reports its character, D36) and popped off; 2027 and 2048 are set only where the host reported
+them reset;
+bracketed paste is set unless the host reported it set already or does not know it, and a host
+that does not answer DECRQM gets it anyway. A mode already set is left alone, and so left set.
+
+`Tendril.Term.Tty` is the one IO module of T5 (M2.13, D42): a `Tty` is the input and output
+descriptors. `withRaw` enters raw mode (no echo, no canonical input, no signals or flow control
+from keys, CR not made LF, a read that returns at one byte; output processing kept, as
+prompt_toolkit keeps it) under `bracket`, after installing handlers that put the terminal back
+around a stop (a signal that was ignored stays ignored): on `SIGTSTP` the `Modes` are sent off and the cooked attributes restored before the
+program stops itself with the default action, and on `SIGCONT` raw mode and the modes return and
+the caller's action runs, to redraw; a stop the kernel discards (an orphaned process group) returns
+the same way. Putting the terminal back also shows the cursor, which a frame may have hidden.
+`SIGHUP`, `SIGTERM` and `SIGQUIT` put the terminal back and then kill as the signal would have. A
+host that reads nothing (a frozen terminal, a stalled ssh link) blocks a write holding the lock, and
+putting the terminal back would wait for the lock and then block on its own write; so a fatal signal
+waits for it at most 200 ms, then sets the cooked attributes at once, with no lock and nothing
+written, and kills anyway. A handler runs while a write blocks only on the threaded runtime, which
+a program using `Tendril.Term.Tty` is built with (`tendril-demo`, `tendril-test`, canopy). `SIGINT` is left to GHC's runtime, whose `UserInterrupt`
+reaches `bracket`, and in raw mode Ctrl-C is a key anyway. `suspend` sends `SIGTSTP` to the
+process group, which is Ctrl-Z for a program whose terminal no longer sends it. `size` reads
+`TIOCGWINSZ` through one C function that returns the four fields packed in an integer, so tendril
+holds no raw pointer (§10.6); `onResize` runs an action on `SIGWINCH`, on a signal handler's thread,
+which should only queue an event for the thread that draws (§5.6's `resized`). A frame goes out
+through `write`, which holds the lock the handlers take, so their bytes never land inside a frame's
+(a write a signal cuts short is resumed by another), and which writes nothing while the program is
+stopped. `receive` reads with a timeout (a limit of 0 or less reads nothing, so it is no poll, and a
+driver expires the decoder only after a positive wait comes back empty), and `probe`, given the `Raw`, writes `Caps`' queries through `write` and reads until DA1's reply or its timeout, returning
+every other event read meanwhile (keys typed ahead) and the decoder.
 
 libghostty-vt has encoders but no decoder; the decoder is tendril's. The roundtrip test — ghostty's
 encoder produces bytes for a generated key event under generated modes, tendril decodes them, the
@@ -1586,9 +1639,9 @@ data LineEditor :: Effect where
 ```
 
 `runLineEditor` is that function with the keyboard as its only event source, so there is one
-implementation of the editor, not two. It owns the TTY: raw mode entered and restored with `bracket`
-(and on `SIGTSTP`/`SIGCONT`, and on fatal signals, so a crash never leaves the user's terminal raw),
-the SIGWINCH handler, the input thread. It feeds each event to `step` and answers the requests
+implementation of the editor, not two. It owns the TTY through `Tendril.Term.Tty` (§5.7): raw mode
+entered and restored with `bracket` (and on `SIGTSTP`/`SIGCONT`, and on fatal signals, so a crash
+never leaves the user's terminal raw), the SIGWINCH handler, the probe, the input thread. It feeds each event to `step` and answers the requests
 through the `Completer` and `History` effects (§5.5); `ReadInput` returns at the first `Submit`.
 
 ---
@@ -2652,7 +2705,8 @@ in `Ghostty.FFI.**`, `Ghostty.Effectful.Internal.**`, `TreeSitter.FFI.**`, `Tree
 `Canopy.Ffi.**`, and exactly one module uses an unsafe primitive to present IO as pure:
 `TreeSitter.Internal.Pure` (§5B.2), whose header states the argument for why its reads are pure. A
 `grep` for `Foreign.Ptr|System.IO.Unsafe|Unsafe.Coerce` listing exactly those trees is the audit, as in
-cassini.
+cassini. tendril's one C function (`TIOCGWINSZ`, §5.7) returns its struct's four fields packed into an
+integer for that reason.
 
 ### 10.7 Strictness
 
@@ -2686,7 +2740,9 @@ a frame keeps one for every coloured cell and style (§12.3). `Cell` is not: str
 
 tasty, tasty-quickcheck with a fixed seed in CI (cassini's `QUICKCHECK_SEED`), tasty-golden with the
 cassini rule: **goldens are read before they are accepted**, and the commit says why the new output is
-right. Every fixed bug adds a numbered regression case.
+right. Every fixed bug adds a numbered regression case. The one exception is a race whose window
+a test cannot arrange (a signal between two instructions, a `write()` cut short): its
+`CHANGELOG.md` line says so and why, and the fix is reasoned in its commit instead.
 
 ### 11.2 libghostty as an oracle
 
@@ -3143,6 +3199,8 @@ input; a per-session toggle hides them.
 | D39 | A `Revision` is the edit state's `version` paired with a count of the undo trees the editor has started, since recalling history starts a tree and returning to the input puts back an older version; so revisions only grow and one revision is one text. History is browsed by paged `HistoryQuery`s named by the revision browsing started at, and a move past the entries recalled waits for the answer (M2.11) | §5.5, §5.8 |
 | D40 | A hold keeps back every input that could change the text, the answers `Edited` and `Recalled` with host input, so `Validated` for the held revision is always the verdict on the text Enter was pressed on, and Enter never submits text that arrived after it. Ending input is a command, `DeleteOrEndInput` (readline's `delete-char-or-eof`), that a keymap binds, not a check on which chord ran `Delete NextCluster` (M2.11) | §5.4, §5.5, §5.8 |
 | D41 | The widgets are pure T3 values the editor holds, and while one is open a key is read by the command it is bound to at the keymap's root, so a widget follows any keymap; Escape and Shift-Tab, which no keymap binds, are read as themselves. A history search sends its text to the history (`HistoryQuery`'s `matching`) and leaves the input alone until a match is taken, which starts an undo tree as a recalled entry does; the external editor's text, come during a search, ends it first. A motion forward from the end of the input takes the hint (fish). The renderer is `view`, pure, given the host's width mode for the prompt's and the menu's columns (M2.12) | §5.4, §5.5, §5.8 |
+| D42 | tendril's capability probing is pure (`Tendril.Term.Caps`: the queries, a fold over the replies, the modes to turn on and off) and its IO is `Tendril.Term.Tty`'s, which owns raw mode and its signals. Every mode tendril turns on is sent off whenever the terminal is put back, on a stop as on leaving, and on again on the return, so a shell never receives kitty-encoded keys; a mode the host already had set is left alone. A fatal signal puts the terminal back and then kills as the signal would; `SIGINT` stays GHC's, whose exception reaches `bracket`. Putting the terminal back shows the cursor, and every byte written goes through `Raw`'s lock (`write`), the probe's queries included; the lock-free `send` is not exported (M2.13). A fatal signal waits for the lock at most 200 ms, then sets the cooked attributes with no lock and nothing written, and kills; so a program using `Tendril.Term.Tty` is built `-threaded`, on which a handler runs while a write blocks (M2.13 review) | §5.7 |
+| D43 | After a resize, tendril returns to the live region's first row by working out where the host's reflow put it, not by asking: `Output.resized` packs the rows the `Region` knows it drew (each up to its trailing blanks, from which a frame always erases) into rows of the new width as libghostty-vt rewraps them, or counts them as they were for a host that cuts rows, then erases below and draws whole. A cursor position report (the driver's, M2.14) can confirm it; the region's rows a host pushed into its scrollback stay there (M2.13) | §5.6 |
 | D44 | A history search's new text, typed or deleted, keeps the match shown while it contains the text, and moves made before the text's matches come go on from it; a key that would take the match, pressed with none shown while the history is asked for one, waits for the answer with the input after it, as a hold does (D40). Before, typing started again from the newest entry, so Enter pressed ahead of the answer took nothing and the match shown flickered to the input on each key (M2.12 review; D42 and D43 are M2.13's) | §5.8 |
 
 ### 15.2 Deferred
@@ -3164,6 +3222,7 @@ input; a per-session toggle hides them.
 | D-deferred-13 | How `Tendril.Text.Buffer` converts to and from `Offset 'Grapheme` without segmenting the whole buffer each time (§5.3): cached cluster boundaries, invalidated from an edit's position, or a cluster count kept in the rope's metric | **Answered 2026-11-15** (D34): neither. The conversion stays whole-buffer (144–151 ms on 1 MiB), and nothing per keystroke makes it. The editor keeps code point offsets on boundaries and segments from a nearby place where segmenting can resume, at 0.4–52 µs an edit or motion on 1 MiB (§12.3) |
 | D-deferred-14 | Whether "up, or history on the first line" (and down on the last) becomes commands a keymap binds (`LineUpOrHistory`, `LineDownOrHistory`), as ending input did (D40), instead of the editor recalling history whenever `Move LineUp` or `Move LineDown` would not move (§5.4, §5.8) | M6.1's vi keymap, or M6.2's user keybindings: a keymap that wants `Move LineUp` to stay put on the first line (vi's `k` in normal mode), or one that wants history on another key |
 | D-deferred-15 | Whether moving back from a taken history-search match recalls the entry before the match, as readline does, instead of the newest (§5.8, D41): the history would report each match's place in it | Users who expect readline's order after C-r, or a history plug-in that can report positions cheaply |
+| D-deferred-16 | How `Output.resized` learns how far up the region's first row can be (§5.6, D43): today it works the rows out from the `Region` alone, so a region the host scrolled into its scrollback, or one whose reflow left the cursor on the screen's last row (libghostty-vt then drops blank rows rather than scroll, and `resized` moves up too far, erasing a row of output), is out of its model, and the resize property discards both. The answer is likely the cursor's screen row passed in, from a cursor position report after the resize, with `resized` staying pure and clamping its move to it | M2.14's driver, which sends the cursor position report: then the property generates regions near the screen's bottom rather than discarding them |
 
 ---
 

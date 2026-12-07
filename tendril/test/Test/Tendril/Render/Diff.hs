@@ -16,16 +16,16 @@ import Tendril.Render.Doc
 import Tendril.Render.Grid (Grid, GridPos (..))
 import Tendril.Render.Layout (layout)
 import Tendril.Render.Style (Color (..), Style (..), plain)
-import Tendril.Term.Output (Region, Sync (..), frame, paint, region)
+import Tendril.Term.Output (Reflow (..), Region, Sync (..), frame, paint, region, resized)
 import Tendril.Text.Units (offset)
 import Tendril.Text.Width (WidthMode (..))
-import Test.QuickCheck (Gen, Property, choose, conjoin, counterexample, cover, elements, forAll, frequency, ioProperty, listOf1, resize, vectorOf, (===))
+import Test.QuickCheck (Gen, Property, choose, conjoin, counterexample, cover, elements, forAll, frequency, ioProperty, listOf, listOf1, resize, vectorOf, (===), (==>))
 import Test.Tasty (TestTree, adjustOption, testGroup)
 import Test.Tasty.Golden (goldenVsString)
 import Test.Tasty.HUnit (testCase, (@?=))
 import Test.Tasty.QuickCheck (QuickCheckTests (..), testProperty)
 import Test.Tendril.Render (cellDiffs, genBox, genDoc, genLine, prompt, rowsOf)
-import Test.Tendril.Render.Host (Host (cursor), dump, host, hostCells)
+import Test.Tendril.Render.Host (Host (cursor), dump, host, hostCells, hostResized)
 import Test.Tendril.Render.Host qualified as Host
 
 tests :: TestTree
@@ -35,7 +35,9 @@ tests =
     [ testGroup "goldens" goldens,
       testGroup "frames" frameCases,
       adjustOption (\(QuickCheckTests n) -> QuickCheckTests (n * 100)) $
-        testProperty "a frame over the last shows what painting it whole does" framesShowPaint
+        testProperty "a frame over the last shows what painting it whole does" framesShowPaint,
+      adjustOption (\(QuickCheckTests n) -> QuickCheckTests (n * 20)) $
+        testProperty "after a resize, a frame shows what it would had the region never been drawn" resizeShowsPaint
     ]
 
 -- | The frames' bytes, each grid drawn over the one before.
@@ -163,6 +165,64 @@ framesShowPaint =
           && isJust w.cursor == isJust g.cursor
           && all (\p -> p.row + min g.reach (fromIntegral height - 1) < r.top + fromIntegral height) g.cursor
 
+-- | The host has output above the live region, and the frames of a few
+-- documents drawn; then it is made narrower or wider, which reflows its
+-- rows, and 'resized' and a frame of the last document at the new width are
+-- sent. It then shows what a host given only the output, resized the same,
+-- and the frame, does: the region's old rows are gone, wherever the reflow
+-- put them, and the output above is untouched. The screen is tall enough
+-- that nothing usually reaches the scrollback, which 'resized' cannot reach:
+-- a case where either host scrolls is discarded.
+resizeShowsPaint :: Property
+resizeShowsPaint =
+  forAll genResize $ \(mode, sync, cols, cols', output, ds) ->
+    let height = 40
+        gs = map (layout mode (offset (fromIntegral cols))) ds
+        fs = frames sync height gs
+        r = maybe region snd (viaNonEmpty last fs)
+        (gone, r') = resized Rewraps (fromIntegral cols') r
+        g' = layout mode (offset (fromIntegral cols')) (fromMaybe (Doc [] []) (viaNonEmpty last ds))
+        (redrawn, _) = frame sync height g' r'
+        (fresh, _) = frame sync height g' region
+     in cover 20 (cols' < cols) "narrower"
+          . cover 20 (cols' > cols) "wider"
+          . ioProperty
+          $ do
+            ours <- hostResized mode cols (fromIntegral height) (output <> foldMap fst fs) cols' (gone <> redrawn)
+            theirs <- hostResized mode cols (fromIntegral height) output cols' fresh
+            -- The most rows the output and a frame's window took before the
+            -- resize: past the screen's last row the host scrolled.
+            above <- host mode cols (fromIntegral height) output
+            let tallest = foldl' max 0 [length w.rows | (_, fr) <- fs, Just w <- [fr.shown]]
+                filled = length (T.lines (Host.text above)) + tallest + 1 >= fromIntegral height
+            -- The host just after the resize: the region's rows rewrapped,
+            -- and the cursor shown so that its row can be read.
+            reflowed <- hostResized mode cols (fromIntegral height) (output <> foldMap fst fs) cols' "\ESC[?25h"
+            let wrong = cellDiffs "expected" (hostCells ours) (hostCells theirs)
+                -- A reflow with more rows than the screen holds leaves the
+                -- cursor on the last row: libghostty-vt drops blank rows below
+                -- the output to keep it there, rather than scrolling, and the
+                -- formatter's text has no trailing blank rows to count.
+                held = maybe False (\c -> c.row + 1 >= height) reflowed.cursor
+                scrolled = filled || held || any (\h -> length (T.lines (Host.text h)) >= fromIntegral height - 1) [theirs, reflowed]
+            pure
+              . counterexample ("sent: " <> show (output <> foldMap fst fs) <> " then " <> show (gone <> redrawn))
+              . counterexample (toString (unlines wrong))
+              $ not scrolled
+              ==> (wrong, ours.cursor, T.stripEnd (Host.text ours)) === ([], theirs.cursor, T.stripEnd (Host.text theirs))
+
+genResize :: Gen (WidthMode, Sync, Word16, Word16, ByteString, [Doc])
+genResize = do
+  mode <- elements [Clusters, CodePoints]
+  sync <- elements [Synchronized, Unsynchronized]
+  cols <- choose (2, 24)
+  cols' <- choose (2, 24)
+  output <- foldMap (\(n, c) -> encodeUtf8 (T.replicate n c) <> "\r\n") <$> resize 3 (listOf ((,) <$> choose (0, 30) <*> elements ["o", "\x5BBD"]))
+  first' <- genDoc
+  n <- choose (0, 2)
+  rest <- mutations n first'
+  pure (mode, sync, cols, cols', output, first' : rest)
+
 genCase :: Gen (WidthMode, Sync, Word16, Word16, [Doc])
 genCase = do
   mode <- elements [Clusters, CodePoints]
@@ -173,11 +233,12 @@ genCase = do
   n <- choose (1, 3)
   rest <- mutations n first'
   pure (mode, sync, cols, height, first' : rest)
-  where
-    mutations :: Int -> Doc -> Gen [Doc]
-    mutations k d
-      | k <= 0 = pure []
-      | otherwise = mutate d >>= \d' -> (d' :) <$> mutations (k - 1) d'
+
+-- | So many documents, each like the one before.
+mutations :: Int -> Doc -> Gen [Doc]
+mutations k d
+  | k <= 0 = pure []
+  | otherwise = mutate d >>= \d' -> (d' :) <$> mutations (k - 1) d'
 
 -- | A document, sometimes taller than the screen.
 genTallDoc :: Gen Doc

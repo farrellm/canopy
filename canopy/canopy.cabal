@@ -54,6 +54,10 @@ executable canopy
   import:           warnings, extensions
   main-is:          Main.hs
   hs-source-dirs:   app
+
+  -- Tendril.Term.Tty's handlers run while a write blocks only on the threaded
+  -- runtime (§5.7, D42).
+  ghc-options:      -threaded
   build-depends:
     , base ^>=4.21.2.0
     , canopy
