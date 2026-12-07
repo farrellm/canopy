@@ -49,6 +49,21 @@ tests =
         removeFile path
         found @?= map HistoryEntry ["three", "two\nlines", "one"]
         bytes @?= "one\ntwo\\nlines\nthree\n",
+      testCase "a history file that cannot be written keeps its entries in memory" $ do
+        dir <- getTemporaryDirectory
+        (missing, h) <- openTempFile dir "tendril-history-dir"
+        hClose h
+        removeFile missing
+        found <- runEff . runHistoryFile (missing <> "/history") $ do
+          remember (HistoryEntry "one")
+          recall (query "" 0 10)
+        found @?= [HistoryEntry "one"],
+      testCase "a word written with a combining mark is one word" $ do
+        let history = [HistoryEntry "cafe\x301s x"]
+            (list, _) = runPureEff . runHistoryPure history . runCompleterFromHistory $ completions rev (fromText "cafe\x301") (offset 5)
+        historyWords history @?= ["cafe\x301s", "x"]
+        list.replacing @?= range (offset 0) (offset 5)
+        map (.insert) list.candidates @?= ["cafe\x301s"],
       testCase "a query matches inside an entry, skips and limits" $ do
         let (found, _) = runPureEff . runHistoryPure (map HistoryEntry ["xab", "b", "ab", "cab"]) $ recall (query "ab" 1 1)
         found @?= [HistoryEntry "ab"],

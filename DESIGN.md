@@ -1355,13 +1355,15 @@ data History :: Effect where
 
 An operation carries the request's revision, so an interpreter that asks the history (whose queries
 name one) can pass it on. `runCompleterFromHistory` completes the word the cursor ends (letters,
-digits and underscores) from the words of the entries that contain it, newest first, and hints the
-rest of the newest entry that starts with the text, as fish does; `runNoCompleter` gives nothing.
-`runHistoryFile` reads its file once and appends each entry to it as it is kept, one entry to a
-line with backslashes doubled and line feeds written `\n`, so the file is only appended to and two
-editors can share one; `runHistoryPure` keeps a list in shared state. Both skip an entry equal to
-the newest. The completer runs on the driver's completer thread, so its interpreter keeps any state
-it shares with the editor's thread in shared state (`Effectful.State.Static.Shared`, an `IORef`).
+digits, combining marks and underscores) from the words of the entries that contain it, newest
+first, and hints the rest of the newest entry that starts with the text, as fish does;
+`runNoCompleter` gives nothing. `runHistoryFile` reads its file once and appends each entry to it as
+it is kept, one entry to a line with backslashes doubled and line feeds written `\n`, so the file is
+only appended to and two editors can share one (an entry the file cannot take is kept in memory
+only, so a history that cannot be saved never ends an input); `runHistoryPure` keeps a list in
+shared state. Both skip an entry equal to the newest. The completer runs on the driver's completer
+thread, so its interpreter keeps any state it shares with the editor's thread in shared state
+(`Effectful.State.Static.Shared`, an `IORef`).
 
 ### 5.6 Rendering to the host
 

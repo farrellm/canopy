@@ -170,7 +170,7 @@ runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unli
   events <- newTQueueIO
   wanted <- newTVarIO (Wanted Nothing Nothing)
   sz <- size cfg.tty
-  screen <- newMVar Screen {drawn = region, live = Nothing, wide = maybe 80 (fromIntegral . (.columns)) sz, high = maybe 24 (fromIntegral . (.rows)) sz}
+  screen <- newMVar Screen {drawn = region, live = Nothing, wide = maybe 80 (known 80 . (.columns)) sz, high = maybe 24 (known 24 . (.rows)) sz}
   editorState <- newIORef cfg.initial
   resume <- newIORef pass
   withRaw cfg.tty (join (readIORef resume)) $ \raw -> do
@@ -260,7 +260,9 @@ readInput d th = do
         liftIO (showLive d th s)
         waitFor s
       e : es -> case e of
-        Gone -> finish s s Eof es
+        -- Gone stays on the queue: the input thread has ended, so every
+        -- input after this one ends at once too.
+        Gone -> finish s s Eof (Gone : es)
         Winch -> liftIO (size d.settings.tty >>= traverse_ (resizeTo d)) >> burst s es
         Input _ (Resize sz) -> liftIO (resizeTo d sz) >> burst s es
         Input t ev -> stepped t s (Host ev) es
@@ -302,10 +304,17 @@ readInput d th = do
       atomically $ do
         traverse_ (unGetTQueue d.events) (reverse es)
         writeTVar d.wanted (Wanted Nothing Nothing)
+      -- An input taller than the screen is printed whole, as a commit is:
+      -- a frame would draw only the window it is scrolled to.
       draw d $ \sc ->
-        let (bs, r) = frame d.sync sc.high (lay d sc (done d.mode p th before)) sc.drawn
-            (out, r') = release r
-         in (bs <> out, sc {drawn = r', live = Nothing})
+        let g = lay d sc (done d.mode p th before)
+            (bs, r')
+              | fromIntegral (length g.rows) > sc.high = Output.commit d.sync sc.high [g] Nothing sc.drawn
+              | otherwise =
+                  let (fbs, r) = frame d.sync sc.high g sc.drawn
+                      (out, released) = release r
+                   in (fbs <> out, released)
+         in (bs, sc {drawn = r', live = Nothing})
       pure result
 
 -- | The input as it ends: its prompt and text, highlighted, with no cursor,
@@ -327,12 +336,14 @@ showLive :: Driver -> Theme -> EditorState Void -> IO ()
 showLive d th s = draw d $ \sc -> frameLive d sc {live = Just (view d.mode d.settings.plugins th s)}
 
 -- | Change the screen and write what that takes, under the lock. If the
--- bytes cannot be written (the program is stopped), the region is taken
--- to have nothing drawn, and the next frame draws whole.
+-- bytes cannot be written (the program is stopped, or the terminal is
+-- gone), the region is taken to have nothing drawn, and the next frame
+-- draws whole. A terminal that is gone is the input thread's to report, so
+-- its write's error is not thrown here.
 draw :: Driver -> (Screen -> (ByteString, Screen)) -> IO ()
 draw d f = modifyMVar_ d.screen $ \sc -> do
   let (bs, sc') = f sc
-  ok <- if BS.null bs then pure True else write d.raw bs
+  ok <- if BS.null bs then pure True else fromRight False <$> try @IOException (write d.raw bs)
   pure (if ok then sc' else sc' {drawn = region})
 
 -- | A document laid out at the screen's width.
@@ -364,10 +375,11 @@ redrawLive d = draw d $ \sc -> case sc.live of
 
 -- | The host is this size now. A new width returns to the live region's
 -- first row, wherever the host's reflow put it, and draws whole; a new
--- height only changes the window the next frame draws.
+-- height only changes the window the next frame draws. A size of 0 is one
+-- the terminal does not say, and keeps the one before.
 resizeTo :: Driver -> Size -> IO ()
 resizeTo d sz = draw d $ \sc ->
-  let sc' = sc {wide = max 1 (fromIntegral sz.columns), high = max 1 (fromIntegral sz.rows)}
+  let sc' = sc {wide = known sc.wide sz.columns, high = known sc.high sz.rows}
    in case sc.live of
         Just _
           | sc'.wide /= sc.wide ->
@@ -376,6 +388,11 @@ resizeTo d sz = draw d $ \sc ->
                in (gone <> bs, sc'')
           | sc'.high /= sc.high -> frameLive d sc'
         _ -> ("", sc')
+
+-- | A width or height the terminal reports, or this one where it reports 0,
+-- as a pseudo-terminal nobody has sized does.
+known :: (Integral n) => Word -> n -> Word
+known fallback n = if n == 0 then fallback else fromIntegral n
 
 -- | Back from a stop: the shell has drawn where the live region was, so it
 -- is drawn whole where the cursor is.

@@ -7,7 +7,7 @@
 module Test.Tendril.Run (tests) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Exception (finally)
+import Control.Exception (finally, throwIO, try)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
 import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), runEff, withEffToIO, (:>))
@@ -182,14 +182,14 @@ session completer script body = do
           }
   _ <- forkIO collect
   result <- newEmptyMVar
-  _ <- forkIO (runEff (fst <$> runHistoryPure [] (completer (runLineEditor settings body))) >>= putMVar result)
+  _ <- forkIO (try @SomeException (runEff (fst <$> runHistoryPure [] (completer (runLineEditor settings body)))) >>= putMVar result)
   flip finally (writeIORef stop True >> takeMVar readerDone >> closeFd slave >> closeFd master) $ do
     -- The driver is up once it has drawn its first prompt.
     h.waitFor (any (">" `T.isPrefixOf`))
     script h
     r <-
       timeout 5_000_000 (takeMVar result)
-        >>= maybe (assertFailure "the driver never returned") pure
+        >>= maybe (assertFailure "the driver never returned") (either throwIO pure)
     threadDelay 100_000
     o <- readIORef out
     pure (r, o)

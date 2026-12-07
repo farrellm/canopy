@@ -47,8 +47,9 @@ module Tendril.Effect
   )
 where
 
+import Control.Exception (IOException, try)
 import Data.ByteString qualified as BS
-import Data.Char (isAlphaNum)
+import Data.Char (isAlphaNum, isMark)
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -124,7 +125,8 @@ makeEffect ''Completer
 -- | Complete from the history and hint from it: a word is completed by the
 -- words of the entries that contain it, newest first, and a text is hinted
 -- the rest of the newest entry that starts with it and is longer. A word is
--- a run of letters, digits and underscores; the word completed is the one
+-- a run of letters, digits, combining marks and underscores; the word
+-- completed is the one
 -- the cursor ends, and with none there is no completion.
 runCompleterFromHistory :: (History :> es) => Eff (Completer : es) a -> Eff es a
 runCompleterFromHistory = interpret $ \_ -> \case
@@ -167,7 +169,7 @@ hintEntries :: Word
 hintEntries = 4096
 
 -- | The distinct words of the entries, in order: a word is a run of
--- letters, digits and underscores.
+-- letters, digits, combining marks and underscores.
 --
 -- >>> historyWords [HistoryEntry "map f xs", HistoryEntry "f x_1 = map"]
 -- ["map","f","xs","x_1"]
@@ -180,9 +182,10 @@ historyWords = go Set.empty . concatMap (\(HistoryEntry e) -> filter (not . T.nu
         | w `Set.member` seen -> go seen ws
         | otherwise -> w : go (Set.insert w seen) ws
 
--- | Whether a character is part of a word, for completion.
+-- | Whether a character is part of a word, for completion: a combining mark
+-- is, so that a letter written with one (@e@ and U+0301) stays in its word.
 isWordChar :: Char -> Bool
-isWordChar c = isAlphaNum c || c == '_'
+isWordChar c = isAlphaNum c || isMark c || c == '_'
 
 -- * History
 
@@ -220,7 +223,10 @@ runHistoryPure initial =
 -- first: read once at the start, and each entry remembered appended to it
 -- at once, so the file is only ever appended to and two editors can share
 -- one. An entry equal to the newest is not kept again. A file that does not
--- exist is an empty history, made when the first entry is kept.
+-- exist is an empty history, made when the first entry is kept. An entry
+-- the file cannot take (its directory does not exist, or is not writable)
+-- is kept in memory only: a history that cannot be saved never ends an
+-- input.
 runHistoryFile :: (IOE :> es) => FilePath -> Eff (History : es) a -> Eff es a
 runHistoryFile path action = do
   exists <- liftIO (doesFileExist path)
@@ -230,7 +236,7 @@ runHistoryFile path action = do
     Recall q -> liftIO ((`recallFrom` q) <$> readIORef entries)
     Remember (HistoryEntry e) -> liftIO $ do
       kept <- atomicModifyIORef' entries (\es -> let es' = keep e es in (es', Seq.length es' /= Seq.length es))
-      when kept (BS.appendFile path (encodeEntry e))
+      when kept (void (try @IOException (BS.appendFile path (encodeEntry e))))
 
 -- | An entry as a line of the history file, in UTF-8: a backslash is
 -- doubled and a line feed written @\\n@, so that an input of many lines is
