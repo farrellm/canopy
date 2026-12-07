@@ -41,6 +41,7 @@ library
     Tendril.Edit.Undo
     Tendril.Editor
     Tendril.Editor.View
+    Tendril.Effect
     Tendril.Keymap
     Tendril.Keymap.Emacs
     Tendril.Render.Diff
@@ -48,6 +49,7 @@ library
     Tendril.Render.Grid
     Tendril.Render.Layout
     Tendril.Render.Style
+    Tendril.Run
     Tendril.Term.Caps
     Tendril.Term.Input
     Tendril.Term.Output
@@ -77,6 +79,10 @@ library
     , bytestring ^>=0.12
     , canopy-prelude
     , containers ^>=0.7
+    , directory ^>=1.3
+    , effectful-core ^>=2.7.1
+    , effectful-th ^>=1.0.0.4
+    , stm ^>=2.5
     , text ^>=2.1
     , text-rope ^>=0.3
     , unix ^>=2.8
@@ -125,11 +131,13 @@ test-suite tendril-test
     Test.Tendril.Edit.Mode
     Test.Tendril.Edit.Undo
     Test.Tendril.Editor
+    Test.Tendril.Effect
     Test.Tendril.Keymap
     Test.Tendril.Keymap.Emacs
     Test.Tendril.Render
     Test.Tendril.Render.Diff
     Test.Tendril.Render.Host
+    Test.Tendril.Run
     Test.Tendril.Term.Caps
     Test.Tendril.Term.Input
     Test.Tendril.Term.Roundtrip
@@ -150,6 +158,7 @@ test-suite tendril-test
     , bytestring ^>=0.12
     , canopy-prelude
     , containers ^>=0.7
+    , directory ^>=1.3
     , effectful-core ^>=2.7.1
     , ghostty-effectful
     , QuickCheck ^>=2.19

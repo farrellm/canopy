@@ -473,6 +473,18 @@ Written as changes land, not at release (DESIGN.md §2.9).
     blocks: `tendril-demo` and `tendril-test` are now built `-threaded` (§5.7, D42).
   - `receive`'s Haddock says a limit of 0 or less reads nothing, so it is no poll, and that a
     driver expires the decoder only after a positive wait came back `Quiet`.
+- The driver (M2.14, DESIGN.md §5.5, §5.8, D45): `Tendril.Effect` defines `LineEditor`
+  (`ReadInput`, `Commit`, `Redraw`), `Completer` and `History`, with a completer from the history's
+  words and hints, one that gives nothing, an append-only history file and a history in memory.
+  `Tendril.Run`'s `runLineEditor` runs `step` from the terminal: an input thread decodes it with the
+  escape timeout, a completer thread asks only the newest request of each kind, and the caller's
+  thread steps each burst of events and draws one frame, the screen behind a lock so a commit may
+  come from any thread; a resize returns to the region's first row under the `reflow` setting.
+  `Tendril.Term.Output` gains `commit` and `release`, and `Tendril.Render.Doc` `Surface`. tendril
+  depends on `effectful-core`, `effectful-th`, `stm` and `directory`. `tendril-test` gains
+  `Test.Tendril.Effect` and `Test.Tendril.Run`, which drives sessions on a pseudo-terminal,
+  including a completer that answers late. DESIGN.md's D-deferred-16 is restated: the driver sends
+  no cursor position report after a resize.
 
 ### M1: ghostty
 

@@ -1,0 +1,82 @@
+-- | "Tendril.Effect"'s interpreters (DESIGN.md §5.5): the history in memory
+-- and in a file, and the completer that answers from the history.
+module Test.Tendril.Effect (tests) where
+
+import Data.Text qualified as T
+import Effectful (runEff, runPureEff)
+import System.Directory (getTemporaryDirectory, removeFile)
+import System.IO (hClose, openTempFile)
+import Tendril.Editor (Candidate (..), CompletionList (..), EditorState, HistoryEntry (..), HistoryQuery (..), Revision, editor)
+import Tendril.Effect
+import Tendril.Keymap.Emacs (emacs)
+import Tendril.Text.Buffer (fromText)
+import Tendril.Text.Units (offset, range)
+import Tendril.Widget.Hint (Hint (..))
+import Test.QuickCheck (Gen, arbitrary, elements, forAll, listOf, listOf1, (===))
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Tasty.QuickCheck (testProperty)
+
+tests :: TestTree
+tests =
+  testGroup
+    "Tendril.Effect"
+    [ testProperty "a history file's entries read back as they were kept" $
+        forAll (listOf genEntry) $ \es ->
+          decodeEntries (foldMap encodeEntry es) === es,
+      testCase "the history in memory: newest first, the newest not kept twice" $ do
+        let ((found, again), kept) = runPureEff . runHistoryPure [HistoryEntry "old"] $ do
+              remember (HistoryEntry "a")
+              remember (HistoryEntry "b")
+              remember (HistoryEntry "b")
+              (,) <$> recall (query "" 0 10) <*> recall (query "" 1 1)
+        found @?= map HistoryEntry ["b", "a", "old"]
+        again @?= [HistoryEntry "a"]
+        kept @?= found,
+      testCase "the history in a file: appended to, and read back by the next" $ do
+        dir <- getTemporaryDirectory
+        (path, h) <- openTempFile dir "tendril-history"
+        hClose h
+        removeFile path
+        runEff . runHistoryFile path $ do
+          remember (HistoryEntry "one")
+          remember (HistoryEntry "two\nlines")
+          remember (HistoryEntry "two\nlines")
+        found <- runEff . runHistoryFile path $ do
+          remember (HistoryEntry "three")
+          recall (query "" 0 10)
+        bytes <- readFileBS path
+        removeFile path
+        found @?= map HistoryEntry ["three", "two\nlines", "one"]
+        bytes @?= "one\ntwo\\nlines\nthree\n",
+      testCase "a query matches inside an entry, skips and limits" $ do
+        let (found, _) = runPureEff . runHistoryPure (map HistoryEntry ["xab", "b", "ab", "cab"]) $ recall (query "ab" 1 1)
+        found @?= [HistoryEntry "ab"],
+      testCase "a word is completed from the history's words, newest first" $ do
+        let history = map HistoryEntry ["max 1", "map f xs", "ma"]
+            (list, _) = runPureEff . runHistoryPure history . runCompleterFromHistory $ completions rev (fromText "x ma") (offset 4)
+        list.replacing @?= range (offset 2) (offset 4)
+        map (.insert) list.candidates @?= ["max", "map"],
+      testCase "no word at the cursor, no completions" $ do
+        let (list, _) = runPureEff . runHistoryPure [HistoryEntry "map"] . runCompleterFromHistory $ completions rev (fromText "x ") (offset 2)
+        list.candidates @?= [],
+      testCase "a hint is the rest of the newest entry that starts with the text" $ do
+        let history = map HistoryEntry ["print(2)", "x = print", "print(1)"]
+            (hints, _) = runPureEff . runHistoryPure history . runCompleterFromHistory $ do
+              (,,) <$> suggestion rev (fromText "pri") <*> suggestion rev (fromText "print(2)") <*> suggestion rev (fromText "y")
+        hints @?= (Just (Hint "nt(2)"), Nothing, Nothing),
+      testCase "a hint is found past the first page of entries" $ do
+        let history = map HistoryEntry (replicate 100 "ab" <> ["abc"])
+            (h, _) = runPureEff . runHistoryPure history . runCompleterFromHistory $ suggestion rev (fromText "ab")
+        h @?= Just (Hint "c")
+    ]
+  where
+    query m s l = HistoryQuery {from = rev, matching = m, skip = s, limit = l}
+
+-- | A revision for the queries, which the history does not read.
+rev :: Revision
+rev = (editor emacs :: EditorState ()).revision
+
+-- | An entry the editor would record: not empty, any text.
+genEntry :: Gen Text
+genEntry = liftA2 (<>) (T.pack <$> listOf1 (elements "ab\\n\n\t é😀")) (T.pack <$> listOf arbitrary)
