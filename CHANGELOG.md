@@ -513,6 +513,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
     a commit printed above an input nobody was reading, and the next read started empty, without
     the keys the first had taken. It now erases its region and puts back the editor's state and the
     events it had not stepped (DESIGN.md §5.8; regression 81).
+- `tendril-demo` (M2.15, DESIGN.md §5.1): a readline over `runLineEditor` with the Emacs keymap,
+  the history in `$XDG_STATE_HOME/tendril/history` (`--history FILE`, `--no-history`), word
+  completion and hints from it, each input printed back above the next, and `--tick SECONDS`, a
+  timer that commits a line from another thread while an input is edited. Its validator goes on to
+  a new line while a bracket is open or the last line ends in a backslash, indented two columns a
+  bracket. The executable depends on `directory`, `effectful-core`, `filepath` and `text`. M2's
+  exit.
 
 ### M1: ghostty
 

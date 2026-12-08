@@ -101,7 +101,11 @@ executable tendril-demo
   build-depends:
     , base ^>=4.21.2.0
     , canopy-prelude
+    , directory ^>=1.3
+    , effectful-core ^>=2.7.1
+    , filepath ^>=1.5
     , tendril
+    , text ^>=2.1
 
   mixins:
     base hiding (Prelude),

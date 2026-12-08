@@ -996,6 +996,13 @@ traits or callbacks: the fast parts are pure functions the application passes in
 are requests it answers (§5.5), which is how canopy plugs in tree-sitter and LSP without tendril
 knowing either exists.
 
+`tendril-demo` (M2.15) is that readline and nothing more: the Emacs keymap, the history file
+(`$XDG_STATE_HOME/tendril/history` by default), completion and hints from the history (§5.5), each
+input printed back as a commit, and an optional timer that commits while the user types, which is
+the external printer of §5.8. Its one plug-in of its own is a validator by brackets: an input with
+an unclosed bracket, or whose last line ends in a backslash, is `Incomplete`, so Enter starts a
+line. The demo makes the history file's directory; `runHistoryFile` does not.
+
 ### 5.2 Layers
 
 | Layer | Modules | IO? |
