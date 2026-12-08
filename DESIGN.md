@@ -998,10 +998,11 @@ knowing either exists.
 
 `tendril-demo` (M2.15) is that readline and nothing more: the Emacs keymap, the history file
 (`$XDG_STATE_HOME/tendril/history` by default), completion and hints from the history (§5.5), each
-input printed back as a commit, and an optional timer that commits while the user types, which is
-the external printer of §5.8. Its one plug-in of its own is a validator by brackets: an input with
-an unclosed bracket, or whose last line ends in a backslash, is `Incomplete`, so Enter starts a
-line. The demo makes the history file's directory; `runHistoryFile` does not.
+input printed back below it as its prompt's `afterSubmit` (D46), and an optional timer that commits
+while the user types, which is the external printer of §5.8. Its one plug-in of its own is a
+validator by brackets: an input with an unclosed bracket, or whose last line ends in a backslash, is
+`Incomplete`, so Enter starts a line. The demo makes the history file's directory; `runHistoryFile`
+does not.
 
 ### 5.2 Layers
 
@@ -1680,9 +1681,10 @@ entered and restored with `bracket` (and on `SIGTSTP`/`SIGCONT`, and on fatal si
 never leaves the user's terminal raw), the SIGWINCH handler, the probe, the input thread. It feeds each event to `step` and answers the requests
 through the `Completer` and `History` effects (§5.5); `ReadInput` returns at the first `Submit`.
 
-Built in M2.14 (`Tendril.Effect`, `Tendril.Run`, D45). `PromptSpec` is the input's prompt, and
-`ReadResult` is `Submitted Text`, `Eof` (also when the terminal is gone) or `Interrupted`. Raw mode,
-the probe's modes and three threads last as long as `runLineEditor`'s body, not one input:
+Built in M2.14 (`Tendril.Effect`, `Tendril.Run`, D45). `PromptSpec` is the input's prompt and
+`afterSubmit`, what to print below an input submitted with a given text (D46), and `ReadResult` is
+`Submitted Text`, `Eof` (also when the terminal is gone) or `Interrupted`. Raw mode, the probe's
+modes and three threads last as long as `runLineEditor`'s body, not one input:
 
 - **The input thread** reads and decodes the terminal, stamping each event with the monotonic
   clock as it reads it, and expires the decoder after the escape timeout (50 ms by default, D37).
@@ -1706,12 +1708,12 @@ the probe's modes and three threads last as long as `runLineEditor`'s body, not 
   commit from another thread between the host's resize and the editor's thread reading it is drawn
   at the new width, from where the host's reflow put the region (D43). That is one `ioctl` a draw.
 - **The input ends** drawn as it was submitted, highlighted, without its cursor, hint, menu or
-  message, and `release`d; the editor's state goes on to the next input, with its kill ring and
-  registers. **A read an exception ends** (a `timeout`, a cancelled thread) erases the live region,
-  leaving the cursor at its first row, and puts back the editor's state and the events it had not
-  stepped, so the next read goes on with the input as it was. An event the exception interrupted
-  is stepped again; a `Record` it repeats is the newest entry, which the history does not keep
-  twice.
+  message, with its prompt's `afterSubmit` below it in the same draw (D46), and `release`d; the
+  editor's state goes on to the next input, with its kill ring and registers. **A read an exception
+  ends** (a `timeout`, a cancelled thread) erases the live region, leaving the cursor at its first
+  row, and puts back the editor's state and the events it had not stepped, so the next read goes on
+  with the input as it was. An event the exception interrupted is stepped again; a `Record` it
+  repeats is the newest entry, which the history does not keep twice.
 
 Standalone there is no application command (`RunApp`; the keymap is a `Keymap Void m`) and no
 external editor (`EditExternally` is not answered, M6.13).
@@ -3280,6 +3282,7 @@ input; a per-session toggle hides them.
 | D43 | After a resize, tendril returns to the live region's first row by working out where the host's reflow put it, not by asking: `Output.resized` packs the rows the `Region` knows it drew (each up to its trailing blanks, from which a frame always erases) into rows of the new width as libghostty-vt rewraps them, or counts them as they were for a host that cuts rows, then erases below and draws whole. A cursor position report (the driver's, M2.14) can confirm it; the region's rows a host pushed into its scrollback stay there (M2.13) | §5.6 |
 | D44 | A history search's new text, typed or deleted, keeps the match shown while it contains the text, and moves made before the text's matches come go on from it; a key that would take the match, pressed with none shown while the history is asked for one, waits for the answer with the input after it, as a hold does (D40). Before, typing started again from the newest entry, so Enter pressed ahead of the answer took nothing and the match shown flickered to the input on each key (M2.12 review; D42 and D43 are M2.13's) | §5.8 |
 | D45 | tendril's driver keeps one editor thread, which alone steps the editor, fed by an input thread (which owns the decoder and its timeout) and a completer thread, which asks only the newest request of each kind, and none whose text has since changed; the screen is behind a lock, so a commit may come from any thread, and each draw reads the size under it first. Raw mode and the threads last for `runLineEditor`'s body, not one input, so keys typed ahead are kept. `Completer`'s operations carry the request's revision (M2.14) | §5.5, §5.8 |
+| D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
 
 ### 15.2 Deferred
 

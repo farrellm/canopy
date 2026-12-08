@@ -151,6 +151,24 @@ tests =
         (rs, out) <- session runNoCompleter script body
         rs @?= (Nothing, Submitted "abc")
         screenOf out >>= (@?= ["output", "> abc"]),
+      -- Regression 86 (DESIGN.md §5.8, D46): tendril-demo committed its
+      -- echo after readInput returned, by when the region was released, so
+      -- a commit from its timer could print between the input and the echo.
+      -- That window cannot be arranged from here; the echo is now in the
+      -- input's own draw, under the screen lock, which this case shows.
+      testCase "regression 86: what a prompt prints after a submitted input is drawn with it" $ do
+        let echoing = (promptSpec (textPrompt plain "> ")) {afterSubmit = \t -> Just (doc [Doc.text ("=> " <> t)])}
+            body :: (LineEditor :> es) => Eff es [ReadResult]
+            body = do
+              a <- readInput echoing
+              b <- readInput echoing
+              commit (doc [Doc.text "out"])
+              pure [a, b]
+            script s = s.keys "one\r" >> s.waitFor (elem "=> one") >> s.keys "\ETX"
+        (rs, out) <- session runNoCompleter script body
+        rs @?= [Submitted "one", Interrupted]
+        -- The interrupted input stays, as typed, with nothing after it.
+        screenOf out >>= (@?= ["> one", "=> one", ">", "out"]),
       testCase "made narrower, the input is drawn again at the new width, with nothing left over" $ do
         cut <- newIORef 0
         let script s = do
@@ -196,7 +214,7 @@ tests =
         T.lines (T.stripEnd h.text) @?= ["out", "> abcd", "efghij"]
     ]
   where
-    prompt = PromptSpec (textPrompt plain "> ")
+    prompt = promptSpec (textPrompt plain "> ")
     -- The text's first code points, which a completion replaces.
     rangeTo n = range (offset 0) (offset n)
 

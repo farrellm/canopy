@@ -24,6 +24,7 @@ module Tendril.Effect
   ( -- * The line editor
     LineEditor (..),
     PromptSpec (..),
+    promptSpec,
     ReadResult (..),
     readInput,
     commit,
@@ -72,11 +73,18 @@ import Tendril.Widget.Prompt (Prompt)
 -- * The line editor
 
 -- | What to read an input with.
-newtype PromptSpec = PromptSpec
+data PromptSpec = PromptSpec
   { -- | the prompt drawn before it
-    prompt :: Prompt
+    prompt :: Prompt,
+    -- | what to print below an input submitted with this text, in the same
+    -- write as the input, so that no commit from another thread comes
+    -- between them (D46); 'Nothing' for nothing
+    afterSubmit :: Text -> Maybe Doc
   }
-  deriving stock (Eq, Show)
+
+-- | Read with this prompt, printing nothing after the input.
+promptSpec :: Prompt -> PromptSpec
+promptSpec p = PromptSpec {prompt = p, afterSubmit = const Nothing}
 
 -- | How reading an input ended.
 data ReadResult

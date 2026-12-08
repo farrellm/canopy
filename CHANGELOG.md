@@ -535,6 +535,12 @@ Written as changes land, not at release (DESIGN.md §2.9).
     they come (regression 85).
   - The demo's `directory` bound allowed versions before `XdgState` (1.3.7). No regression case:
     a test cannot pick the solver's version.
+  - The demo committed each input's echo after `readInput` returned, when the region was already
+    released, so a line from `--tick` could print between the input and its echo. A
+    `PromptSpec`'s `afterSubmit` is now drawn with the submitted input, in one draw under the
+    screen lock, and the demo echoes through it (DESIGN.md §5.8, D46). `PromptSpec` is a record of
+    two fields, and `promptSpec` builds one that prints nothing. Regression 86 shows the echo drawn
+    with its input; the window itself, between two draws, is one a test cannot arrange (§11.1).
 
 ### M1: ghostty
 

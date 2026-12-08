@@ -51,12 +51,13 @@ main = do
 -- | Read inputs until the user ends them, printing each back.
 session :: (LineEditor :> es) => Eff es ()
 session =
-  readInput PromptSpec {prompt = textPrompt plain {bold = True, foreground = Palette 2} "tendril> "} >>= \case
-    Submitted t -> commit (echo t) >> session
+  readInput PromptSpec {prompt = textPrompt plain {bold = True, foreground = Palette 2} "tendril> ", afterSubmit = Just . echo} >>= \case
+    Submitted _ -> session
     Interrupted -> session
     Eof -> pass
 
--- | An input printed back, below where it was read.
+-- | An input printed back, below where it was read: in the same write as
+-- the input, so the timer's lines never come between them (D46).
 echo :: Text -> Doc
 echo t = doc [styled plain {faint = True} ("=> " <> l) | l <- T.splitOn "\n" t]
 
