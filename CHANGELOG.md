@@ -478,6 +478,41 @@ Written as changes land, not at release (DESIGN.md §2.9).
   thread while a benchmark runs, and the runtime counts it as the benchmark's. CI now passes
   `--hide-progress` (DESIGN.md §12.3, §2.8). No regression case: the fault was the measurement's,
   and its noise is what a run would have to catch.
+- The driver (M2.14, DESIGN.md §5.5, §5.8, D45): `Tendril.Effect` defines `LineEditor`
+  (`ReadInput`, `Commit`, `Redraw`), `Completer` and `History`, with a completer from the history's
+  words and hints, one that gives nothing, an append-only history file and a history in memory.
+  `Tendril.Run`'s `runLineEditor` runs `step` from the terminal: an input thread decodes it with the
+  escape timeout, a completer thread asks only the newest request of each kind, and the caller's
+  thread steps each burst of events and draws one frame, the screen behind a lock so a commit may
+  come from any thread; a resize returns to the region's first row under the `reflow` setting.
+  `Tendril.Term.Output` gains `commit`, and `Tendril.Render.Doc` `Surface`. tendril
+  depends on `effectful-core`, `effectful-th`, `stm` and `directory`. `tendril-test` gains
+  `Test.Tendril.Effect` and `Test.Tendril.Run`, which drives sessions on a pseudo-terminal,
+  including a completer that answers late. DESIGN.md's D-deferred-16 is restated: the driver sends
+  no cursor position report after a resize.
+  - `runHistoryFile` read its file unguarded, so a history file that existed but could not be read
+    ended the program before its first input. It is now an empty history (regression 77).
+  - A history file `runHistoryFile` made had the umask's mode, usually 0644, so other users could
+    read what was typed. It is now made 0600, as a shell's is (regression 78).
+  - `Tendril.Effect`'s header said the history is called only on the editor's thread, but
+    `runCompleterFromHistory` calls it from the completer's, so a history's state is shared state.
+  - `Test.Tendril.Run`'s session waited for its pseudo-terminal reader to say it was done, which
+    it said only if it ended normally, so a `receive` that threw hung the suite. The reader now says
+    so however it ends, and its exception fails the test. No regression case: the fault was the
+    test harness's own, and a case would need a pseudo-terminal whose read fails other than by EIO.
+  - A completion asked for stayed wanted after its text changed, and the completer thread, which
+    takes completions first, asked it, to have its answer dropped as stale, before the hint for the
+    text there now. The editor's thread now drops a request whose revision is no longer current
+    after each burst (DESIGN.md §5.8, D45; regression 79).
+  - A commit drew at the width the editor's thread had last read, so one from another thread after
+    the host narrowed, but before the editor's thread read the resize, erased from where the
+    region's first row had been rather than where the host's reflow put it, leaving rows of the old
+    input on the screen. Every draw now reads the size under the screen lock and takes a new one
+    first (DESIGN.md §5.8, D43, D45; regression 80).
+  - A `readInput` an exception ended (a `timeout`) left its input drawn and its state unsaved, so
+    a commit printed above an input nobody was reading, and the next read started empty, without
+    the keys the first had taken. It now erases its region and puts back the editor's state and the
+    events it had not stepped (DESIGN.md §5.8; regression 81).
 
 ### M1: ghostty
 

@@ -1343,6 +1343,29 @@ highlighting, always-complete validation, bracket-matching `enclosing`), and the
 interpreters complete from history's words, hint from history, and keep history in an append-only
 file, so that `tendril-demo` is a useful readline out of the box.
 
+```haskell
+data Completer :: Effect where     -- Tendril.Effect (M2.14)
+  Completions :: Revision -> Buffer -> Offset 'CodePoint -> Completer m CompletionList
+  Suggestion  :: Revision -> Buffer -> Completer m (Maybe Hint)
+
+data History :: Effect where
+  Recall   :: HistoryQuery -> History m [HistoryEntry]
+  Remember :: HistoryEntry -> History m ()
+```
+
+An operation carries the request's revision, so an interpreter that asks the history (whose queries
+name one) can pass it on. `runCompleterFromHistory` completes the word the cursor ends (letters,
+digits, combining marks and underscores) from the words of the entries that contain it, newest
+first, and hints the rest of the newest entry that starts with the text, as fish does;
+`runNoCompleter` gives nothing. `runHistoryFile` reads its file once and appends each entry to it as
+it is kept, one entry to a line with backslashes doubled and line feeds written `\n`, so the file is
+only appended to and two editors can share one (a file it cannot read is an empty history, one it
+makes is its owner's alone, as a shell's is, and an entry the file cannot take is kept in memory
+only, so a history that cannot be read or saved never ends an input); `runHistoryPure` keeps a list in
+shared state. Both skip an entry equal to the newest. The completer runs on the driver's completer
+thread, so its interpreter keeps any state it shares with the editor's thread in shared state
+(`Effectful.State.Static.Shared`, an `IORef`).
+
 ### 5.6 Rendering to the host
 
 Tendril renders **inline**, like ptpython and reedline: the live region (prompt, input, menu, hints,
@@ -1437,11 +1460,17 @@ data Surface = Surface
   any width, `resized` and a frame at the new width, the host shows what it shows given only the
   output, the resize and the frame. What it cannot do: a region whose first rows the host pushed
   into its scrollback (a region near the screen's bottom that a narrower width made taller than the
-  screen) leaves them there, out of the cursor's reach. Which hosts rewrap is the driver's to say
-  (M2.14), and a cursor position report there can check the region's first row.
+  screen) leaves them there, out of the cursor's reach. Which hosts rewrap is the driver's to say:
+  `runLineEditor`'s `reflow` setting, `Rewraps` by default (M2.14). The driver sends no cursor
+  position report to check the region's first row (D-deferred-16).
 - **Committing above the live region** is erase-live-region, print commit, redraw live region; this is
   reedline's "external printer" and is how canopy shows child output that arrives *while the user is
-  typing* (§8.3).
+  typing* (§8.3). `Output`'s `commit` (M2.14) does it in one write, in synchronized output where
+  the host has it: back to the region's first row, `ED`, each committed grid's rows printed whole,
+  each ended by a line break so that they scroll into the host's scrollback as output does, and the
+  live grid drawn whole below them, from a region with nothing drawn. `release` ends a region when
+  its input is done: the cursor goes to the first column below the rows drawn, and what was drawn
+  stays as output. A `Surface` (`Tendril.Render.Doc`) is the pair a commit draws, laid out.
 - **Full screen is transient, and the application's.** Canopy's transcript view (§8.4, D24) takes
   the host's alternate screen while it is open, and draws through the same `Layout`, `Diff` and
   `Output`. A persistent full-screen layout (own scrollback, side panels) is designed for but not
@@ -1643,6 +1672,42 @@ implementation of the editor, not two. It owns the TTY through `Tendril.Term.Tty
 entered and restored with `bracket` (and on `SIGTSTP`/`SIGCONT`, and on fatal signals, so a crash
 never leaves the user's terminal raw), the SIGWINCH handler, the probe, the input thread. It feeds each event to `step` and answers the requests
 through the `Completer` and `History` effects (§5.5); `ReadInput` returns at the first `Submit`.
+
+Built in M2.14 (`Tendril.Effect`, `Tendril.Run`, D45). `PromptSpec` is the input's prompt, and
+`ReadResult` is `Submitted Text`, `Eof` (also when the terminal is gone) or `Interrupted`. Raw mode,
+the probe's modes and three threads last as long as `runLineEditor`'s body, not one input:
+
+- **The input thread** reads and decodes the terminal, stamping each event with the monotonic
+  clock as it reads it, and expires the decoder after the escape timeout (50 ms by default, D37).
+  Keys typed between two inputs, or after Enter in the same read, wait for the next input.
+- **The completer thread** answers `WantCompletion` and `WantHint` through `Completer`, the newest
+  request of each kind: one still waiting when a newer comes is never asked, so a slow completer
+  builds no backlog, and its answer is an event like a key, which `step` drops if it is stale. One
+  still waiting when its text changes is never asked either: the editor's thread drops it after
+  the burst, so a stale completion does not hold up the hint for the text there now.
+- **The editor's thread** is the caller's. It takes the events a burst at a time, steps each,
+  answers `WantHistory`, `Record` and `WantValidity` at once (stepping the answer before the next
+  event), and draws one frame for the burst. A validator still `NotReady` when asked again is
+  taken as `Complete`, since standalone nothing would make it ready.
+- **The screen is behind a lock**, so `Commit` may come from any thread (a timer, a child's
+  output); a write refused while the program is stopped leaves the region with nothing drawn, and
+  the return from a stop draws whole where the cursor is.
+- **A resize** (`SIGWINCH`, or the host's in-band report) wakes the editor's thread, which reads
+  the size; a new width goes through `Output.resized` under the `reflow` setting and a frame
+  draws whole, a new height only changes the window. A burst of signals read together is one
+  resize. Every draw also reads the size under the screen lock, and takes a new one first, so a
+  commit from another thread between the host's resize and the editor's thread reading it is drawn
+  at the new width, from where the host's reflow put the region (D43). That is one `ioctl` a draw.
+- **The input ends** drawn as it was submitted, highlighted, without its cursor, hint, menu or
+  message, and `release`d; the editor's state goes on to the next input, with its kill ring and
+  registers. **A read an exception ends** (a `timeout`, a cancelled thread) erases the live region,
+  leaving the cursor at its first row, and puts back the editor's state and the events it had not
+  stepped, so the next read goes on with the input as it was. An event the exception interrupted
+  is stepped again; a `Record` it repeats is the newest entry, which the history does not keep
+  twice.
+
+Standalone there is no application command (`RunApp`; the keymap is a `Keymap Void m`) and no
+external editor (`EditExternally` is not answered, M6.13).
 
 ---
 
@@ -3207,6 +3272,7 @@ input; a per-session toggle hides them.
 | D42 | tendril's capability probing is pure (`Tendril.Term.Caps`: the queries, a fold over the replies, the modes to turn on and off) and its IO is `Tendril.Term.Tty`'s, which owns raw mode and its signals. Every mode tendril turns on is sent off whenever the terminal is put back, on a stop as on leaving, and on again on the return, so a shell never receives kitty-encoded keys; a mode the host already had set is left alone. A fatal signal puts the terminal back and then kills as the signal would; `SIGINT` stays GHC's, whose exception reaches `bracket`. Putting the terminal back shows the cursor, and every byte written goes through `Raw`'s lock (`write`), the probe's queries included; the lock-free `send` is not exported (M2.13). A fatal signal waits for the lock at most 200 ms, then sets the cooked attributes with no lock and nothing written, and kills; so a program using `Tendril.Term.Tty` is built `-threaded`, on which a handler runs while a write blocks (M2.13 review) | §5.7 |
 | D43 | After a resize, tendril returns to the live region's first row by working out where the host's reflow put it, not by asking: `Output.resized` packs the rows the `Region` knows it drew (each up to its trailing blanks, from which a frame always erases) into rows of the new width as libghostty-vt rewraps them, or counts them as they were for a host that cuts rows, then erases below and draws whole. A cursor position report (the driver's, M2.14) can confirm it; the region's rows a host pushed into its scrollback stay there (M2.13) | §5.6 |
 | D44 | A history search's new text, typed or deleted, keeps the match shown while it contains the text, and moves made before the text's matches come go on from it; a key that would take the match, pressed with none shown while the history is asked for one, waits for the answer with the input after it, as a hold does (D40). Before, typing started again from the newest entry, so Enter pressed ahead of the answer took nothing and the match shown flickered to the input on each key (M2.12 review; D42 and D43 are M2.13's) | §5.8 |
+| D45 | tendril's driver keeps one editor thread, which alone steps the editor, fed by an input thread (which owns the decoder and its timeout) and a completer thread, which asks only the newest request of each kind, and none whose text has since changed; the screen is behind a lock, so a commit may come from any thread, and each draw reads the size under it first. Raw mode and the threads last for `runLineEditor`'s body, not one input, so keys typed ahead are kept. `Completer`'s operations carry the request's revision (M2.14) | §5.5, §5.8 |
 
 ### 15.2 Deferred
 
@@ -3227,7 +3293,7 @@ input; a per-session toggle hides them.
 | D-deferred-13 | How `Tendril.Text.Buffer` converts to and from `Offset 'Grapheme` without segmenting the whole buffer each time (§5.3): cached cluster boundaries, invalidated from an edit's position, or a cluster count kept in the rope's metric | **Answered 2026-11-15** (D34): neither. The conversion stays whole-buffer (144–151 ms on 1 MiB), and nothing per keystroke makes it. The editor keeps code point offsets on boundaries and segments from a nearby place where segmenting can resume, at 0.4–52 µs an edit or motion on 1 MiB (§12.3) |
 | D-deferred-14 | Whether "up, or history on the first line" (and down on the last) becomes commands a keymap binds (`LineUpOrHistory`, `LineDownOrHistory`), as ending input did (D40), instead of the editor recalling history whenever `Move LineUp` or `Move LineDown` would not move (§5.4, §5.8) | M6.1's vi keymap, or M6.2's user keybindings: a keymap that wants `Move LineUp` to stay put on the first line (vi's `k` in normal mode), or one that wants history on another key |
 | D-deferred-15 | Whether moving back from a taken history-search match recalls the entry before the match, as readline does, instead of the newest (§5.8, D41): the history would report each match's place in it | Users who expect readline's order after C-r, or a history plug-in that can report positions cheaply |
-| D-deferred-16 | How `Output.resized` learns how far up the region's first row can be (§5.6, D43): today it works the rows out from the `Region` alone, so a region the host scrolled into its scrollback, or one whose reflow left the cursor on the screen's last row (libghostty-vt then drops blank rows rather than scroll, and `resized` moves up too far, erasing a row of output), is out of its model, and the resize property discards both. The answer is likely the cursor's screen row passed in, from a cursor position report after the resize, with `resized` staying pure and clamping its move to it | M2.14's driver, which sends the cursor position report: then the property generates regions near the screen's bottom rather than discarding them |
+| D-deferred-16 | How `Output.resized` learns how far up the region's first row can be (§5.6, D43): today it works the rows out from the `Region` alone, so a region the host scrolled into its scrollback, or one whose reflow left the cursor on the screen's last row (libghostty-vt then drops blank rows rather than scroll, and `resized` moves up too far, erasing a row of output), is out of its model, and the resize property discards both. The answer is likely the cursor's screen row passed in, from a cursor position report after the resize, with `resized` staying pure and clamping its move to it. **Not taken in M2.14**: the report would hold every redraw after a resize for a round trip to the host, and the clamp would change nothing in the first case (`CUU` already stops at the screen's top, and the rows in the scrollback are out of reach either way); whether it fixes the second is not known. So the driver sends none | A row of output seen erased after a resize near the screen's bottom (M2.15's daily use, or a user): then the report is sent after a resize, and the property generates regions near the bottom rather than discarding them |
 
 ---
 

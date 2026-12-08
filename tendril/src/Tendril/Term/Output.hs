@@ -14,6 +14,9 @@ module Tendril.Term.Output
     Sync (..),
     frame,
 
+    -- * Commits
+    commit,
+
     -- * Resizes
     Reflow (..),
     resized,
@@ -93,7 +96,13 @@ data Sync = Synchronized | Unsynchronized
 -- another width or width mode is drawn whole, from where the region's rows
 -- were.
 frame :: Sync -> Word -> Grid -> Region -> (ByteString, Region)
-frame sync height g r = (toStrict bytes, r')
+frame sync height g r = (synchronized sync content, r')
+  where
+    (content, r') = frameBody sync height g r
+
+-- | A frame's bytes, not yet wrapped in synchronized output.
+frameBody :: Sync -> Word -> Grid -> Region -> (Builder, Region)
+frameBody sync height g r = (content, r')
   where
     top = scroll height r.top_ g
     w = window top (max 1 height) g
@@ -116,11 +125,60 @@ frame sync height g r = (toStrict bytes, r')
       | otherwise = "\ESC[?25l"
     reset = if isNothing r.shown_ then "\ESC[0m" <> osc8 Nothing else mempty
     content = reset <> (if hide then "\ESC[?25l" else mempty) <> drawn <> erased <> placed <> shows
-    bytes
-      | sync == Synchronized && not (LBS.null sent) = "\ESC[?2026h" <> sent <> "\ESC[?2026l"
-      | otherwise = sent
-    sent = B.toLazyByteString content
     r' = at'' {shown_ = Just w, top_ = top, visible = Just want}
+
+-- | Bytes in synchronized output (2026), if the host has it and there are
+-- any.
+synchronized :: Sync -> Builder -> ByteString
+synchronized sync content
+  | sync == Synchronized && not (LBS.null sent) = toStrict ("\ESC[?2026h" <> sent <> "\ESC[?2026l")
+  | otherwise = toStrict sent
+  where
+    sent = B.toLazyByteString content
+
+-- | Grids committed above the live region (DESIGN.md §5.6): the region
+-- erased, each grid's rows printed whole where it was, each row ended by a
+-- line break, so they go into the host's scrollback as output does and are
+-- never drawn again; then the live grid, if there is one, drawn whole below
+-- them as a 'frame' on a screen this many rows high draws it. This is
+-- reedline's external printer: output that arrives while the user types
+-- appears above the input, which stays where the user is looking. All of
+-- it is one write in synchronized output when the host has it; without it
+-- the cursor is hidden while it draws.
+--
+-- Each committed grid is laid out at the host's width. A commit taller than
+-- the screen scrolls its first rows into the host's scrollback, which is
+-- where committed rows belong.
+--
+-- >>> import Tendril.Render.Grid (Cell (..), Glyph (..), GridPos (..), grid)
+-- >>> import Tendril.Text.Units (offset)
+-- >>> import Tendril.Text.Width (WidthMode (..))
+-- >>> let line t = [Cell (Narrow (one c)) plain | c <- toString (t :: Text)]
+-- >>> let live = grid Clusters (offset 8) [line "> ab"] (Just (GridPos 0 (offset 4)))
+-- >>> let (_, r) = frame Synchronized 10 live region
+-- >>> fst (commit Unsynchronized 10 [grid Clusters (offset 8) [line "out"] Nothing] (Just live) r)
+-- "\ESC[?25l\r\ESC[J\ESC[0m\ESC]8;;\ESC\\out\ESC[K\r\n\ESC[0m\ESC]8;;\ESC\\> ab\ESC[K\ESC[?25h"
+commit :: Sync -> Word -> [Grid] -> Maybe Grid -> Region -> (ByteString, Region)
+commit sync height gs live r = (synchronized sync (hide <> erased <> printed <> drawn), r')
+  where
+    hiding = sync == Unsynchronized && r.visible /= Just False
+    hide = if hiding then "\ESC[?25l" else mempty
+    -- The region's rows go: from its first row down, or nothing if it has
+    -- drawn none. A fresh region's cursor is where the region starts.
+    erased
+      | isJust r.shown_ = fst (moveTo 0 0 r) <> "\ESC[J"
+      | otherwise = mempty
+    printed
+      | null gs = mempty
+      | otherwise = "\ESC[0m" <> osc8 Nothing <> foldMap (\g -> foldMap (\cs -> drawRow (fromOffset g.width) cs <> "\r\n") g.rows) gs
+    -- The live region starts again on the row after the commits, with
+    -- nothing drawn and the cursor hidden, if it was.
+    fresh = region {visible = if hiding then Just False else r.visible}
+    (drawn, r') = case live of
+      Just g -> frameBody sync height g fresh
+      Nothing
+        | hiding -> ("\ESC[?25h", fresh {visible = Just True})
+        | otherwise -> (mempty, fresh)
 
 -- | What the host does to the rows on its screen when it becomes narrower.
 data Reflow

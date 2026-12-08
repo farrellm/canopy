@@ -7,10 +7,12 @@ import Test.Tendril.Edit.KillRing qualified
 import Test.Tendril.Edit.Mode qualified
 import Test.Tendril.Edit.Undo qualified
 import Test.Tendril.Editor qualified
+import Test.Tendril.Effect qualified
 import Test.Tendril.Keymap qualified
 import Test.Tendril.Keymap.Emacs qualified
 import Test.Tendril.Render qualified
 import Test.Tendril.Render.Diff qualified
+import Test.Tendril.Run qualified
 import Test.Tendril.Term.Caps qualified
 import Test.Tendril.Term.Input qualified
 import Test.Tendril.Term.Roundtrip qualified
@@ -40,6 +42,7 @@ main =
         Test.Tendril.Edit.Mode.tests,
         Test.Tendril.Edit.Undo.tests,
         Test.Tendril.Editor.tests,
+        Test.Tendril.Effect.tests,
         Test.Tendril.Keymap.tests,
         Test.Tendril.Keymap.Emacs.tests,
         Test.Tendril.Term.Input.tests,
@@ -48,5 +51,6 @@ main =
         Test.Tendril.Term.Tty.tests,
         Test.Tendril.Render.tests,
         Test.Tendril.Render.Diff.tests,
-        Test.Tendril.Widget.tests
+        Test.Tendril.Widget.tests,
+        Test.Tendril.Run.tests
       ]

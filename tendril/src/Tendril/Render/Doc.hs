@@ -19,10 +19,14 @@ module Tendril.Render.Doc
     styled,
     text,
     cursorHere,
+    withoutCursor,
 
     -- * Boxes
     Box (..),
     Anchor (..),
+
+    -- * Surfaces
+    Surface (..),
   )
 where
 
@@ -100,3 +104,19 @@ text = styled plain
 -- | A line that is only the cursor.
 cursorHere :: Line
 cursorHere = Line [Cursor]
+
+-- | A line with its cursor taken out, if it has one.
+withoutCursor :: Line -> Line
+withoutCursor l = Line [i | i@(Run _ _) <- l.inlines]
+
+-- | What an application draws on the host (DESIGN.md §5.6): the live region,
+-- redrawn every frame, and documents committed above it, printed once into
+-- the host's scrollback and then forgotten. "Tendril.Term.Output"'s
+-- @commit@ draws one, laid out, and canopy's view returns one (§8.3).
+data Surface = Surface
+  { -- | The live region: the prompt, the input and its widgets.
+    live :: Doc,
+    -- | Output to print above it, oldest first.
+    commits :: [Doc]
+  }
+  deriving stock (Eq, Show)

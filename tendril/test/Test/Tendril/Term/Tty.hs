@@ -8,10 +8,8 @@ module Test.Tendril.Term.Tty (tests) where
 import Control.Concurrent (threadDelay)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Data.ByteString qualified as BS
-import Foreign.C.Types (CInt (..), CUShort (..))
 import System.Exit (ExitCode (..))
 import System.Posix.IO (closeFd)
-import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Process
   ( ProcessStatus (..),
     createProcessGroupFor,
@@ -23,7 +21,7 @@ import System.Posix.Process
   )
 import System.Posix.Signals (Handler (..), installHandler, raiseSignal, sigCONT, sigHUP, sigKILL, sigTERM, sigTSTP, signalProcess)
 import System.Posix.Signals.Exts (sigWINCH)
-import System.Posix.Terminal (TerminalMode (..), getTerminalAttributes, openPseudoTerminal, terminalMode)
+import System.Posix.Terminal (TerminalMode (..), getTerminalAttributes, terminalMode)
 import System.Posix.Types (Fd (..), ProcessID)
 import System.Timeout (timeout)
 import Tendril.Keymap (Key (..), key)
@@ -32,9 +30,7 @@ import Tendril.Term.Input (InputEvent (..), KeyEvent (..), Size (..), TerminalRe
 import Tendril.Term.Tty
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
-
-foreign import ccall unsafe "tendril_test_set_size"
-  c_set_size :: CInt -> CUShort -> CUShort -> CUShort -> CUShort -> IO CInt
+import Test.Tendril.Term.Pty (c_set_size, hostSend, tty, withPty)
 
 tests :: TestTree
 tests =
@@ -292,22 +288,6 @@ tests =
 -- shown.
 shown :: ByteString
 shown = "\ESC[?25h"
-
--- | A pseudo-terminal, master and slave, closed after.
-withPty :: (Fd -> Fd -> IO a) -> IO a
-withPty f = do
-  (m, s) <- openPseudoTerminal
-  f m s <* closeFd s <* closeFd m
-
--- | Both ends of a terminal on one descriptor.
-tty :: Fd -> Tty
-tty fd = Tty {input = fd, output = fd}
-
--- | Write bytes as the host, all of them.
-hostSend :: Fd -> ByteString -> IO ()
-hostSend fd bs = unless (BS.null bs) $ do
-  n <- fdWrite fd bs
-  hostSend fd (BS.drop (fromIntegral n) bs)
 
 -- | The modes raw mode turns off, whether each is on.
 modesOf :: Fd -> IO [Bool]

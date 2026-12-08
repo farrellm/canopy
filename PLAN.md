@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), and M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30). M2 has
-started: M2.1–M2.13 are done. Steps
+started: M2.1–M2.14 are done. Steps
 are numbered `M<n>.<k>`
 and are in dependency order within a milestone.
 
@@ -440,6 +440,23 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
   answering its requests through the effects, the completer on its own thread), `Surface` with
   `live`/`commits` (§5.6).
 - Test: a scripted completer that answers late.
+- `Tendril.Effect` has the three effects (D45, DESIGN.md §5.5, §5.8). `Completer`'s operations
+  (`Completions`, `Suggestion`) carry the request's revision, which the history completer passes to
+  its queries. `runCompleterFromHistory` completes the word at the cursor from the history's words
+  and hints the rest of the newest entry that starts with the text; `runHistoryFile` reads its file
+  once and appends each entry, one to a line with backslashes and line feeds escaped;
+  `runHistoryPure` is a list in shared state. `Tendril.Run`'s `runLineEditor` holds raw mode, the
+  probe's modes, an input thread (decoder and escape timeout), a completer thread (asking only the
+  newest request of each kind) and the `SIGWINCH` handler for its whole body, so keys typed ahead
+  are kept; the editor's thread steps a burst of events and draws one frame, behind a screen lock
+  so a commit may come from any thread. `Output` gains `commit` (erase the region, print above it,
+  draw it again, in one write), which also ends an input; `Tendril.Render.Doc` gains
+  `Surface`. M2.13's leftovers: a burst of `SIGWINCH` read together is one resize, and the host's
+  reflow is the `reflow` setting, `Rewraps` by default. The cursor position report is not sent:
+  D-deferred-16 is restated with a new trigger. `Test.Tendril.Run` drives sessions on a
+  pseudo-terminal, read back through a libghostty host: inputs and type-ahead, C-c and C-d,
+  history, commits during and between inputs, a resize, and the gated completer, whose late answer
+  is dropped once the text has moved on and taken while it has not. **Done.**
 
 ### M2.15 `tendril-demo`
 
