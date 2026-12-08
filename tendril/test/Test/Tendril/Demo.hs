@@ -1,12 +1,9 @@
--- | @tendril-demo@'s command line, validator and history directory
+-- | @tendril-demo@'s command line and validator
 -- ("Tendril.Demo", DESIGN.md §5.1).
 module Test.Tendril.Demo (tests) where
 
-import System.Directory (getTemporaryDirectory, removeFile)
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
-import System.IO (hClose, openTempFile)
-import Tendril.Demo (Options (..), brackets, parse, prepareHistory, usage)
+import Tendril.Demo (Options (..), brackets, parse, usage)
 import Tendril.Editor (Indent (..), Validity (..))
 import Tendril.Text.Buffer (fromText)
 import Test.Tasty (TestTree, testGroup)
@@ -36,16 +33,6 @@ tests =
         valid "f' (x" @?= Incomplete (Indent "  ")
         -- A string left open ends at its line's end.
         valid "s = \"(\nf(" @?= Incomplete (Indent "  "),
-      -- Regression 83 (§5.1): a history directory that could not be made
-      -- threw before the first prompt, though a history that cannot be
-      -- saved is kept in memory and ends nothing.
-      testCase "regression 83: a history directory that cannot be made does not throw" $ do
-        dir <- getTemporaryDirectory
-        (file, h) <- openTempFile dir "tendril-demo"
-        hClose h
-        -- A directory under a plain file cannot be made.
-        prepareHistory (file </> "state" </> "history")
-        removeFile file,
       testCase "the command line sets the history and the timer" $ do
         parse defaults ["--no-history", "--tick", "2"] @?= Right Options {historyPath = Nothing, tick = Just 2}
         parse defaults ["--history", "h"] @?= Right defaults {historyPath = Just "h"}

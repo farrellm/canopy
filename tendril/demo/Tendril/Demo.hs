@@ -1,19 +1,15 @@
--- | @tendril-demo@'s pure parts and its history directory, apart from its
+-- | @tendril-demo@'s pure parts, apart from its
 -- @Main@ so that @tendril-test@ can reach them (DESIGN.md §5.1, §11.1).
 module Tendril.Demo
   ( Options (..),
     parse,
     usage,
     brackets,
-    prepareHistory,
   )
 where
 
-import Control.Exception (IOException, try)
 import Data.Text qualified as T
-import System.Directory (createDirectoryIfMissing)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory)
 import Tendril qualified
 import Tendril.Editor (Indent (..), Validity (..))
 import Tendril.Text.Buffer (Buffer)
@@ -101,9 +97,3 @@ brackets b
       | c `elem` ("([{" :: String) = 1
       | c `elem` (")]}" :: String) = -1
       | otherwise = 0
-
--- | Make the history file's directory: the history keeps an entry it cannot
--- save in memory only, and never makes directories. One that cannot be
--- made is left to the history to fail on, so it never ends the program.
-prepareHistory :: FilePath -> IO ()
-prepareHistory = void . try @IOException . createDirectoryIfMissing True . takeDirectory

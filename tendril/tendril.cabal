@@ -82,6 +82,7 @@ library
     , directory ^>=1.3
     , effectful-core ^>=2.7.1
     , effectful-th ^>=1.0.0.4
+    , filepath ^>=1.5
     , stm ^>=2.5
     , text ^>=2.1
     , text-rope ^>=0.3
@@ -170,7 +171,6 @@ test-suite tendril-test
     , containers ^>=0.7
     , directory ^>=1.3
     , effectful-core ^>=2.7.1
-    , filepath ^>=1.5
     , ghostty-effectful
     , QuickCheck ^>=2.19
     , tasty ^>=1.5

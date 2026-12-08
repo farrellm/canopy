@@ -59,7 +59,8 @@ import Effectful (Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.State.Static.Shared qualified as Shared
 import Effectful.TH (makeEffect)
-import System.Directory (doesFileExist)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.FilePath (takeDirectory)
 import System.Posix.Files (ownerReadMode, ownerWriteMode, unionFileModes)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (..), closeFd, defaultFileFlags, openFd)
 import System.Posix.IO.ByteString (fdWrite)
@@ -230,9 +231,10 @@ runHistoryPure initial =
 -- one. An entry equal to the newest is not kept again. A file that does not
 -- exist, or cannot be read, is an empty history; one that does not exist is
 -- made when the first entry is kept, readable by its owner only, as a
--- shell's history is. An entry the file cannot take (its directory does not
--- exist, or is not writable) is kept in memory only: a history that cannot
--- be read or saved never ends an input.
+-- shell's history is, and so are the directories it is in. An entry the
+-- file cannot take (its directory cannot be made, or is not writable) is
+-- kept in memory only: a history that cannot be read or saved never ends an
+-- input.
 runHistoryFile :: (IOE :> es) => FilePath -> Eff (History : es) a -> Eff es a
 runHistoryFile path action = do
   exists <- liftIO (doesFileExist path)
@@ -245,7 +247,9 @@ runHistoryFile path action = do
     Recall q -> liftIO ((`recallFrom` q) <$> readIORef entries)
     Remember (HistoryEntry e) -> liftIO $ do
       kept <- atomicModifyIORef' entries (\es -> let es' = keep e es in (es', Seq.length es' /= Seq.length es))
-      when kept (void (try @IOException (appendTo path (encodeEntry e))))
+      when kept . void . try @IOException $ do
+        createDirectoryIfMissing True (takeDirectory path)
+        appendTo path (encodeEntry e)
 
 -- | Append bytes to a file, made readable and writable by its owner only if
 -- it does not exist.

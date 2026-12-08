@@ -19,7 +19,7 @@ import System.Directory (XdgDirectory (..), getXdgDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStr)
-import Tendril.Demo (Options (..), brackets, parse, prepareHistory)
+import Tendril.Demo (Options (..), brackets, parse)
 import Tendril.Editor (Plugins (..), defaultPlugins)
 import Tendril.Effect (LineEditor, PromptSpec (..), ReadResult (..), commit, readInput, runCompleterFromHistory, runHistoryFile, runHistoryPure)
 import Tendril.Render.Doc (Doc, doc, styled)
@@ -38,7 +38,6 @@ main = do
       hPutStr (if code == ExitSuccess then stdout else stderr) (toString message)
       exitWith code
     Right opts -> do
-      traverse_ prepareHistory opts.historyPath
       runEff . withHistory opts.historyPath . runCompleterFromHistory $
         runLineEditor defaultSettings {plugins = defaultPlugins {validate = const brackets}} $
           withTicker opts.tick session
