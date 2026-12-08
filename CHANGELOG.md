@@ -500,6 +500,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
     it said only if it ended normally, so a `receive` that threw hung the suite. The reader now says
     so however it ends, and its exception fails the test. No regression case: the fault was the
     test harness's own, and a case would need a pseudo-terminal whose read fails other than by EIO.
+  - A completion asked for stayed wanted after its text changed, and the completer thread, which
+    takes completions first, asked it, to have its answer dropped as stale, before the hint for the
+    text there now. The editor's thread now drops a request whose revision is no longer current
+    after each burst (DESIGN.md §5.8, D45; regression 79).
 
 ### M1: ghostty
 

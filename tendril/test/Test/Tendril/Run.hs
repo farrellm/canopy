@@ -103,6 +103,36 @@ tests =
               s.keys "\r"
         (r, _) <- session (gated asked answer) script (readInput prompt)
         r @?= Submitted "abzzz",
+      -- Regression 79 (DESIGN.md §5.8, D45): a completion asked for stayed
+      -- wanted after its text changed, and the completer, taking completions
+      -- first, answered it, to be dropped, before the hint for the text there.
+      testCase "regression 79: a completion for a text since changed is never asked" $ do
+        asked <- newEmptyMVar
+        release <- newEmptyMVar
+        calls <- newIORef []
+        let note :: (IOE :> es) => Text -> Eff es ()
+            note c = Effectful.liftIO (atomicModifyIORef' calls (\cs -> (cs <> [c], ())))
+            completer :: (IOE :> es) => Eff (Completer : es) a -> Eff es a
+            completer = interpret $ \_ -> \case
+              Completions _ b at -> do
+                note ("completions " <> toText b)
+                pure (CompletionList (range at at) [])
+              Suggestion _ b -> do
+                note ("hint " <> toText b)
+                when (toText b == "a") $ Effectful.liftIO (putMVar asked () >> takeMVar release)
+                pure Nothing
+            script s = do
+              s.keys "a"
+              takeMVar asked
+              s.keys "\tb"
+              s.waitFor (elem "> ab")
+              threadDelay 100_000
+              putMVar release ()
+              threadDelay 200_000
+              s.keys "\r"
+        (r, _) <- session completer script (readInput prompt)
+        r @?= Submitted "ab"
+        readIORef calls >>= (@?= ["hint a", "hint ab"]),
       testCase "made narrower, the input is drawn again at the new width, with nothing left over" $ do
         cut <- newIORef 0
         let script s = do

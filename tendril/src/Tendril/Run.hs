@@ -219,7 +219,8 @@ inputThread d = go
       go dec'
 
 -- | Answer the completer's requests, the newest of each kind, completions
--- first. An answer that fails is no answer; the editor goes on without it.
+-- first; the editor's thread drops one whose text has since changed. An
+-- answer that fails is no answer; the editor goes on without it.
 completerThread :: (Completer :> es) => Driver -> (forall r. Eff es r -> IO r) -> IO ()
 completerThread d unlift = forever $ do
   ask <- atomically $ do
@@ -255,6 +256,14 @@ readInput d th = do
       burst s evs
     burst s = \case
       [] -> do
+        -- A request for a text since changed is not asked: its answer
+        -- would be dropped as stale, and a slow completer would answer it
+        -- before the request for the text there now.
+        liftIO . atomically . modifyTVar' d.wanted $ \w ->
+          w
+            { wantedCompletion = mfilter (\(rev, _, _) -> rev == s.revision) w.wantedCompletion,
+              wantedHint = mfilter ((== s.revision) . fst) w.wantedHint
+            }
         liftIO (showLive d th s)
         waitFor s
       e : es -> case e of
