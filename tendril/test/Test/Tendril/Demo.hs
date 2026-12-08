@@ -27,6 +27,15 @@ tests =
         valid ") (" @?= Incomplete (Indent "  ")
         valid "x) (y" @?= Incomplete (Indent "  ")
         valid "]]" @?= Complete,
+      -- Regression 87 (§5.1): brackets in a string or a character literal
+      -- were counted, so Enter on print("(") went on to a new line.
+      testCase "regression 87: brackets in a string or a character literal are not counted" $ do
+        valid "print(\"(\")" @?= Complete
+        valid "f(\"a \\\" ( b\"" @?= Incomplete (Indent "  ")
+        valid "elem '(' xs && x == '\\''" @?= Complete
+        valid "f' (x" @?= Incomplete (Indent "  ")
+        -- A string left open ends at its line's end.
+        valid "s = \"(\nf(" @?= Incomplete (Indent "  "),
       -- Regression 83 (§5.1): a history directory that could not be made
       -- threw before the first prompt, though a history that cannot be
       -- saved is kept in memory and ends nothing.

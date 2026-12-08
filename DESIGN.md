@@ -1000,9 +1000,9 @@ knowing either exists.
 (`$XDG_STATE_HOME/tendril/history` by default), completion and hints from the history (§5.5), each
 input printed back below it as its prompt's `afterSubmit` (D46), and an optional timer that commits
 while the user types, which is the external printer of §5.8. Its one plug-in of its own is a
-validator by brackets: an input with an unclosed bracket, or whose last line ends in a backslash, is
-`Incomplete`, so Enter starts a line. The demo makes the history file's directory; `runHistoryFile`
-does not.
+validator by brackets: an input with an unclosed bracket outside its strings and character literals,
+or whose last line ends in a backslash, is `Incomplete`, so Enter starts a line. The demo makes the
+history file's directory; `runHistoryFile` does not.
 
 ### 5.2 Layers
 

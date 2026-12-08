@@ -541,6 +541,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
     screen lock, and the demo echoes through it (DESIGN.md §5.8, D46). `PromptSpec` is a record of
     two fields, and `promptSpec` builds one that prints nothing. Regression 86 shows the echo drawn
     with its input; the window itself, between two draws, is one a test cannot arrange (§11.1).
+  - The validator counted brackets in strings and character literals, so Enter on `print("(")`
+    went on to a new line. It skips a double-quoted string, which ends at its closing quote or its
+    line's end, and a character literal (`'('`, `'\''`), and takes a prime (`f' (x`) as no quote
+    (DESIGN.md §5.1; regression 87).
 
 ### M1: ghostty
 

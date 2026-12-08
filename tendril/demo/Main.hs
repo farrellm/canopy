@@ -5,10 +5,10 @@
 -- line above the input while it is being edited, to show output arriving
 -- while the user types (§5.8's 'Tendril.Effect.commit').
 --
--- An input whose brackets are not closed, or whose last line ends in a
--- backslash, goes on to a new line on Enter; M-Enter, S-Enter and C-j
--- always do. C-c throws the input away and C-d on an empty input ends the
--- program.
+-- An input whose brackets are not closed (outside its strings and character
+-- literals), or whose last line ends in a backslash, goes on to a new line
+-- on Enter; M-Enter, S-Enter and C-j always do. C-c throws the input away
+-- and C-d on an empty input ends the program.
 module Main (main) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)

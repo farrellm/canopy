@@ -54,8 +54,9 @@ usage =
       "",
       "A readline: Emacs keys, history (C-r searches it), completion of words",
       "from it (Tab) and hints of whole inputs (C-f or Right takes one).",
-      "Enter goes on to a new line while a bracket is open or the line ends",
-      "in a backslash. C-c clears the input; C-d on an empty input quits.",
+      "Enter goes on to a new line while a bracket outside quotes is open or",
+      "the line ends in a backslash. C-c clears the input; C-d on an empty",
+      "input quits.",
       "",
       "  --history FILE   keep the history in FILE",
       "                   (default: $XDG_STATE_HOME/tendril/history)",
@@ -67,7 +68,13 @@ usage =
 -- closed, or its last line ends in a backslash, and the next line is
 -- indented by two columns for each bracket open. A closing bracket with no
 -- opening one is left to whatever reads the input, so it closes nothing
--- opened after it. Brackets are counted wherever they are, quotes included.
+-- opened after it.
+--
+-- Brackets in a string or a character literal are not counted. A string is
+-- double-quoted, its backslash escaping the next character, and ends at its
+-- closing quote or its line's end; a character literal is one character, or
+-- an escape, between single quotes (@'('@, @'\\''@), so a quote that is a
+-- prime (@f' (x@) starts nothing.
 brackets :: Buffer -> Validity
 brackets b
   | open > 0 = Incomplete (Indent (T.replicate (2 * open) " "))
@@ -75,11 +82,25 @@ brackets b
   | otherwise = Complete
   where
     t = toText b
-    open = foldl' (\n c -> max 0 (n + depth c)) 0 (toString t)
+    open = count 0 (toString t)
+    count :: Int -> String -> Int
+    count n = \case
+      [] -> n
+      '"' : cs -> count n (string cs)
+      '\'' : '\\' : _ : '\'' : cs -> count n cs
+      '\'' : c : '\'' : cs | c /= '\\' -> count n cs
+      c : cs -> count (max 0 (n + depth c)) cs
+    -- The rest of the input after a string's opening quote.
+    string = \case
+      '\\' : c : cs | c /= '\n' -> string cs
+      '"' : cs -> cs
+      cs@('\n' : _) -> cs
+      _ : cs -> string cs
+      [] -> []
     depth c
       | c `elem` ("([{" :: String) = 1
       | c `elem` (")]}" :: String) = -1
-      | otherwise = 0 :: Int
+      | otherwise = 0
 
 -- | Make the history file's directory: the history keeps an entry it cannot
 -- save in memory only, and never makes directories. One that cannot be
