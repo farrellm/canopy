@@ -12,10 +12,9 @@
 module Main (main) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, bracket, try)
 import Data.Text qualified as T
 import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), runEff, withEffToIO, (:>))
-import Effectful.Exception (bracket)
 import System.Directory (XdgDirectory (..), getXdgDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -52,9 +51,8 @@ main = do
 session :: (LineEditor :> es) => Eff es ()
 session =
   readInput PromptSpec {prompt = textPrompt plain {bold = True, foreground = Palette 2} "tendril> ", afterSubmit = Just . echo} >>= \case
-    Submitted _ -> session
-    Interrupted -> session
     Eof -> pass
+    _ -> session
 
 -- | An input printed back, below where it was read: in the same write as
 -- the input, so the timer's lines never come between them (D46).
@@ -66,8 +64,9 @@ echo t = doc [styled plain {faint = True} ("=> " <> l) | l <- T.splitOn "\n" t]
 withTicker :: (IOE :> es, LineEditor :> es) => Maybe Int -> Eff es a -> Eff es a
 withTicker Nothing body = body
 withTicker (Just secs) body = withEffToIO (ConcUnlift Persistent Unlimited) $ \unlift -> do
-  let ticker n = do
+  let ticker :: Int -> IO ()
+      ticker n = do
         threadDelay (secs * 1_000_000)
-        unlift (commit (doc [styled plain {foreground = Palette 4} ("tick " <> show @Text n)]))
-        ticker (n + 1 :: Int)
-  unlift $ bracket (liftIO (forkIO (ticker 1))) (liftIO . killThread) (const body)
+        unlift (commit (doc [styled plain {foreground = Palette 4} ("tick " <> show n)]))
+        ticker (n + 1)
+  bracket (forkIO (ticker 1)) killThread (const (unlift body))
