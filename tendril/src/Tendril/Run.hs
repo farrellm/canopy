@@ -325,15 +325,21 @@ readInput d th = do
 showLive :: Driver -> Theme -> EditorState Void -> IO ()
 showLive d th s = draw d $ \sc -> frameLive d sc {live = Just (view d.mode d.settings.plugins th s)}
 
--- | Change the screen and write what that takes, under the lock. If the
--- bytes cannot be written (the program is stopped, or the terminal is
--- gone), the region is taken to have nothing drawn, and the next frame
--- draws whole. A terminal that is gone is the input thread's to report, so
--- its write's error is not thrown here.
+-- | Change the screen and write what that takes, under the lock. The
+-- terminal's size is read first, and a new one taken ('resizeScreen'), so
+-- that a draw from any thread (a commit) is at the width the host has now,
+-- even before the editor's thread has seen the resize. If the bytes cannot
+-- be written (the program is stopped, or the terminal is gone), the region
+-- is taken to have nothing drawn, and the next frame draws whole. A
+-- terminal that is gone is the input thread's to report, so its write's
+-- error is not thrown here.
 draw :: Driver -> (Screen -> (ByteString, Screen)) -> IO ()
-draw d f = modifyMVar_ d.screen $ \sc -> do
-  let (bs, sc') = f sc
-  ok <- if BS.null bs then pure True else fromRight False <$> try @IOException (write d.raw bs)
+draw d f = modifyMVar_ d.screen $ \sc0 -> do
+  sz <- size d.settings.tty
+  let (gone, sc) = maybe ("", sc0) (resizeScreen d sc0) sz
+      (bs, sc') = f sc
+      out = gone <> bs
+  ok <- if BS.null out then pure True else fromRight False <$> try @IOException (write d.raw out)
   pure (if ok then sc' else sc' {drawn = region})
 
 -- | A document laid out at the screen's width.
@@ -365,10 +371,9 @@ redrawLive d = draw d $ \sc -> case sc.live of
 -- | The host is this size now. A new width returns to the live region's
 -- first row, wherever the host's reflow put it, so that the next frame
 -- draws whole; a new height only changes the window the next frame draws.
--- It does not draw: 'readInput' draws a frame after each burst. A size of
--- 0 is one the terminal does not say, and keeps the one before.
-resizeTo :: Driver -> Size -> IO ()
-resizeTo d sz = draw d $ \sc ->
+-- A size of 0 is one the terminal does not say, and keeps the one before.
+resizeScreen :: Driver -> Screen -> Size -> (ByteString, Screen)
+resizeScreen d sc sz =
   let sc' = sc {wide = known sc.wide sz.columns, high = known sc.high sz.rows}
    in case sc.live of
         Just _
@@ -377,9 +382,15 @@ resizeTo d sz = draw d $ \sc ->
                in (gone, sc' {drawn = r})
         _ -> ("", sc')
 
--- | Read the terminal's size, and take it ('resizeTo') if it says one.
+-- | Take a size the host reported in band ('resizeScreen'). It does not
+-- draw: 'readInput' draws a frame after each burst.
+resizeTo :: Driver -> Size -> IO ()
+resizeTo d sz = draw d (\sc -> resizeScreen d sc sz)
+
+-- | Read the terminal's size, and take it if it says one: 'draw' does, with
+-- nothing else to draw.
 resizeFromTty :: Driver -> IO ()
-resizeFromTty d = size d.settings.tty >>= traverse_ (resizeTo d)
+resizeFromTty d = draw d ("",)
 
 -- | A width or height the terminal reports, or this one where it reports 0,
 -- as a pseudo-terminal nobody has sized does.

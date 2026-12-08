@@ -148,7 +148,34 @@ tests =
         r @?= Submitted "abcdefghij"
         n <- readIORef cut
         h <- hostResized CodePoints 80 24 (BS.take n out) 6 (BS.drop n out)
-        T.lines (T.stripEnd h.text) @?= ["> abcd", "efghij"]
+        T.lines (T.stripEnd h.text) @?= ["> abcd", "efghij"],
+      -- Regression 80 (DESIGN.md §5.8, D43): a commit drew at the width the
+      -- editor's thread had last seen, so one made after the host narrowed
+      -- but before the resize was read erased from where the region's first
+      -- row had been, not where the host's reflow put it. The size is set
+      -- here with no SIGWINCH, so only the commit can see it.
+      testCase "regression 80: a commit after a resize the editor has not seen is drawn at the new width" $ do
+        cut <- newIORef 0
+        go <- newEmptyMVar
+        let body :: (IOE :> es, LineEditor :> es) => Eff es ReadResult
+            body = do
+              withEffToIO (ConcUnlift Persistent (Limited 1)) $ \u ->
+                void (forkIO (takeMVar go >> u (commit (doc [Doc.text "out"]))))
+              readInput prompt
+            script s = do
+              s.keys "abcdefghij"
+              s.waitFor (elem "> abcdefghij")
+              threadDelay 100_000
+              writeIORef cut . BS.length =<< s.output
+              void (c_set_size (let Fd fd = s.slave in fd) 24 6 0 0)
+              putMVar go ()
+              threadDelay 200_000
+              s.keys "\r"
+        (r, out) <- session runNoCompleter script body
+        r @?= Submitted "abcdefghij"
+        n <- readIORef cut
+        h <- hostResized CodePoints 80 24 (BS.take n out) 6 (BS.drop n out)
+        T.lines (T.stripEnd h.text) @?= ["out", "> abcd", "efghij"]
     ]
   where
     prompt = PromptSpec (textPrompt plain "> ")

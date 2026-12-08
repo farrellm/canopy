@@ -504,6 +504,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
     takes completions first, asked it, to have its answer dropped as stale, before the hint for the
     text there now. The editor's thread now drops a request whose revision is no longer current
     after each burst (DESIGN.md §5.8, D45; regression 79).
+  - A commit drew at the width the editor's thread had last read, so one from another thread after
+    the host narrowed, but before the editor's thread read the resize, erased from where the
+    region's first row had been rather than where the host's reflow put it, leaving rows of the old
+    input on the screen. Every draw now reads the size under the screen lock and takes a new one
+    first (DESIGN.md §5.8, D43, D45; regression 80).
 
 ### M1: ghostty
 
