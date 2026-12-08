@@ -52,10 +52,11 @@ where
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (modifyMVar_)
 import Control.Concurrent.STM (TQueue, flushTQueue, newTQueueIO, readTQueue, retry, unGetTQueue, writeTQueue)
-import Control.Exception (IOException, SomeAsyncException, bracket, throwIO, try)
+import Control.Exception (IOException, SomeAsyncException, bracket, mask_, throwIO, try)
 import Data.ByteString qualified as BS
 import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), withEffToIO, (:>))
 import Effectful.Dispatch.Dynamic (interpret)
+import Effectful.Exception (onException)
 import GHC.Clock (getMonotonicTimeNSec)
 import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Plugins (..), Request (..), Revision, Time, Validity (..), defaultPlugins, editor, millis, step)
 import Tendril.Editor.View (Theme (..), defaultTheme, submitted, view)
@@ -152,7 +153,10 @@ data Driver = Driver
     wanted :: TVar Wanted,
     screen :: MVar Screen,
     -- | the editor between inputs
-    editorState :: IORef (EditorState Void)
+    editorState :: IORef (EditorState Void),
+    -- | the input being read: the editor as of the events not yet stepped,
+    -- and those events, for an interrupted read to put back
+    reading :: IORef (Maybe (EditorState Void, [Event]))
   }
 
 -- | Run the line editor on the terminal the settings name, answering its
@@ -171,6 +175,7 @@ runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unli
   sz <- size cfg.tty
   screen <- newMVar Screen {drawn = region, live = Nothing, wide = maybe 80 (known 80 . (.columns)) sz, high = maybe 24 (known 24 . (.rows)) sz}
   editorState <- newIORef cfg.initial
+  reading <- newIORef Nothing
   resume <- newIORef pass
   withRaw cfg.tty (join (readIORef resume)) $ \raw -> do
     (caps, early, dec) <- probe raw cfg.probeTimeout decoder
@@ -184,7 +189,8 @@ runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unli
               events,
               wanted,
               screen,
-              editorState
+              editorState,
+              reading
             }
     writeIORef resume (resumed d)
     t0 <- now
@@ -242,19 +248,27 @@ completerThread d unlift = forever $ do
 -- * Reading an input
 
 -- | Read one input: the events a burst at a time, each stepped through the
--- editor and its requests answered, then one frame.
+-- editor and its requests answered, then one frame. A read an exception
+-- ends ('interrupted') erases its input and leaves it to the next read.
 readInput :: (IOE :> es, History :> es) => Driver -> Theme -> Eff es ReadResult
 readInput d th = do
   liftIO (resizeFromTty d)
   s0 <- readIORef d.editorState
-  liftIO (showLive d th s0)
-  waitFor s0
+  writeIORef d.reading (Just (s0, []))
+  (liftIO (showLive d th s0) >> waitFor s0) `onException` liftIO (interrupted d)
   where
     p = d.settings.plugins
+    -- The events taken are recorded before an exception can come between,
+    -- so an interrupted read puts them back.
     waitFor s = do
-      evs <- liftIO (atomically ((:) <$> readTQueue d.events <*> flushTQueue d.events))
+      evs <- liftIO . mask_ $ do
+        evs <- atomically ((:) <$> readTQueue d.events <*> flushTQueue d.events)
+        evs <$ writeIORef d.reading (Just (s, evs))
       burst s evs
-    burst s = \case
+    -- Each event is recorded as not yet stepped until the next is reached,
+    -- so one an exception interrupts is stepped again by the next read.
+    burst s evs = writeIORef d.reading (Just (s, evs)) >> burstOf s evs
+    burstOf s = \case
       [] -> do
         -- A request for a text since changed is not asked: its answer
         -- would be dropped as stale, and a slow completer would answer it
@@ -306,7 +320,8 @@ readInput d th = do
       requests before s' (more <> rs') es
     -- The input is done: drawn as it was, the region released, and the
     -- events not yet stepped put back for the next input.
-    finish before s result es = liftIO $ do
+    finish before s result es = liftIO . mask_ $ do
+      writeIORef d.reading Nothing
       writeIORef d.editorState s
       atomically $ do
         traverse_ (unGetTQueue d.events) (reverse es)
@@ -318,6 +333,26 @@ readInput d th = do
         let (bs, r) = Output.commit d.sync sc.high [lay d sc (submitted d.mode p th before)] Nothing sc.drawn
          in (bs, sc {drawn = r, live = Nothing})
       pure result
+
+-- | A read an exception ended: the editor as of the events it had not
+-- stepped, and those events, are put back for the next read, and the live
+-- region is erased, leaving the cursor where it started, so that a commit
+-- meanwhile prints there and the next read draws the input below it.
+interrupted :: Driver -> IO ()
+interrupted d = mask_ $ do
+  readIORef d.reading
+    >>= traverse_
+      ( \(s, es) -> do
+          writeIORef d.editorState s
+          atomically (traverse_ (unGetTQueue d.events) (reverse es))
+      )
+  writeIORef d.reading Nothing
+  atomically (writeTVar d.wanted (Wanted Nothing Nothing))
+  draw d $ \sc -> case sc.live of
+    Nothing -> ("", sc)
+    Just _ ->
+      let (bs, r) = Output.commit d.sync sc.high [] Nothing sc.drawn
+       in (bs, sc {drawn = r, live = Nothing})
 
 -- * The screen
 

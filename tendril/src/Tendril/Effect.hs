@@ -91,7 +91,10 @@ data ReadResult
 
 -- | The line editor.
 data LineEditor :: Effect where
-  -- | Read one input, which may be many lines, with this prompt.
+  -- | Read one input, which may be many lines, with this prompt. A read
+  -- an exception ends (a 'System.Timeout.timeout') erases what it drew,
+  -- and the next read goes on with the input as it was and the keys it had
+  -- not read.
   ReadInput :: PromptSpec -> LineEditor m ReadResult
   -- | Print a document above the input being edited, into the host's
   -- scrollback, or where the cursor is when none is: output that arrives

@@ -133,6 +133,24 @@ tests =
         (r, _) <- session completer script (readInput prompt)
         r @?= Submitted "ab"
         readIORef calls >>= (@?= ["hint a", "hint ab"]),
+      -- Regression 81 (DESIGN.md §5.8): a read an exception ended left its
+      -- region drawn and its state unsaved, so a commit printed above an
+      -- input nobody was reading, and the next read started empty.
+      testCase "regression 81: a read a timeout ends erases its input, and the next goes on with it" $ do
+        let body :: (IOE :> es, LineEditor :> es) => Eff es (Maybe ReadResult, ReadResult)
+            body = do
+              timedOut <- withEffToIO SeqUnlift $ \u -> timeout 1_000_000 (u (readInput prompt))
+              commit (doc [Doc.text "output"])
+              (timedOut,) <$> readInput prompt
+            script :: Host' -> IO ()
+            script s = do
+              s.keys "ab"
+              s.waitFor (elem "> ab")
+              s.waitFor (\ls -> take 2 ls == ["output", "> ab"])
+              s.keys "c\r"
+        (rs, out) <- session runNoCompleter script body
+        rs @?= (Nothing, Submitted "abc")
+        screenOf out >>= (@?= ["output", "> abc"]),
       testCase "made narrower, the input is drawn again at the new width, with nothing left over" $ do
         cut <- newIORef 0
         let script s = do

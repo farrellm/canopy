@@ -1700,7 +1700,11 @@ the probe's modes and three threads last as long as `runLineEditor`'s body, not 
   at the new width, from where the host's reflow put the region (D43). That is one `ioctl` a draw.
 - **The input ends** drawn as it was submitted, highlighted, without its cursor, hint, menu or
   message, and `release`d; the editor's state goes on to the next input, with its kill ring and
-  registers.
+  registers. **A read an exception ends** (a `timeout`, a cancelled thread) erases the live region,
+  leaving the cursor at its first row, and puts back the editor's state and the events it had not
+  stepped, so the next read goes on with the input as it was. An event the exception interrupted
+  is stepped again; a `Record` it repeats is the newest entry, which the history does not keep
+  twice.
 
 Standalone there is no application command (`RunApp`; the keymap is a `Keymap Void m`) and no
 external editor (`EditExternally` is not answered, M6.13).

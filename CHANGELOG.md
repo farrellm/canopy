@@ -509,6 +509,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
     region's first row had been rather than where the host's reflow put it, leaving rows of the old
     input on the screen. Every draw now reads the size under the screen lock and takes a new one
     first (DESIGN.md §5.8, D43, D45; regression 80).
+  - A `readInput` an exception ended (a `timeout`) left its input drawn and its state unsaved, so
+    a commit printed above an input nobody was reading, and the next read started empty, without
+    the keys the first had taken. It now erases its region and puts back the editor's state and the
+    events it had not stepped (DESIGN.md §5.8; regression 81).
 
 ### M1: ghostty
 
