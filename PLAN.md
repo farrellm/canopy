@@ -463,15 +463,15 @@ Exit: decoder roundtrip and render-diff properties pass; `tendril-demo` usable a
 - A usable readline: Emacs keys, history file, word completion, ghost hints, commits from a timer to
   show the external printer.
 - Manual check written up in the CR: used as a daily readline. **M2 exit.**
-- `tendril/demo/Main.hs`, over `runLineEditor` with `runCompleterFromHistory` and
-  `runHistoryFile`: the history in `$XDG_STATE_HOME/tendril/history` (`--history FILE`,
-  `--no-history`), each input committed back as `=> …`, and `--tick SECONDS` committing from a
-  timer thread. Its validator makes an input with an unclosed bracket, or a last line ending in a
-  backslash, `Incomplete`, so Enter continues it, indented two columns a bracket (DESIGN.md §5.1).
-  The manual check drove it on a pseudo-terminal: hints taken with Right, Tab's lone completion,
-  C-r with Escape back to the input, continued lines, C-c, a resize narrower with wrapping, Up
-  recalling a multi-line entry, C-d, and the file's escaped entries and 0600 mode. Daily use is the
-  reviewer's to confirm. **Done; M2 complete.**
+- `tendril/demo/Main.hs` (its command line and validator in `Tendril.Demo`), over `runLineEditor`
+  with `runCompleterFromHistory` and `runHistoryFile`: the history in
+  `$XDG_STATE_HOME/tendril/history` (`--history FILE`, `--no-history`), each input committed back as
+  `=> …`, and `--tick SECONDS` committing from a timer thread. Its validator makes an input with an
+  unclosed bracket, or a last line ending in a backslash, `Incomplete`, so Enter continues it,
+  indented two columns a bracket (DESIGN.md §5.1). The manual check drove it on a pseudo-terminal:
+  hints taken with Right, Tab's lone completion, C-r with Escape back to the input, continued lines,
+  C-c, a resize narrower with wrapping, Up recalling a multi-line entry, C-d, and the file's escaped
+  entries and 0600 mode. Daily use is the reviewer's to confirm. **Done; M2 complete.**
 
 ---
 

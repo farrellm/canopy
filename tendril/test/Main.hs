@@ -2,6 +2,7 @@ module Main (main) where
 
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tendril qualified
+import Test.Tendril.Demo qualified
 import Test.Tendril.Edit.Command qualified
 import Test.Tendril.Edit.KillRing qualified
 import Test.Tendril.Edit.Mode qualified
@@ -52,5 +53,6 @@ main =
         Test.Tendril.Render.tests,
         Test.Tendril.Render.Diff.tests,
         Test.Tendril.Widget.tests,
-        Test.Tendril.Run.tests
+        Test.Tendril.Run.tests,
+        Test.Tendril.Demo.tests
       ]

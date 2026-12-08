@@ -518,8 +518,23 @@ Written as changes land, not at release (DESIGN.md §2.9).
   completion and hints from it, each input printed back above the next, and `--tick SECONDS`, a
   timer that commits a line from another thread while an input is edited. Its validator goes on to
   a new line while a bracket is open or the last line ends in a backslash, indented two columns a
-  bracket. The executable depends on `directory`, `effectful-core`, `filepath` and `text`. M2's
-  exit.
+  bracket. The executable depends on `directory` (1.3.7 or later, for `XdgState`),
+  `effectful-core`, `filepath` and `text`. Its command line, validator and history directory are
+  `Tendril.Demo`, in `demo/`, which `tendril-test` also builds. M2's exit.
+- Fixed in review of M2.15's demo (PR #52), each with a numbered regression case but the last:
+  - The validator clamped its bracket count at zero only at the end, so a closing bracket with
+    nothing open closed one opened after it, and Enter submitted `) (`. It clamps at every
+    character (regression 82).
+  - A history directory that could not be made (`--history /root/x/h`) threw before the first
+    prompt. It is left to the history, which keeps what it cannot save in memory (regression 83).
+    A home `getXdgDirectory` cannot find leaves the history in memory only, too; no case covers
+    that, since it would mean unsetting the test process's `HOME`.
+  - A `--tick` whose microseconds overflowed an `Int` was taken, and the timer printed with a
+    wrapped delay. It is refused (regression 84).
+  - `--help` and `--version` were answered only as the last argument. They are answered wherever
+    they come (regression 85).
+  - The demo's `directory` bound allowed versions before `XdgState` (1.3.7). No regression case:
+    a test cannot pick the solver's version.
 
 ### M1: ghostty
 
