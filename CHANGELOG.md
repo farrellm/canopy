@@ -496,6 +496,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
     read what was typed. It is now made 0600, as a shell's is (regression 78).
   - `Tendril.Effect`'s header said the history is called only on the editor's thread, but
     `runCompleterFromHistory` calls it from the completer's, so a history's state is shared state.
+  - `Test.Tendril.Run`'s session waited for its pseudo-terminal reader to say it was done, which
+    it said only if it ended normally, so a `receive` that threw hung the suite. The reader now says
+    so however it ends, and its exception fails the test. No regression case: the fault was the
+    test harness's own, and a case would need a pseudo-terminal whose read fails other than by EIO.
 
 ### M1: ghostty
 

@@ -6,7 +6,7 @@
 -- keys.
 module Test.Tendril.Run (tests) where
 
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkFinally, forkIO, threadDelay)
 import Control.Exception (finally, throwIO, try)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
@@ -150,13 +150,15 @@ session completer script body = withPty $ \master slave -> do
   out <- newIORef ""
   stop <- newIORef False
   readerDone <- newEmptyMVar
+  -- The collector says it is done however it ends, so a receive that
+  -- throws fails the test rather than hang its cleanup.
   let collect =
         readIORef stop >>= \case
-          True -> putMVar readerDone ()
+          True -> pass
           False ->
             receive (Pty.tty master) (Just 20_000) >>= \case
               Bytes bs -> atomicModifyIORef' out (\o -> (o <> bs, ())) >> collect
-              Closed -> putMVar readerDone ()
+              Closed -> pass
               Quiet -> collect
       settings = defaultSettings {tty = Pty.tty slave, probeTimeout = 100_000}
       h =
@@ -174,10 +176,10 @@ session completer script body = withPty $ \master slave -> do
             output = readIORef out,
             slave
           }
-  _ <- forkIO collect
+  _ <- forkFinally collect (putMVar readerDone)
   result <- newEmptyMVar
   _ <- forkIO (try @SomeException (runEff (fst <$> runHistoryPure [] (completer (runLineEditor settings body)))) >>= putMVar result)
-  flip finally (writeIORef stop True >> takeMVar readerDone) $ do
+  flip finally (writeIORef stop True >> takeMVar readerDone >>= either throwIO pure) $ do
     -- The driver is up once it has drawn its first prompt.
     h.waitFor (any (">" `T.isPrefixOf`))
     script h
