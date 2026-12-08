@@ -6,6 +6,7 @@ import Data.Text qualified as T
 import Effectful (runEff, runPureEff)
 import System.Directory (getTemporaryDirectory, removeFile)
 import System.IO (hClose, openTempFile)
+import System.Posix.Files (accessModes, fileMode, getFileStatus, intersectFileModes, nullFileMode, ownerReadMode, ownerWriteMode, setFileMode, unionFileModes)
 import Tendril.Editor (Candidate (..), CompletionList (..), EditorState, HistoryEntry (..), HistoryQuery (..), Revision, editor)
 import Tendril.Effect
 import Tendril.Keymap.Emacs (emacs)
@@ -49,6 +50,32 @@ tests =
         removeFile path
         found @?= map HistoryEntry ["three", "two\nlines", "one"]
         bytes @?= "one\ntwo\\nlines\nthree\n",
+      -- Regression 77 (DESIGN.md §5.5): runHistoryFile read the file
+      -- unguarded, so one that existed but could not be read ended the
+      -- program before its first input.
+      testCase "regression 77: a history file that cannot be read is an empty history" $ do
+        dir <- getTemporaryDirectory
+        (path, h) <- openTempFile dir "tendril-history"
+        hClose h
+        writeFileBS path "old\n"
+        setFileMode path nullFileMode
+        found <- runEff . runHistoryFile path $ do
+          remember (HistoryEntry "new")
+          recall (query "" 0 10)
+        removeFile path
+        found @?= [HistoryEntry "new"],
+      -- Regression 78 (DESIGN.md §5.5): a history file was made with the
+      -- umask's mode, 0644 under the usual one, so others could read what
+      -- was typed.
+      testCase "regression 78: a history file is made readable by its owner only" $ do
+        dir <- getTemporaryDirectory
+        (path, h) <- openTempFile dir "tendril-history"
+        hClose h
+        removeFile path
+        runEff . runHistoryFile path $ remember (HistoryEntry "secret")
+        mode <- fileMode <$> getFileStatus path
+        removeFile path
+        intersectFileModes mode accessModes @?= unionFileModes ownerReadMode ownerWriteMode,
       testCase "a history file that cannot be written keeps its entries in memory" $ do
         dir <- getTemporaryDirectory
         (missing, h) <- openTempFile dir "tendril-history-dir"

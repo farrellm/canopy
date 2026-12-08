@@ -490,6 +490,12 @@ Written as changes land, not at release (DESIGN.md §2.9).
   `Test.Tendril.Effect` and `Test.Tendril.Run`, which drives sessions on a pseudo-terminal,
   including a completer that answers late. DESIGN.md's D-deferred-16 is restated: the driver sends
   no cursor position report after a resize.
+  - `runHistoryFile` read its file unguarded, so a history file that existed but could not be read
+    ended the program before its first input. It is now an empty history (regression 77).
+  - A history file `runHistoryFile` made had the umask's mode, usually 0644, so other users could
+    read what was typed. It is now made 0600, as a shell's is (regression 78).
+  - `Tendril.Effect`'s header said the history is called only on the editor's thread, but
+    `runCompleterFromHistory` calls it from the completer's, so a history's state is shared state.
 
 ### M1: ghostty
 

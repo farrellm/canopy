@@ -17,7 +17,9 @@
 -- Each is dynamically dispatched, so an application or a test gives its own
 -- interpreter (canopy answers completion from its language server, M5).
 -- The completer is called on a thread of its own, so its interpreter must
--- be safe to run from one; the history is called on the editor's.
+-- be safe to run from one; the history is called on the editor's, and on
+-- the completer's too when the completer asks it, as
+-- 'runCompleterFromHistory' does, so a history's state is shared state.
 module Tendril.Effect
   ( -- * The line editor
     LineEditor (..),
@@ -47,7 +49,7 @@ module Tendril.Effect
   )
 where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, bracket, try)
 import Data.ByteString qualified as BS
 import Data.Char (isAlphaNum, isMark)
 import Data.Sequence qualified as Seq
@@ -57,6 +59,9 @@ import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.State.Static.Shared qualified as Shared
 import Effectful.TH (makeEffect)
 import System.Directory (doesFileExist)
+import System.Posix.Files (ownerReadMode, ownerWriteMode, unionFileModes)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (..), closeFd, defaultFileFlags, openFd)
+import System.Posix.IO.ByteString (fdWrite)
 import Tendril.Editor (Candidate (..), CompletionList (..), HistoryEntry (..), HistoryQuery (..), Revision)
 import Tendril.Render.Doc (Doc)
 import Tendril.Text.Buffer (Buffer, clustersBefore)
@@ -212,20 +217,34 @@ runHistoryPure initial =
 -- first: read once at the start, and each entry remembered appended to it
 -- at once, so the file is only ever appended to and two editors can share
 -- one. An entry equal to the newest is not kept again. A file that does not
--- exist is an empty history, made when the first entry is kept. An entry
--- the file cannot take (its directory does not exist, or is not writable)
--- is kept in memory only: a history that cannot be saved never ends an
--- input.
+-- exist, or cannot be read, is an empty history; one that does not exist is
+-- made when the first entry is kept, readable by its owner only, as a
+-- shell's history is. An entry the file cannot take (its directory does not
+-- exist, or is not writable) is kept in memory only: a history that cannot
+-- be read or saved never ends an input.
 runHistoryFile :: (IOE :> es) => FilePath -> Eff (History : es) a -> Eff es a
 runHistoryFile path action = do
   exists <- liftIO (doesFileExist path)
-  initial <- if exists then liftIO (decodeEntries <$> readFileBS path) else pure []
+  initial <-
+    if exists
+      then liftIO (either (const []) decodeEntries <$> try @IOException (readFileBS path))
+      else pure []
   entries <- liftIO (newIORef (Seq.fromList (reverse initial)))
   (`interpret` action) $ \_ -> \case
     Recall q -> liftIO ((`recallFrom` q) <$> readIORef entries)
     Remember (HistoryEntry e) -> liftIO $ do
       kept <- atomicModifyIORef' entries (\es -> let es' = keep e es in (es', Seq.length es' /= Seq.length es))
-      when kept (void (try @IOException (BS.appendFile path (encodeEntry e))))
+      when kept (void (try @IOException (appendTo path (encodeEntry e))))
+
+-- | Append bytes to a file, made readable and writable by its owner only if
+-- it does not exist.
+appendTo :: FilePath -> ByteString -> IO ()
+appendTo path bs = bracket open closeFd (`writeAll` bs)
+  where
+    open = openFd path WriteOnly defaultFileFlags {append = True, creat = Just (unionFileModes ownerReadMode ownerWriteMode)}
+    writeAll fd b = unless (BS.null b) $ do
+      n <- fdWrite fd b
+      writeAll fd (BS.drop (fromIntegral n) b)
 
 -- | An entry as a line of the history file, in UTF-8: a backslash is
 -- doubled and a line feed written @\\n@, so that an input of many lines is
