@@ -128,14 +128,14 @@ inputText p s overlays = inputLines (toText b) (p.highlight s.revision b) overla
 -- | A text's lines, styled: the spans give the text its styles (where none
 -- does, it is 'plain'), each overlay then changes the style of what it
 -- covers, the later ones last, the cursor is marked, and the inlines after
--- come after the end of the text, wherever the cursor is. A span out of order, or past the text, is cut
--- to what is left of it.
+-- come after the end of the text, wherever the cursor is. A span out of
+-- order, or past the text, is cut to what is left of it.
 --
 -- >>> import Tendril.Render.Style (plain)
 -- >>> texts (inputLines "ab\ncd" [] [(range (offset 1) (offset 4), id)] (offset 4) [Run plain "!"])
 -- [["a","b"],["c","d","!"]]
 inputLines :: Text -> [Span] -> [(Range 'CodePoint, Style -> Style)] -> Offset 'CodePoint -> [Inline] -> [Line]
-inputLines t spans overlays x after = splitLines (go 0 t pieces)
+inputLines t spans overlays x after = splitLines (go t pieces)
   where
     n = fromIntegral (T.length t) :: Word
     cuts = List.nub (List.sort (fromOffset x : concat [[fromOffset r.start, fromOffset r.end] | (r, _) <- overlays]))
@@ -155,10 +155,10 @@ inputLines t spans overlays x after = splitLines (go 0 t pieces)
        in zipWith (\a' e' -> (a', e', st)) (a : inner) (inner <> [e])
     styleAt a e st = foldl' (\acc (r, f) -> if fromOffset r.start <= a && e <= fromOffset r.end then f acc else acc) st overlays
     xw = fromOffset x
-    go _ rest [] = [Cursor | xw >= n] <> after <> [Run plain rest | not (T.null rest)]
-    go _ rest ((a, e, st) : more) =
+    go rest [] = [Cursor | xw >= n] <> after <> [Run plain rest | not (T.null rest)]
+    go rest ((a, e, st) : more) =
       let (here, rest') = T.splitAt (fromIntegral (e - a)) rest
-       in [Cursor | a == xw] <> [Run (styleAt a e st) here] <> go e rest' more
+       in [Cursor | a == xw] <> [Run (styleAt a e st) here] <> go rest' more
 
 -- | Inlines as lines, broken at each line feed in a run.
 splitLines :: [Inline] -> [Line]

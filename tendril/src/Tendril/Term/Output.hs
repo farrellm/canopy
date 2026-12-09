@@ -128,7 +128,8 @@ frameBody sync height g r = (content, r')
     r' = at'' {shown_ = Just w, top_ = top, visible = Just want}
 
 -- | Bytes in synchronized output (2026), if the host has it and there are
--- any.
+-- any. The wrapping goes round the lazy bytes, so a frame is copied into
+-- one strict string once.
 synchronized :: Sync -> Builder -> ByteString
 synchronized sync content
   | sync == Synchronized && not (LBS.null sent) = toStrict ("\ESC[?2026h" <> sent <> "\ESC[?2026l")
@@ -223,7 +224,7 @@ data Reflow
 -- >>> fst (resized Rewraps 4 region)
 -- "\r\ESC[J"
 resized :: Reflow -> Word -> Region -> (ByteString, Region)
-resized reflow width r = (toStrict (B.toLazyByteString bytes), region)
+resized reflow width r = (build bytes, region)
   where
     bytes = case r.shown_ of
       Nothing -> "\r\ESC[J"
@@ -319,7 +320,7 @@ moveTo row col a =
 -- left in the host's scrollback. 'frame' draws a window of the grid as high
 -- as the screen.
 paint :: Grid -> ByteString
-paint g = toStrict . B.toLazyByteString $ "\ESC[0m" <> osc8 Nothing <> rows <> place
+paint g = build $ "\ESC[0m" <> osc8 Nothing <> rows <> place
   where
     rs = toList g.rows
     width = fromOffset g.width
@@ -397,6 +398,10 @@ osc8 uri = "\ESC]8;;" <> foldMap (B.byteString . TE.encodeUtf8 . linkUri) uri <>
 -- | A glyph's text.
 drawGlyph :: Glyph -> Builder
 drawGlyph = B.byteString . TE.encodeUtf8 . glyphText
+
+-- | A builder's bytes, as one strict string.
+build :: Builder -> ByteString
+build = toStrict . B.toLazyByteString
 
 -- | @CSI n x@, or nothing when @n@ is 0.
 csiN :: Word -> Char -> Builder

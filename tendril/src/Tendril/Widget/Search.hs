@@ -77,8 +77,8 @@ search = Search "" Seq.empty Set.empty 0 False Nothing Nothing False Nothing 0
 -- | The search for a new text, its matches forgotten. It keeps the match
 -- shown if that contains the text, with any move still owed, and otherwise
 -- looks for the newest match.
-for :: Text -> Search -> Search
-for t s
+searchFor :: Text -> Search -> Search
+searchFor t s
   | T.null t = search {needle' = t}
   | Just (m, k) <- kept, t `T.isInfixOf` m = fresh {held = Just m, shift = k}
   | otherwise = fresh {goal = Just 0}
@@ -102,7 +102,7 @@ for t s
 -- >>> fmap fst (showing (typeText "c" (older (addMatches 64 ["ab", "ac"] (typeText "a" search)))))
 -- Just "ac"
 typeText :: Text -> Search -> Search
-typeText t s = for (s.needle' <> t) s
+typeText t s = searchFor (s.needle' <> t) s
 
 -- | The text searched for, without its last cluster. The match shown stays,
 -- since it contains the shorter text.
@@ -112,7 +112,7 @@ typeText t s = for (s.needle' <> t) s
 -- >>> fmap fst (showing (deleteBack (older answered)))
 -- Just "cab"
 deleteBack :: Search -> Search
-deleteBack s = for (T.concat (fromMaybe [] (viaNonEmpty init (clusters s.needle')))) s
+deleteBack s = searchFor (T.concat (fromMaybe [] (viaNonEmpty init (clusters s.needle')))) s
 
 -- | The next older match, once it is loaded.
 --

@@ -33,6 +33,7 @@ library
   import:           warnings, extensions
   exposed-modules:
     Tendril
+    Tendril.Edit.Bracket
     Tendril.Edit.Command
     Tendril.Edit.KillRing
     Tendril.Edit.Motion

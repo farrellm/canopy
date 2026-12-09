@@ -560,6 +560,15 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - `tendril-test` built `Tendril.Demo` from `demo/`, which holds the demo's `Main.hs` beside the
     test's, so its `main-is` was the test's only by the order of its source directories.
     `Tendril.Demo` is in `demo-lib/`, which both build. No regression case: a build layout.
+- A clarity pass over tendril, with no change in behaviour:
+  - `bracketEnclosing`, the default `enclosing` plug-in, moves from `Tendril.Editor` to a T1 module
+    of its own, `Tendril.Edit.Bracket` (DESIGN.md §5.2): it is a function of a buffer, like a
+    motion, and the editor never calls it.
+  - `Tendril.Edit.Register.appendTo` is gone: nothing called it. Vi's upper-case registers (M6.1)
+    can add it back with the commands that use it.
+  - `Tendril.Run` draws through one helper over the screen's region in place of six copies,
+    `Tendril.Term.Input` builds chords with `key`, `Tendril.Editor.View.inputLines` loses an
+    unused parameter, and several private names say what they are.
 
 ### M1: ghostty
 

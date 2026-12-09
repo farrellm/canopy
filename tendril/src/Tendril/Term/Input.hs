@@ -78,6 +78,7 @@ import Tendril.Keymap
   ( Key (..),
     KeyChord,
     Mods (..),
+    key,
     noMods,
     typed,
     withAlt,
@@ -148,7 +149,7 @@ data KeyAction
 -- | A press of a chord with nothing else reported: what every legacy
 -- encoding sends.
 --
--- >>> keyText (keyEvent (Keymap.chord noMods (Char 'x')))
+-- >>> keyText (keyEvent (key (Char 'x')))
 -- Just "x"
 keyEvent :: KeyChord -> KeyEvent
 keyEvent c =
@@ -386,7 +387,7 @@ waiting d = isNothing d.pasting && (not (BS.null d.held) || isJust d.stringing)
 -- call, or for 'expire'. Decoding bytes in pieces gives the events
 -- decoding them at once does.
 --
--- >>> [e.chord | Key e <- fst (decode "a\ESC[A" decoder)] == map (Keymap.chord noMods) [Char 'a', ArrowUp]
+-- >>> [e.chord | Key e <- fst (decode "a\ESC[A" decoder)] == map key [Char 'a', ArrowUp]
 -- True
 decode :: ByteString -> Decoder -> ([InputEvent], Decoder)
 decode bytes d = case (d.pasting, d.stringing) of
@@ -399,7 +400,7 @@ decode bytes d = case (d.pasting, d.stringing) of
 -- the sequence's first character (@ESC [@ is @M-[@), the rest decoded after
 -- it.
 --
--- >>> fst (expire (snd (decode "\ESC" decoder))) == [Key (keyEvent (Keymap.chord noMods Escape))]
+-- >>> fst (expire (snd (decode "\ESC" decoder))) == [Key (keyEvent (key Escape))]
 -- True
 expire :: Decoder -> ([InputEvent], Decoder)
 expire d
@@ -480,7 +481,7 @@ step final d bs = case BS.uncons bs of
   Nothing -> Took [] 0 d
   Just (0x1B, _) -> escape final d bs
   Just _ -> case utf8 bs of
-    Decoded c n -> Took [press (Keymap.chord noMods (Char c))] n d
+    Decoded c n -> Took [press (key (Char c))] n d
     Short | final -> Took [Unknown bs] (BS.length bs) d
     Short -> Need
     Invalid n -> Took [Unknown (BS.take n bs)] n d
@@ -489,11 +490,15 @@ step final d bs = case BS.uncons bs of
 press :: KeyChord -> InputEvent
 press = Key . keyEvent
 
+-- | A press of Escape alone.
+pressEscape :: InputEvent
+pressEscape = press (key Escape)
+
 -- | Bytes that start with ESC.
 escape :: Bool -> Decoder -> ByteString -> Step
 escape final d bs = case BS.indexMaybe bs 1 of
   Nothing
-    | final -> Took [press (Keymap.chord noMods Escape)] 1 d
+    | final -> Took [pressEscape] 1 d
     | otherwise -> Need
   Just 0x1B -> escEsc
   Just b
@@ -508,9 +513,9 @@ escape final d bs = case BS.indexMaybe bs 1 of
       Partial | not final -> Need
       _ -> altChar
     altChar = case utf8 (BS.drop 1 bs) of
-      Decoded c n -> Took [press (withAlt (Keymap.chord noMods (Char c)))] (n + 1) d
+      Decoded c n -> Took [press (withAlt (key (Char c)))] (n + 1) d
       Short | not final -> Need
-      _ -> Took [press (Keymap.chord noMods Escape)] 1 d
+      _ -> Took [pressEscape] 1 d
     -- ESC ESC: alt on a key sequence after it, Escape before any other
     -- sequence (a reply that arrived just after Escape), or else
     -- Alt+Escape.
@@ -522,11 +527,11 @@ escape final d bs = case BS.indexMaybe bs 1 of
         | Just parse <- innerSequence b ->
             case parse (BS.drop 1 bs) of
               Parsed [Key e] n d' -> Took [Key e {chord = withAlt e.chord}] (n + 1) d'
-              Parsed {} -> Took [press (Keymap.chord noMods Escape)] 1 d
+              Parsed {} -> Took [pressEscape] 1 d
               Partial | not final -> Need
               _ -> Took [press altEscape] 2 d
       Just _ -> Took [press altEscape] 2 d
-    altEscape = withAlt (Keymap.chord noMods Escape)
+    altEscape = withAlt (key Escape)
     innerSequence b
       | b == 0x5B = Just (csi d)
       | b == 0x4F = Just (ss3 d)

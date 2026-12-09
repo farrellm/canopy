@@ -47,7 +47,6 @@ module Tendril.Editor
     Validity (..),
     Indent (..),
     Diag (..),
-    bracketEnclosing,
 
     -- * Requests and answers
     Revision,
@@ -76,6 +75,7 @@ import Data.Char (isSpace)
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import GHC.Records (HasField (..))
+import Tendril.Edit.Bracket (bracketEnclosing)
 import Tendril.Edit.Command (Command (..), EditState, MenuId (..), RegisterUse (..), SearchKind (..), editState, setSelection, withBuffer)
 import Tendril.Edit.Motion (Motion (..), onFirstLine, onLastLine)
 import Tendril.Edit.Register (Register (..))
@@ -84,14 +84,11 @@ import Tendril.Edit.Undo (Time, Undoable, carrying, edit, interrupted, millis, r
 import Tendril.Keymap (Key (..), KeyChord, Keymap, Lookup (..), controlChar, follow, key, withCtrl, withShift)
 import Tendril.Render.Style (Style)
 import Tendril.Term.Input (InputEvent (..), KeyAction (..), KeyEvent (..), keyText)
-import Tendril.Text.Buffer (Buffer, clusterEnd, clustersBefore, clustersFrom, extent, fromText, isEmpty)
+import Tendril.Text.Buffer (Buffer, extent, fromText, isEmpty)
 import Tendril.Text.Units (Offset, Range, Unit (..), range)
 import Tendril.Widget.Hint (Hint (..), firstWord)
 import Tendril.Widget.Menu (Candidate (..), CompletionList (..), Menu, menu, next, previous, selected)
 import Tendril.Widget.Search (Search, addMatches, deleteBack, newer, older, search, showing, typeText, wants)
-
--- $setup
--- >>> import Tendril.Text.Units (offset, range)
 
 -- * Plug-ins
 
@@ -110,7 +107,7 @@ data Plugins = Plugins
   }
 
 -- | No highlighting, every input complete, and brackets for structure
--- ('bracketEnclosing').
+-- ('Tendril.Edit.Bracket.bracketEnclosing').
 defaultPlugins :: Plugins
 defaultPlugins =
   Plugins
@@ -160,65 +157,6 @@ data Diag = Diag
     message :: Text
   }
   deriving stock (Eq, Show)
-
--- | The innermost pair of brackets (@()@, @[]@ or @{}@) around a range, with
--- the brackets; 'Nothing' if none encloses it, or if a bracket on the way
--- out is closed by another kind. It reads only the text out to the pair, a
--- cluster at a time, so its cost is the distance to the brackets.
---
--- >>> bracketEnclosing "f(a, [b])" (range (offset 6) (offset 6))
--- Just (Range (Offset 5) (Offset 8))
--- >>> bracketEnclosing "f(a, [b])" (range (offset 5) (offset 8))
--- Just (Range (Offset 1) (Offset 9))
--- >>> bracketEnclosing "f(a, [b])" (range (offset 1) (offset 9))
--- Nothing
-bracketEnclosing :: Buffer -> Range 'CodePoint -> Maybe (Range 'CodePoint)
-bracketEnclosing b r = do
-  (start, open) <- outward [] (clustersBefore b r.start)
-  end <- onward open [] (clustersFrom b r.end)
-  pure (range start end)
-  where
-    -- Back from the range's start: the closing brackets passed wait for
-    -- their openers, and the first opener with none waiting is the pair's.
-    outward waiting = \case
-      [] -> Nothing
-      (o, c) : cs -> case bracket c of
-        Just (Closing k) -> outward (k : waiting) cs
-        Just (Opening k) -> case waiting of
-          [] -> Just (o, k)
-          k' : rest
-            | k == k' -> outward rest cs
-            | otherwise -> Nothing
-        Nothing -> outward waiting cs
-    -- On from its end: the openers passed wait for their closers, and the
-    -- first closer with none waiting must close the pair's opener.
-    onward open waiting = \case
-      [] -> Nothing
-      c@(_, t) : cs -> case bracket t of
-        Just (Opening k) -> onward open (k : waiting) cs
-        Just (Closing k) -> case waiting of
-          []
-            | k == open -> Just (clusterEnd c)
-            | otherwise -> Nothing
-          k' : rest
-            | k == k' -> onward open rest cs
-            | otherwise -> Nothing
-        Nothing -> onward open waiting cs
-    bracket t = case T.uncons t of
-      Just ('(', _) -> Just (Opening Round)
-      Just ('[', _) -> Just (Opening Square)
-      Just ('{', _) -> Just (Opening Curly)
-      Just (')', _) -> Just (Closing Round)
-      Just (']', _) -> Just (Closing Square)
-      Just ('}', _) -> Just (Closing Curly)
-      _ -> Nothing
-
--- | A bracket, and which way it faces.
-data Bracket = Opening BracketKind | Closing BracketKind
-
--- | A kind of bracket.
-data BracketKind = Round | Square | Curly
-  deriving stock (Eq)
 
 -- * Requests and answers
 
@@ -455,13 +393,13 @@ step :: Plugins -> Time -> EditorInput -> EditorState app -> (EditorState app, [
 step p t input s = case s.edHold of
   Just (Hold r held)
     | Host e <- input, interrupts e -> (fresh s, [Interrupt])
-    | held' input -> (s {edHold = Just (Hold r (held Seq.|> (t, input)))}, [])
+    | holdable input -> (s {edHold = Just (Hold r (held Seq.|> (t, input)))}, [])
   _ -> case input of
     Host e -> host p t e s
     Answer a -> answer p t a s
   where
     -- What a hold keeps back: anything that could change the text.
-    held' = \case
+    holdable = \case
       Host _ -> True
       Answer (Edited {}) -> True
       Answer (Recalled {}) -> True
@@ -682,13 +620,13 @@ command p t cmd s0 = settle s0 $ case cmd of
   HistoryPrev -> history Older s
   HistoryNext -> history Newer s
   Move m | Just txt <- hinted m -> edited (editWith t (Insert txt) s, [])
-  _ -> edited (other cmd)
+  _ -> edited (runOther cmd)
   where
     -- Browsing ends when the text is changed by anything but the history,
     -- so a motion in a recalled entry, and C-p from its first line, go on
     -- browsing.
     edited (s', rs) = (if s'.revision /= s0.revision then s' {edBrowse = Nothing} else s', rs)
-    other = \case
+    runOther = \case
       DeleteOrEndInput | isEmpty buffer -> (s, [EndInput])
       AcceptOrNewline -> decide t (p.validate s0.revision buffer) s
       ExpandSelection -> expand
@@ -817,11 +755,11 @@ answer p t a s = case a of
     replay (s', rs) (t', i) = second (rs <>) (step p t' i s')
 
 -- | Which way through the history.
-data Direction = Older | Newer
+data HistoryDirection = Older | Newer
 
 -- | A history command: browsing starts over the current input, if it has
 -- not, and moves one entry.
-history :: Direction -> EditorState app -> (EditorState app, [Request app])
+history :: HistoryDirection -> EditorState app -> (EditorState app, [Request app])
 history dir s = browse (case dir of Older -> 1; Newer -> -1) b s
   where
     b =
@@ -835,13 +773,13 @@ history dir s = browse (case dir of Older -> 1; Newer -> -1) b s
 browse :: Int -> Browse -> EditorState app -> (EditorState app, [Request app])
 browse n b0 s
   | target > loaded && not b.exhausted =
-      let waiting q = show' loaded (Just (q, target - loaded))
+      let waiting q = showEntry loaded (Just (q, target - loaded))
        in case b.asked of
             Just (q, _) -> (waiting q, [])
             Nothing ->
               let q = HistoryQuery {from = b.origin, matching = "", skip = fromIntegral (loaded - b.searched), limit = historyPage}
                in (waiting q, [WantHistory q])
-  | otherwise = (show' (max 0 (min loaded target)) (second (const 0) <$> b.asked), [])
+  | otherwise = (showEntry (max 0 (min loaded target)) (second (const 0) <$> b.asked), [])
   where
     -- Leaving the input, browsing keeps it as it is now, so a motion made
     -- in it since browsing started is there on the way back.
@@ -850,7 +788,7 @@ browse n b0 s
     -- Where the moves owed, and this one, lead.
     target = b.shown + n + maybe 0 snd b.asked
     -- Entry @i@ shown, with a query out as @q@ says.
-    show' i q = case tree i of
+    showEntry i q = case tree i of
       Just s' -> s' {edBrowse = Just b {shown = i, asked = q}}
       Nothing -> s {edBrowse = Just b {asked = q}}
     tree i

@@ -404,7 +404,7 @@ restore (Snapshot b x) s =
   (interrupt s) {stateBuffer = b, stateSelection = collapsed x, stateVersion = s.stateVersion + 1}
 
 -- | Which way a kill went from the cursor.
-data Direction = Backward | Forward
+data KillDirection = Backward | Forward
 
 -- | Insert text at the cursor, ending the selection.
 insert :: Text -> EditState -> EditState

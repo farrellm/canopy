@@ -1009,7 +1009,7 @@ makes the history file's directories, its owner's alone (§5.5), so the demo doe
 | Layer | Modules | IO? |
 | :--- | :--- | :--- |
 | T0 text | `Tendril.Text.Units`, `Tendril.Text.Buffer`, `Tendril.Text.Grapheme`, `Tendril.Text.Width`, `Tendril.Text.Unicode.Tables` (generated) | no |
-| T1 editing | `Tendril.Edit.Command`, `.Motion`, `.Undo`, `.KillRing`, `.Selection`, `.Register` | no |
+| T1 editing | `Tendril.Edit.Command`, `.Motion`, `.Bracket`, `.Undo`, `.KillRing`, `.Selection`, `.Register` | no |
 | T2 modes | `Tendril.Keymap`, `Tendril.Keymap.Emacs`, `.Vi`, `.Helix` | no |
 | T3 widgets | `Tendril.Widget.Menu`, `.Hint`, `.Popup`, `.Prompt`, `.Search` | no |
 | T4 layout | `Tendril.Render.Style`, `.Doc`, `.Layout`, `.Grid`, `.Diff` | no |
@@ -1618,7 +1618,8 @@ the widgets, which M2.12 added to it (below):
 - `QuotedInsert` (C-q) inserts the next key's character, a control character included, and
   `AskRegister` (C-x r s, C-x r i) names its register with the next key.
 - `ExpandSelection` selects what `enclosing` gives around the selection, and `ShrinkSelection`
-  puts back the selection it replaced; the default `enclosing` is the nearest pair of brackets.
+  puts back the selection it replaced; the default `enclosing` is the nearest pair of brackets
+  (`Tendril.Edit.Bracket.bracketEnclosing`).
 - A paste is inserted with its line breaks made line feeds. When the text changes, the hint, the
   completions and the diagnostic go, and a hint is asked for (`WantHint`) unless the input is empty.
 - `Edited` replaces the input as one undo step (`ReplaceAll`), when its revision is current.
