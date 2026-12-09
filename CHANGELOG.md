@@ -554,6 +554,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
     after the editor had moved past the submit, so the input was erased and the next read started
     empty. It is evaluated whole first, and one that throws ends the read with the input kept
     (DESIGN.md §5.8, D46; regression 89).
+  - `tendril-demo` prints nothing after an empty input, where it printed a bare `=> `, and its
+    `echo` is in `Tendril.Demo`, where `tendril-test` reaches it (DESIGN.md §5.1).
 
 ### M1: ghostty
 

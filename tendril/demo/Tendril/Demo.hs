@@ -5,6 +5,7 @@ module Tendril.Demo
     parse,
     usage,
     brackets,
+    echo,
   )
 where
 
@@ -12,6 +13,8 @@ import Data.Text qualified as T
 import System.Exit (ExitCode (..))
 import Tendril qualified
 import Tendril.Editor (Indent (..), Validity (..))
+import Tendril.Render.Doc (Doc, doc, styled)
+import Tendril.Render.Style (Style (..), plain)
 import Tendril.Text.Buffer (Buffer)
 
 -- | What the command line asks for.
@@ -98,3 +101,11 @@ brackets b
       | c `elem` ("([{" :: String) = 1
       | c `elem` (")]}" :: String) = -1
       | otherwise = 0
+
+-- | An input printed back, below where it was read, as its prompt's
+-- @afterSubmit@: in the same write as the input, so the timer's lines never
+-- come between them (D46). An empty input prints nothing, as a shell does.
+echo :: Text -> Maybe Doc
+echo t
+  | T.null t = Nothing
+  | otherwise = Just (doc [styled plain {faint = True} ("=> " <> l) | l <- T.splitOn "\n" t])

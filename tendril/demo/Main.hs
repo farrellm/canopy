@@ -13,16 +13,15 @@ module Main (main) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (IOException, bracket, try)
-import Data.Text qualified as T
 import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), runEff, withEffToIO, (:>))
 import System.Directory (XdgDirectory (..), getXdgDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStr)
-import Tendril.Demo (Options (..), brackets, parse)
+import Tendril.Demo (Options (..), brackets, echo, parse)
 import Tendril.Editor (Plugins (..), defaultPlugins)
 import Tendril.Effect (LineEditor, PromptSpec (..), ReadResult (..), commit, readInput, runCompleterFromHistory, runHistoryFile, runHistoryPure)
-import Tendril.Render.Doc (Doc, doc, styled)
+import Tendril.Render.Doc (doc, styled)
 import Tendril.Render.Style (Color (..), Style (..), plain)
 import Tendril.Run (Settings (..), defaultSettings, runLineEditor)
 import Tendril.Widget.Prompt (textPrompt)
@@ -49,14 +48,9 @@ main = do
 -- | Read inputs until the user ends them, printing each back.
 session :: (LineEditor :> es) => Eff es ()
 session =
-  readInput PromptSpec {prompt = textPrompt plain {bold = True, foreground = Palette 2} "tendril> ", afterSubmit = Just . echo} >>= \case
+  readInput PromptSpec {prompt = textPrompt plain {bold = True, foreground = Palette 2} "tendril> ", afterSubmit = echo} >>= \case
     Eof -> pass
     _ -> session
-
--- | An input printed back, below where it was read: in the same write as
--- the input, so the timer's lines never come between them (D46).
-echo :: Text -> Doc
-echo t = doc [styled plain {faint = True} ("=> " <> l) | l <- T.splitOn "\n" t]
 
 -- | Run the body with a thread that commits a numbered line every so many
 -- seconds, from outside the editor's thread.

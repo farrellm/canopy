@@ -3,8 +3,9 @@
 module Test.Tendril.Demo (tests) where
 
 import System.Exit (ExitCode (..))
-import Tendril.Demo (Options (..), brackets, parse, usage)
+import Tendril.Demo (Options (..), brackets, echo, parse, usage)
 import Tendril.Editor (Indent (..), Validity (..))
+import Tendril.Render.Doc (Doc (..))
 import Tendril.Text.Buffer (fromText)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
@@ -51,7 +52,10 @@ tests =
         parse defaults ["--tick", "1", "--help"] @?= Left (ExitSuccess, usage)
         first fst (parse defaults ["--version", "--tick", "1"]) @?= Left ExitSuccess,
       testCase "an option's argument is taken as it is, even --help" $
-        parse defaults ["--history", "--help"] @?= Right defaults {historyPath = Just "--help"}
+        parse defaults ["--history", "--help"] @?= Right defaults {historyPath = Just "--help"},
+      testCase "an input is printed back a line to a line, and an empty one not at all" $ do
+        length . (.lines) <$> echo "one\ntwo" @?= Just 2
+        isNothing (echo "") @?= True
     ]
   where
     valid = brackets . fromText
