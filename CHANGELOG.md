@@ -550,6 +550,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - `runHistoryFile` made a history file's missing directories with the umask's mode (often
     0755), though its documentation has them its owner's alone, as the file is. They are made 0700
     (DESIGN.md §5.5; regression 88).
+  - A prompt's `afterSubmit` that threw lost its input: it was evaluated in the input's draw,
+    after the editor had moved past the submit, so the input was erased and the next read started
+    empty. It is evaluated whole first, and one that throws ends the read with the input kept
+    (DESIGN.md §5.8, D46; regression 89).
 
 ### M1: ghostty
 

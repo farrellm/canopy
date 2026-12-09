@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE StrictData #-}
 
 -- | What the editor draws, before it is laid out (DESIGN.md §5.6): lines of
@@ -43,7 +44,8 @@ data Inline
   | -- | Where the cursor is: before the text that follows. The first in the
     -- 'Doc' is the cursor; any later one is ignored.
     Cursor
-  deriving stock (Eq, Show)
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (NFData)
 
 -- | One line of the document. It wraps at the layout's width, onto as many
 -- rows as it needs; an empty line is one empty row.
@@ -52,7 +54,7 @@ newtype Line = Line
     inlines :: [Inline]
   }
   deriving stock (Eq, Show)
-  deriving newtype (Semigroup, Monoid)
+  deriving newtype (Semigroup, Monoid, NFData)
 
 -- | Where a box is drawn.
 data Anchor
@@ -63,7 +65,8 @@ data Anchor
   | -- | At a row and column of the laid-out grid, moved left to fit the width.
     -- A row past the last is the row below the last.
     At Word (Offset 'Column)
-  deriving stock (Eq, Show)
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (NFData)
 
 -- | A rectangle drawn over the document: a popup. It is as wide as its widest
 -- line, or the width if that is less, and as tall as its lines. Its lines do
@@ -77,7 +80,8 @@ data Box = Box
     -- | Its lines, top to bottom. A newline or a cursor in one is ignored.
     body :: [Line]
   }
-  deriving stock (Eq, Show)
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (NFData)
 
 -- | A document: lines, top to bottom, and the boxes drawn over them, each
 -- over the ones before it.
@@ -87,7 +91,8 @@ data Doc = Doc
     -- | The popups.
     boxes :: [Box]
   }
-  deriving stock (Eq, Show)
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (NFData)
 
 -- | A document of lines and no box.
 doc :: [Line] -> Doc

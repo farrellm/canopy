@@ -7,12 +7,13 @@
 module Test.Tendril.Run (tests) where
 
 import Control.Concurrent (forkFinally, forkIO, threadDelay)
-import Control.Exception (finally, throwIO, try)
+import Control.Exception (IOException, finally, throw, throwIO, try)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
 import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), runEff, withEffToIO, (:>))
 import Effectful qualified
 import Effectful.Dispatch.Dynamic (interpret)
+import System.IO.Error (userError)
 import System.Posix.Signals (raiseSignal)
 import System.Posix.Signals.Exts (sigWINCH)
 import System.Posix.Types (Fd (..))
@@ -169,6 +170,23 @@ tests =
         rs @?= [Submitted "one", Interrupted]
         -- The interrupted input stays, as typed, with nothing after it.
         screenOf out >>= (@?= ["> one", "=> one", ">", "out"]),
+      -- Regression 89 (DESIGN.md §5.8, D46): a prompt's afterSubmit was
+      -- evaluated in the input's draw, after the editor had moved past the
+      -- submit, so one that threw lost the input: erased from the screen and
+      -- the editor, the next read started empty. It is evaluated first now,
+      -- and one that throws ends the read as any exception does.
+      testCase "regression 89: an afterSubmit that throws ends the read, and the next submits the input again" $ do
+        let throwing = (promptSpec (textPrompt plain "> ")) {afterSubmit = \_ -> Just (doc [Doc.text (throw (userError "afterSubmit"))])}
+            echoing = (promptSpec (textPrompt plain "> ")) {afterSubmit = \t -> Just (doc [Doc.text ("=> " <> t)])}
+            body :: (IOE :> es, LineEditor :> es) => Eff es (Bool, ReadResult)
+            body = do
+              thrown <- withEffToIO SeqUnlift $ \u -> try @IOException (u (readInput throwing))
+              commit (doc [Doc.text "output"])
+              (isLeft thrown,) <$> readInput echoing
+            script s = s.keys "one\r" >> s.waitFor (elem "=> one")
+        (rs, out) <- session runNoCompleter script body
+        rs @?= (True, Submitted "one")
+        screenOf out >>= (@?= ["output", "> one", "=> one"]),
       testCase "made narrower, the input is drawn again at the new width, with nothing left over" $ do
         cut <- newIORef 0
         let script s = do

@@ -52,7 +52,7 @@ where
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (modifyMVar_)
 import Control.Concurrent.STM (TQueue, flushTQueue, newTQueueIO, readTQueue, retry, unGetTQueue, writeTQueue)
-import Control.Exception (IOException, SomeAsyncException, bracket, mask_, throwIO, try)
+import Control.Exception (IOException, SomeAsyncException, bracket, evaluate, mask_, throwIO, try)
 import Data.ByteString qualified as BS
 import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), withEffToIO, (:>))
 import Effectful.Dispatch.Dynamic (interpret)
@@ -323,7 +323,16 @@ readInput d th after = do
       requests before s' (more <> rs') es
     -- The input is done: drawn as it was, the region released, and the
     -- events not yet stepped put back for the next input.
-    finish before s result es = liftIO . mask_ $ do
+    finish before s result es = liftIO $ do
+      -- What the prompt prints after a submitted input is the caller's, and
+      -- is evaluated whole before the read is done: one that throws ends
+      -- the read as any exception does, with the input kept, and none of
+      -- it runs under the screen lock.
+      below <- case result of
+        Submitted txt -> evaluate (force (toList (after txt)))
+        _ -> pure []
+      mask_ $ finished before s result es below
+    finished before s result es below = do
       writeIORef d.reading Nothing
       writeIORef d.editorState s
       atomically $ do
@@ -333,9 +342,6 @@ readInput d th after = do
       -- than the screen is too: a frame would draw only the window it is
       -- scrolled to. What the prompt prints after a submitted input is in
       -- the same draw, under the lock, so no commit comes between (D46).
-      let below = case result of
-            Submitted txt -> toList (after txt)
-            _ -> []
       draw d $ \sc ->
         let (bs, r) = Output.commit d.sync sc.high (lay d sc <$> submitted d.mode p th before : below) Nothing sc.drawn
          in (bs, sc {drawn = r, live = Nothing})

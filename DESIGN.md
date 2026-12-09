@@ -1710,6 +1710,8 @@ modes and three threads last as long as `runLineEditor`'s body, not one input:
   at the new width, from where the host's reflow put the region (D43). That is one `ioctl` a draw.
 - **The input ends** drawn as it was submitted, highlighted, without its cursor, hint, menu or
   message, with its prompt's `afterSubmit` below it in the same draw (D46), and `release`d; the
+  `afterSubmit` is evaluated whole (a `Doc` is `NFData`) before the editor's state moves, so one
+  that throws ends the read as an exception does, below, with the input and its Enter kept; the
   editor's state goes on to the next input, with its kill ring and registers. **A read an exception
   ends** (a `timeout`, a cancelled thread) erases the live region, leaving the cursor at its first
   row, and puts back the editor's state and the events it had not stepped, so the next read goes on
@@ -3283,7 +3285,7 @@ input; a per-session toggle hides them.
 | D43 | After a resize, tendril returns to the live region's first row by working out where the host's reflow put it, not by asking: `Output.resized` packs the rows the `Region` knows it drew (each up to its trailing blanks, from which a frame always erases) into rows of the new width as libghostty-vt rewraps them, or counts them as they were for a host that cuts rows, then erases below and draws whole. A cursor position report (the driver's, M2.14) can confirm it; the region's rows a host pushed into its scrollback stay there (M2.13) | §5.6 |
 | D44 | A history search's new text, typed or deleted, keeps the match shown while it contains the text, and moves made before the text's matches come go on from it; a key that would take the match, pressed with none shown while the history is asked for one, waits for the answer with the input after it, as a hold does (D40). Before, typing started again from the newest entry, so Enter pressed ahead of the answer took nothing and the match shown flickered to the input on each key (M2.12 review; D42 and D43 are M2.13's) | §5.8 |
 | D45 | tendril's driver keeps one editor thread, which alone steps the editor, fed by an input thread (which owns the decoder and its timeout) and a completer thread, which asks only the newest request of each kind, and none whose text has since changed; the screen is behind a lock, so a commit may come from any thread, and each draw reads the size under it first. Raw mode and the threads last for `runLineEditor`'s body, not one input, so keys typed ahead are kept. `Completer`'s operations carry the request's revision (M2.14) | §5.5, §5.8 |
-| D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
+| D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. It is the caller's code, so it is evaluated whole before the editor's state moves and outside the lock: one that throws ends the read with the input kept, as any exception does (regression 89). `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
 
 ### 15.2 Deferred
 

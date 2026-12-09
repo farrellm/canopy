@@ -42,6 +42,7 @@ data Unit
 -- | A count of 'Unit' @u@ from the start of some text, or a length in them.
 newtype Offset (u :: Unit) = Offset Word
   deriving stock (Eq, Ord, Show)
+  deriving newtype (NFData)
 
 -- The unit is the guarantee, so a coercion may not change it (D30). Without
 -- this GHC infers a phantom role, and 'coerce' turns a byte offset into a

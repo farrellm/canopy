@@ -81,7 +81,10 @@ data PromptSpec = PromptSpec
     prompt :: Prompt,
     -- | what to print below an input submitted with this text, in the same
     -- write as the input, so that no commit from another thread comes
-    -- between them (D46); 'Nothing' for nothing
+    -- between them (D46); 'Nothing' for nothing. It is evaluated whole
+    -- before the read ends: if that throws, the read ends with the
+    -- exception, as an interrupted one does, and the input and the key that
+    -- submitted it are kept, so the next read submits it again
     afterSubmit :: Text -> Maybe Doc
   }
 

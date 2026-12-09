@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE StrictData #-}
 
 -- | How a cell looks (DESIGN.md §5.6): its colours, its attributes and its
@@ -37,7 +38,8 @@ data Color
     Palette Word8
   | -- | A direct colour: red, green, blue.
     Rgb Word8 Word8 Word8
-  deriving stock (Eq, Ord, Show)
+  deriving stock (Eq, Ord, Show, Generic)
+  deriving anyclass (NFData)
 
 -- | An underline's shape.
 data Underline
@@ -53,7 +55,8 @@ data Underline
     Dotted
   | -- | A dashed line.
     Dashed
-  deriving stock (Eq, Ord, Show, Enum, Bounded)
+  deriving stock (Eq, Ord, Show, Enum, Bounded, Generic)
+  deriving anyclass (NFData)
 
 -- | How a cell looks. Build one from 'plain' with record update:
 --
@@ -87,7 +90,8 @@ data Style = Style
     -- OSC 8, and looks the same in one that does not.
     link :: Maybe Text
   }
-  deriving stock (Eq, Ord, Show)
+  deriving stock (Eq, Ord, Show, Generic)
+  deriving anyclass (NFData)
 
 -- | The host's default look: no colour, no attribute, no link.
 plain :: Style
