@@ -52,7 +52,7 @@ where
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (modifyMVar_)
 import Control.Concurrent.STM (TQueue, flushTQueue, newTQueueIO, readTQueue, retry, unGetTQueue, writeTQueue)
-import Control.Exception (IOException, SomeAsyncException, bracket, mask_, throwIO, try)
+import Control.Exception (IOException, SomeAsyncException, bracket, evaluate, mask_, throwIO, try)
 import Data.ByteString qualified as BS
 import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), withEffToIO, (:>))
 import Effectful.Dispatch.Dynamic (interpret)
@@ -166,7 +166,8 @@ data Driver = Driver
 --
 -- Each 'ReadInput' draws its prompt where the cursor is, which should be at
 -- the start of a row, and leaves the cursor at the start of the row below
--- the input it read, which stays on the screen as output does. Between
+-- the input it read, which stays on the screen as output does, with what the
+-- prompt prints after it ('afterSubmit'). Between
 -- inputs nothing is drawn; a 'Commit' then prints where the cursor is.
 runLineEditor :: (IOE :> es, Completer :> es, History :> es) => Settings -> Eff (LineEditor : es) a -> Eff es a
 runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unlift -> do
@@ -200,7 +201,7 @@ runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unli
         onResize (atomically (writeTQueue events Winch)) $
           unlift $
             (`interpret` action) $ \_ -> \case
-              ReadInput spec -> readInput d cfg.theme {View.prompt = spec.prompt}
+              ReadInput spec -> readInput d cfg.theme {View.prompt = spec.prompt} spec.afterSubmit
               Commit doc -> liftIO (commitDoc d doc)
               Redraw -> liftIO (redrawLive d)
 
@@ -249,9 +250,11 @@ completerThread d unlift = forever $ do
 
 -- | Read one input: the events a burst at a time, each stepped through the
 -- editor and its requests answered, then one frame. A read an exception
--- ends ('interrupted') erases its input and leaves it to the next read.
-readInput :: (IOE :> es, History :> es) => Driver -> Theme -> Eff es ReadResult
-readInput d th = do
+-- ends ('interrupted') erases its input and leaves it to the next read. A
+-- submitted input is printed with what the prompt prints after it, in one
+-- draw (D46).
+readInput :: (IOE :> es, History :> es) => Driver -> Theme -> (Text -> Maybe Doc) -> Eff es ReadResult
+readInput d th after = do
   liftIO (resizeFromTty d)
   s0 <- readIORef d.editorState
   writeIORef d.reading (Just (s0, []))
@@ -320,7 +323,16 @@ readInput d th = do
       requests before s' (more <> rs') es
     -- The input is done: drawn as it was, the region released, and the
     -- events not yet stepped put back for the next input.
-    finish before s result es = liftIO . mask_ $ do
+    finish before s result es = liftIO $ do
+      -- What the prompt prints after a submitted input is the caller's, and
+      -- is evaluated whole before the read is done: one that throws ends
+      -- the read as any exception does, with the input kept, and none of
+      -- it runs under the screen lock.
+      below <- case result of
+        Submitted txt -> evaluate (force (toList (after txt)))
+        _ -> pure []
+      mask_ $ finished before s result es below
+    finished before s result es below = do
       writeIORef d.reading Nothing
       writeIORef d.editorState s
       atomically $ do
@@ -328,9 +340,10 @@ readInput d th = do
         writeTVar d.wanted (Wanted Nothing Nothing)
       -- The input is printed whole, as a commit is, so that one taller
       -- than the screen is too: a frame would draw only the window it is
-      -- scrolled to.
+      -- scrolled to. What the prompt prints after a submitted input is in
+      -- the same draw, under the lock, so no commit comes between (D46).
       draw d $ \sc ->
-        let (bs, r) = Output.commit d.sync sc.high [lay d sc (submitted d.mode p th before)] Nothing sc.drawn
+        let (bs, r) = Output.commit d.sync sc.high (lay d sc <$> submitted d.mode p th before : below) Nothing sc.drawn
          in (bs, sc {drawn = r, live = Nothing})
       pure result
 

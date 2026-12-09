@@ -24,6 +24,7 @@ module Tendril.Effect
   ( -- * The line editor
     LineEditor (..),
     PromptSpec (..),
+    promptSpec,
     ReadResult (..),
     readInput,
     commit,
@@ -49,7 +50,7 @@ module Tendril.Effect
   )
 where
 
-import Control.Exception (IOException, bracket, try)
+import Control.Exception (IOException, bracket, throwIO, try)
 import Data.ByteString qualified as BS
 import Data.Char (isAlphaNum, isMark)
 import Data.Sequence qualified as Seq
@@ -58,8 +59,11 @@ import Effectful (Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.State.Static.Shared qualified as Shared
 import Effectful.TH (makeEffect)
-import System.Directory (doesFileExist)
-import System.Posix.Files (ownerReadMode, ownerWriteMode, unionFileModes)
+import System.Directory (doesDirectoryExist, doesFileExist)
+import System.FilePath (takeDirectory)
+import System.IO.Error (isAlreadyExistsError)
+import System.Posix.Directory (createDirectory)
+import System.Posix.Files (ownerModes, ownerReadMode, ownerWriteMode, unionFileModes)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (..), closeFd, defaultFileFlags, openFd)
 import System.Posix.IO.ByteString (fdWrite)
 import Tendril.Editor (Candidate (..), CompletionList (..), HistoryEntry (..), HistoryQuery (..), Revision)
@@ -72,11 +76,21 @@ import Tendril.Widget.Prompt (Prompt)
 -- * The line editor
 
 -- | What to read an input with.
-newtype PromptSpec = PromptSpec
+data PromptSpec = PromptSpec
   { -- | the prompt drawn before it
-    prompt :: Prompt
+    prompt :: Prompt,
+    -- | what to print below an input submitted with this text, in the same
+    -- write as the input, so that no commit from another thread comes
+    -- between them (D46); 'Nothing' for nothing. It is evaluated whole
+    -- before the read ends: if that throws, the read ends with the
+    -- exception, as an interrupted one does, and the input and the key that
+    -- submitted it are kept, so the next read submits it again
+    afterSubmit :: Text -> Maybe Doc
   }
-  deriving stock (Eq, Show)
+
+-- | Read with this prompt, printing nothing after the input.
+promptSpec :: Prompt -> PromptSpec
+promptSpec p = PromptSpec {prompt = p, afterSubmit = const Nothing}
 
 -- | How reading an input ended.
 data ReadResult
@@ -222,9 +236,10 @@ runHistoryPure initial =
 -- one. An entry equal to the newest is not kept again. A file that does not
 -- exist, or cannot be read, is an empty history; one that does not exist is
 -- made when the first entry is kept, readable by its owner only, as a
--- shell's history is. An entry the file cannot take (its directory does not
--- exist, or is not writable) is kept in memory only: a history that cannot
--- be read or saved never ends an input.
+-- shell's history is, and so are the directories it is in. An entry the
+-- file cannot take (its directory cannot be made, or is not writable) is
+-- kept in memory only: a history that cannot be read or saved never ends an
+-- input.
 runHistoryFile :: (IOE :> es) => FilePath -> Eff (History : es) a -> Eff es a
 runHistoryFile path action = do
   exists <- liftIO (doesFileExist path)
@@ -237,7 +252,20 @@ runHistoryFile path action = do
     Recall q -> liftIO ((`recallFrom` q) <$> readIORef entries)
     Remember (HistoryEntry e) -> liftIO $ do
       kept <- atomicModifyIORef' entries (\es -> let es' = keep e es in (es', Seq.length es' /= Seq.length es))
-      when kept (void (try @IOException (appendTo path (encodeEntry e))))
+      when kept . void . try @IOException $ do
+        makeOwnDirectories (takeDirectory path)
+        appendTo path (encodeEntry e)
+
+-- | Make a directory and any it is in that do not exist, each readable,
+-- writable and searchable by its owner only.
+makeOwnDirectories :: FilePath -> IO ()
+makeOwnDirectories dir = do
+  exists <- doesDirectoryExist dir
+  unless exists $ do
+    let parent = takeDirectory dir
+    when (parent /= dir) (makeOwnDirectories parent)
+    made <- try @IOException (createDirectory dir ownerModes)
+    whenLeft_ made $ \err -> unless (isAlreadyExistsError err) (throwIO err)
 
 -- | Append bytes to a file, made readable and writable by its owner only if
 -- it does not exist.

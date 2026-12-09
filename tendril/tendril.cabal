@@ -82,6 +82,7 @@ library
     , directory ^>=1.3
     , effectful-core ^>=2.7.1
     , effectful-th ^>=1.0.0.4
+    , filepath ^>=1.5
     , stm ^>=2.5
     , text ^>=2.1
     , text-rope ^>=0.3
@@ -96,12 +97,17 @@ library
 executable tendril-demo
   import:           warnings, extensions
   main-is:          Main.hs
-  hs-source-dirs:   demo
+  hs-source-dirs:   demo demo-lib
   ghc-options:      -threaded
+  other-modules:    Tendril.Demo
   build-depends:
     , base ^>=4.21.2.0
     , canopy-prelude
+    , directory ^>=1.3.7
+    , effectful-core ^>=2.7.1
+    , filepath ^>=1.5
     , tendril
+    , text ^>=2.1
 
   mixins:
     base hiding (Prelude),
@@ -114,7 +120,10 @@ executable tendril-demo
 test-suite tendril-test
   import:           warnings, extensions
   type:             exitcode-stdio-1.0
-  hs-source-dirs:   test
+
+  -- demo-lib for Tendril.Demo, the demo's parts its regression cases reach.
+  -- It holds no Main.hs, so neither component can take the other's.
+  hs-source-dirs:   test demo-lib
   main-is:          Main.hs
 
   -- Test.Tendril.Term.Pty sets a pseudo-terminal's size, which tendril never
@@ -125,7 +134,9 @@ test-suite tendril-test
   -- runtime, which a program using it is built with (§5.7, D42).
   ghc-options:      -threaded
   other-modules:
+    Tendril.Demo
     Test.Tendril
+    Test.Tendril.Demo
     Test.Tendril.Edit.Command
     Test.Tendril.Edit.KillRing
     Test.Tendril.Edit.Mode

@@ -513,6 +513,53 @@ Written as changes land, not at release (DESIGN.md §2.9).
     a commit printed above an input nobody was reading, and the next read started empty, without
     the keys the first had taken. It now erases its region and puts back the editor's state and the
     events it had not stepped (DESIGN.md §5.8; regression 81).
+- `tendril-demo` (M2.15, DESIGN.md §5.1): a readline over `runLineEditor` with the Emacs keymap,
+  the history in `$XDG_STATE_HOME/tendril/history` (`--history FILE`, `--no-history`), word
+  completion and hints from it, each input printed back above the next, and `--tick SECONDS`, a
+  timer that commits a line from another thread while an input is edited. Its validator goes on to
+  a new line while a bracket is open or the last line ends in a backslash, indented two columns a
+  bracket. The executable depends on `directory` (1.3.7 or later, for `XdgState`),
+  `effectful-core`, `filepath` and `text`. Its command line and validator are
+  `Tendril.Demo`, in `demo-lib/`, which `tendril-test` also builds. M2's exit.
+- Fixed in review of M2.15's demo (PR #52), each with a numbered regression case unless it says why not:
+  - The validator clamped its bracket count at zero only at the end, so a closing bracket with
+    nothing open closed one opened after it, and Enter submitted `) (`. It clamps at every
+    character (regression 82).
+  - A history directory that could not be made (`--history /root/x/h`) threw before the first
+    prompt. `runHistoryFile` now makes its file's directories when it first appends, under the
+    guard that keeps what it cannot save in memory, and the demo makes none; the library depends
+    on `filepath` (regression 83).
+    A home `getXdgDirectory` cannot find leaves the history in memory only, too; no case covers
+    that, since it would mean unsetting the test process's `HOME`.
+  - A `--tick` whose microseconds overflowed an `Int` was taken, and the timer printed with a
+    wrapped delay. It is refused (regression 84).
+  - `--help` and `--version` were answered only as the last argument. They are answered wherever
+    they come (regression 85).
+  - The demo's `directory` bound allowed versions before `XdgState` (1.3.7). No regression case:
+    a test cannot pick the solver's version.
+  - The demo committed each input's echo after `readInput` returned, when the region was already
+    released, so a line from `--tick` could print between the input and its echo. A
+    `PromptSpec`'s `afterSubmit` is now drawn with the submitted input, in one draw under the
+    screen lock, and the demo echoes through it (DESIGN.md §5.8, D46). `PromptSpec` is a record of
+    two fields, and `promptSpec` builds one that prints nothing. Regression 86 shows the echo drawn
+    with its input; the window itself, between two draws, is one a test cannot arrange (§11.1).
+  - The validator counted brackets in strings and character literals, so Enter on `print("(")`
+    went on to a new line. It skips a double-quoted string, which ends at its closing quote or its
+    line's end, and a character literal (`'('`, `'\''`), and takes a prime (`f' (x`) as no quote
+    (DESIGN.md §5.1; regression 87).
+  - `runHistoryFile` made a history file's missing directories with the umask's mode (often
+    0755), though its documentation has them its owner's alone, as the file is. They are made 0700
+    (DESIGN.md §5.5; regression 88).
+  - A prompt's `afterSubmit` that threw lost its input: it was evaluated in the input's draw,
+    after the editor had moved past the submit, so the input was erased and the next read started
+    empty. It is evaluated whole first, and one that throws ends the read with the input kept
+    (DESIGN.md §5.8, D46; regression 89).
+  - `tendril-demo` prints nothing after an empty input, where it printed a bare `=> `, and its
+    `echo` is in `Tendril.Demo`, where `tendril-test` reaches it (DESIGN.md §5.1). No regression
+    case: it was a choice, not a bug, and a test covers `echo`.
+  - `tendril-test` built `Tendril.Demo` from `demo/`, which holds the demo's `Main.hs` beside the
+    test's, so its `main-is` was the test's only by the order of its source directories.
+    `Tendril.Demo` is in `demo-lib/`, which both build. No regression case: a build layout.
 
 ### M1: ghostty
 
