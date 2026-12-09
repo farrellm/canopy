@@ -49,7 +49,9 @@ tests =
       testCase "regression 85: --help and --version are answered wherever they come" $ do
         parse defaults ["--help", "--no-history"] @?= Left (ExitSuccess, usage)
         parse defaults ["--tick", "1", "--help"] @?= Left (ExitSuccess, usage)
-        first fst (parse defaults ["--version", "--tick", "1"]) @?= Left ExitSuccess
+        first fst (parse defaults ["--version", "--tick", "1"]) @?= Left ExitSuccess,
+      testCase "an option's argument is taken as it is, even --help" $
+        parse defaults ["--history", "--help"] @?= Right defaults {historyPath = Just "--help"}
     ]
   where
     valid = brackets . fromText

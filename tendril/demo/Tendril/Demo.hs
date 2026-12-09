@@ -25,8 +25,9 @@ data Options = Options
 
 -- | Read the command line over the defaults: the options, or the exit code
 -- and what to print before exiting. @--help@ and @--version@ are answered
--- wherever they come, and a @--tick@ whose microseconds overflow an 'Int'
--- is refused.
+-- wherever an option may come; an option's argument is taken as it is, so
+-- @--history --help@ names a file @--help@. A @--tick@ whose microseconds
+-- overflow an 'Int' is refused.
 parse :: Options -> [String] -> Either (ExitCode, Text) Options
 parse opts = \case
   [] -> Right opts
