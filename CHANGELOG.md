@@ -547,6 +547,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
     went on to a new line. It skips a double-quoted string, which ends at its closing quote or its
     line's end, and a character literal (`'('`, `'\''`), and takes a prime (`f' (x`) as no quote
     (DESIGN.md §5.1; regression 87).
+  - `runHistoryFile` made a history file's missing directories with the umask's mode (often
+    0755), though its documentation has them its owner's alone, as the file is. They are made 0700
+    (DESIGN.md §5.5; regression 88).
 
 ### M1: ghostty
 

@@ -50,7 +50,7 @@ module Tendril.Effect
   )
 where
 
-import Control.Exception (IOException, bracket, try)
+import Control.Exception (IOException, bracket, throwIO, try)
 import Data.ByteString qualified as BS
 import Data.Char (isAlphaNum, isMark)
 import Data.Sequence qualified as Seq
@@ -59,9 +59,11 @@ import Effectful (Eff, Effect, IOE, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.State.Static.Shared qualified as Shared
 import Effectful.TH (makeEffect)
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory (doesDirectoryExist, doesFileExist)
 import System.FilePath (takeDirectory)
-import System.Posix.Files (ownerReadMode, ownerWriteMode, unionFileModes)
+import System.IO.Error (isAlreadyExistsError)
+import System.Posix.Directory (createDirectory)
+import System.Posix.Files (ownerModes, ownerReadMode, ownerWriteMode, unionFileModes)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (..), closeFd, defaultFileFlags, openFd)
 import System.Posix.IO.ByteString (fdWrite)
 import Tendril.Editor (Candidate (..), CompletionList (..), HistoryEntry (..), HistoryQuery (..), Revision)
@@ -248,8 +250,19 @@ runHistoryFile path action = do
     Remember (HistoryEntry e) -> liftIO $ do
       kept <- atomicModifyIORef' entries (\es -> let es' = keep e es in (es', Seq.length es' /= Seq.length es))
       when kept . void . try @IOException $ do
-        createDirectoryIfMissing True (takeDirectory path)
+        makeOwnDirectories (takeDirectory path)
         appendTo path (encodeEntry e)
+
+-- | Make a directory and any it is in that do not exist, each readable,
+-- writable and searchable by its owner only.
+makeOwnDirectories :: FilePath -> IO ()
+makeOwnDirectories dir = do
+  exists <- doesDirectoryExist dir
+  unless exists $ do
+    let parent = takeDirectory dir
+    when (parent /= dir) (makeOwnDirectories parent)
+    made <- try @IOException (createDirectory dir ownerModes)
+    whenLeft_ made $ \err -> unless (isAlreadyExistsError err) (throwIO err)
 
 -- | Append bytes to a file, made readable and writable by its owner only if
 -- it does not exist.

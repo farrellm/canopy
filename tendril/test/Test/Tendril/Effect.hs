@@ -6,7 +6,7 @@ import Data.Text qualified as T
 import Effectful (runEff, runPureEff)
 import System.Directory (doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.IO (hClose, openTempFile)
-import System.Posix.Files (accessModes, fileMode, getFileStatus, intersectFileModes, nullFileMode, ownerReadMode, ownerWriteMode, setFileMode, unionFileModes)
+import System.Posix.Files (accessModes, fileMode, getFileStatus, intersectFileModes, nullFileMode, ownerModes, ownerReadMode, ownerWriteMode, setFileMode, unionFileModes)
 import Tendril.Editor (Candidate (..), CompletionList (..), EditorState, HistoryEntry (..), HistoryQuery (..), Revision, editor)
 import Tendril.Effect
 import Tendril.Keymap.Emacs (emacs)
@@ -76,15 +76,20 @@ tests =
         mode <- fileMode <$> getFileStatus path
         removeFile path
         intersectFileModes mode accessModes @?= unionFileModes ownerReadMode ownerWriteMode,
-      testCase "a history file's missing directories are made with it" $ do
+      -- Regression 88 (§5.5): runHistoryFile made a history file's missing
+      -- directories with the umask's mode, though they are its owner's
+      -- alone, as the file is.
+      testCase "regression 88: a history file's missing directories are made with it, its owner's alone" $ do
         dir <- getTemporaryDirectory
         (missing, h) <- openTempFile dir "tendril-history-dir"
         hClose h
         removeFile missing
         runEff . runHistoryFile (missing <> "/state/history") $ remember (HistoryEntry "one")
         made <- doesFileExist (missing <> "/state/history")
+        modes <- traverse (fmap ((`intersectFileModes` accessModes) . fileMode) . getFileStatus) [missing, missing <> "/state"]
         removeDirectoryRecursive missing
-        made @?= True,
+        made @?= True
+        modes @?= replicate 2 ownerModes,
       -- Regression 83 (§5.1, §5.5): tendril-demo made the history file's
       -- directory itself, before the first prompt, and one that could not be
       -- made threw, though a history that cannot be saved is kept in memory

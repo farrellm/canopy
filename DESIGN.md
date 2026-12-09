@@ -1002,7 +1002,7 @@ input printed back below it as its prompt's `afterSubmit` (D46), and an optional
 while the user types, which is the external printer of §5.8. Its one plug-in of its own is a
 validator by brackets: an input with an unclosed bracket outside its strings and character literals,
 or whose last line ends in a backslash, is `Incomplete`, so Enter starts a line. `runHistoryFile`
-makes the history file's directories (§5.5), so the demo does not.
+makes the history file's directories, its owner's alone (§5.5), so the demo does not.
 
 ### 5.2 Layers
 
@@ -1368,7 +1368,7 @@ first, and hints the rest of the newest entry that starts with the text, as fish
 `runNoCompleter` gives nothing. `runHistoryFile` reads its file once and appends each entry to it as
 it is kept, one entry to a line with backslashes doubled and line feeds written `\n`, so the file is
 only appended to and two editors can share one (a file it cannot read is an empty history, one it
-makes is its owner's alone, as a shell's is, with any directories it is in made as it is, and an
+makes is its owner's alone, as a shell's is, and so are any directories it makes for it, and an
 entry the file cannot take is kept in memory
 only, so a history that cannot be read or saved never ends an input); `runHistoryPure` keeps a list in
 shared state. Both skip an entry equal to the newest. The completer runs on the driver's completer
