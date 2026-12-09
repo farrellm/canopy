@@ -520,8 +520,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
   a new line while a bracket is open or the last line ends in a backslash, indented two columns a
   bracket. The executable depends on `directory` (1.3.7 or later, for `XdgState`),
   `effectful-core`, `filepath` and `text`. Its command line and validator are
-  `Tendril.Demo`, in `demo/`, which `tendril-test` also builds. M2's exit.
-- Fixed in review of M2.15's demo (PR #52), each with a numbered regression case but the last:
+  `Tendril.Demo`, in `demo-lib/`, which `tendril-test` also builds. M2's exit.
+- Fixed in review of M2.15's demo (PR #52), each with a numbered regression case unless it says why not:
   - The validator clamped its bracket count at zero only at the end, so a closing bracket with
     nothing open closed one opened after it, and Enter submitted `) (`. It clamps at every
     character (regression 82).
@@ -555,7 +555,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
     empty. It is evaluated whole first, and one that throws ends the read with the input kept
     (DESIGN.md §5.8, D46; regression 89).
   - `tendril-demo` prints nothing after an empty input, where it printed a bare `=> `, and its
-    `echo` is in `Tendril.Demo`, where `tendril-test` reaches it (DESIGN.md §5.1).
+    `echo` is in `Tendril.Demo`, where `tendril-test` reaches it (DESIGN.md §5.1). No regression
+    case: it was a choice, not a bug, and a test covers `echo`.
+  - `tendril-test` built `Tendril.Demo` from `demo/`, which holds the demo's `Main.hs` beside the
+    test's, so its `main-is` was the test's only by the order of its source directories.
+    `Tendril.Demo` is in `demo-lib/`, which both build. No regression case: a build layout.
 
 ### M1: ghostty
 

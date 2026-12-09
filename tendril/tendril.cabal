@@ -97,7 +97,7 @@ library
 executable tendril-demo
   import:           warnings, extensions
   main-is:          Main.hs
-  hs-source-dirs:   demo
+  hs-source-dirs:   demo demo-lib
   ghc-options:      -threaded
   other-modules:    Tendril.Demo
   build-depends:
@@ -121,8 +121,9 @@ test-suite tendril-test
   import:           warnings, extensions
   type:             exitcode-stdio-1.0
 
-  -- demo for Tendril.Demo, the demo's parts its regression cases reach.
-  hs-source-dirs:   test demo
+  -- demo-lib for Tendril.Demo, the demo's parts its regression cases reach.
+  -- It holds no Main.hs, so neither component can take the other's.
+  hs-source-dirs:   test demo-lib
   main-is:          Main.hs
 
   -- Test.Tendril.Term.Pty sets a pseudo-terminal's size, which tendril never
