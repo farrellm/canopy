@@ -3,6 +3,7 @@ module Main (main) where
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tendril qualified
 import Test.Tendril.Demo qualified
+import Test.Tendril.Edit.Bracket qualified
 import Test.Tendril.Edit.Command qualified
 import Test.Tendril.Edit.KillRing qualified
 import Test.Tendril.Edit.Mode qualified
@@ -39,6 +40,7 @@ main =
         Test.Tendril.Text.Oracle.tests,
         Test.Tendril.Text.Buffer.tests,
         Test.Tendril.Edit.KillRing.tests,
+        Test.Tendril.Edit.Bracket.tests,
         Test.Tendril.Edit.Command.tests,
         Test.Tendril.Edit.Mode.tests,
         Test.Tendril.Edit.Undo.tests,

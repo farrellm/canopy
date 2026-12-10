@@ -138,6 +138,7 @@ test-suite tendril-test
     Tendril.Demo
     Test.Tendril
     Test.Tendril.Demo
+    Test.Tendril.Edit.Bracket
     Test.Tendril.Edit.Command
     Test.Tendril.Edit.KillRing
     Test.Tendril.Edit.Mode
