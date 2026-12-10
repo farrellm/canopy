@@ -58,10 +58,12 @@ layout mode w0 d = reaching below (grid mode (offset w) (map toList (toList with
     padded = Seq.fromList (map (padRow w) rows)
     withBoxes = foldl' (drawBox mode w cursor) padded d.boxes
 
--- | A logical line: the 'Doc' lines with each newline in a run made a line
--- break, and each run's text sanitized.
+-- | A piece of a logical line: sanitized text in a style, or the place a
+-- 'Cursor' marks.
 data Item = Chars Style Text | Mark
 
+-- | A 'Doc' line's logical lines: each newline in a run breaks it, and each
+-- run's text is sanitized.
 logical :: Line -> [[Item]]
 logical (Line inlines) = go [] inlines
   where
@@ -201,6 +203,7 @@ pieceStyles ss = \case
   [] -> []
   (t, _) : rest -> fromMaybe plain (viaNonEmpty head ss) : pieceStyles (drop (T.length t) ss) rest
 
+-- | A row of cells cut or filled with plain blanks to the width.
 padRow :: Word -> [Cell] -> Seq Cell
 padRow w cs = Seq.fromList (take (fromIntegral w) (cs <> repeat (blank plain)))
 

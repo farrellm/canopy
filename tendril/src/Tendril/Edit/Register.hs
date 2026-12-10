@@ -8,7 +8,6 @@ module Tendril.Edit.Register
     Registers,
     emptyRegisters,
     store,
-    appendTo,
     recall,
   )
 where
@@ -33,14 +32,6 @@ emptyRegisters = Registers Map.empty
 -- Just "x"
 store :: Register -> Text -> Registers -> Registers
 store r t (Registers m) = Registers (Map.insert r t m)
-
--- | The registers with a text added to the end of what one holds, as vi's
--- upper-case register names do.
---
--- >>> recall (Register 'a') (appendTo (Register 'a') "y" (store (Register 'a') "x" emptyRegisters))
--- Just "xy"
-appendTo :: Register -> Text -> Registers -> Registers
-appendTo r t (Registers m) = Registers (Map.insertWith (flip (<>)) r t m)
 
 -- | What a register holds, if anything.
 recall :: Register -> Registers -> Maybe Text

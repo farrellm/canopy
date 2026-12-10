@@ -99,7 +99,7 @@ changes old new = concat (zipWith rowChanges [0 ..] (toList new.rows))
     width = fromOffset new.width
     rowChanges r cs =
       let trailing = fromIntegral (trailingBlanks cs)
-       in map (span' r cs trailing) $ case Seq.lookup (fromIntegral r) olds of
+       in map (toChange r cs trailing) $ case Seq.lookup (fromIntegral r) olds of
             Just before
               | before == cs -> []
               | otherwise -> map (withTail cs) (spans (Seq.zipWith (/=) before cs))
@@ -123,7 +123,7 @@ changes old new = concat (zipWith rowChanges [0 ..] (toList new.rows))
     -- written spaces there, and the host's reflow counts a written space
     -- (D43). So what the host holds of a row is the row without its trailing
     -- blanks, as 'Tendril.Term.Output.resized' takes it.
-    span' r cs trailing (s, e) =
+    toChange r cs trailing (s, e) =
       let blanks = width - trailing
           erase = e >= blanks
           start = if erase then min s blanks else s

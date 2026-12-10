@@ -132,6 +132,10 @@ data Wanted = Wanted
     wantedHint :: Maybe (Revision, Buffer)
   }
 
+-- | No request waiting.
+nothingWanted :: Wanted
+nothingWanted = Wanted {wantedCompletion = Nothing, wantedHint = Nothing}
+
 -- | What is on the host, behind the lock.
 data Screen = Screen
   { -- | what has been drawn of the live region
@@ -172,7 +176,7 @@ data Driver = Driver
 runLineEditor :: (IOE :> es, Completer :> es, History :> es) => Settings -> Eff (LineEditor : es) a -> Eff es a
 runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unlift -> do
   events <- newTQueueIO
-  wanted <- newTVarIO (Wanted Nothing Nothing)
+  wanted <- newTVarIO nothingWanted
   sz <- size cfg.tty
   screen <- newMVar Screen {drawn = region, live = Nothing, wide = maybe 80 (known 80 . (.columns)) sz, high = maybe 24 (known 24 . (.rows)) sz}
   editorState <- newIORef cfg.initial
@@ -337,14 +341,12 @@ readInput d th after = do
       writeIORef d.editorState s
       atomically $ do
         traverse_ (unGetTQueue d.events) (reverse es)
-        writeTVar d.wanted (Wanted Nothing Nothing)
+        writeTVar d.wanted nothingWanted
       -- The input is printed whole, as a commit is, so that one taller
       -- than the screen is too: a frame would draw only the window it is
       -- scrolled to. What the prompt prints after a submitted input is in
       -- the same draw, under the lock, so no commit comes between (D46).
-      draw d $ \sc ->
-        let (bs, r) = Output.commit d.sync sc.high (lay d sc <$> submitted d.mode p th before : below) Nothing sc.drawn
-         in (bs, sc {drawn = r, live = Nothing})
+      draw d (commitScreen d (submitted d.mode p th before : below) Nothing)
       pure result
 
 -- | A read an exception ended: the editor as of the events it had not
@@ -360,12 +362,8 @@ interrupted d = mask_ $ do
           atomically (traverse_ (unGetTQueue d.events) (reverse es))
       )
   writeIORef d.reading Nothing
-  atomically (writeTVar d.wanted (Wanted Nothing Nothing))
-  draw d $ \sc -> case sc.live of
-    Nothing -> ("", sc)
-    Just _ ->
-      let (bs, r) = Output.commit d.sync sc.high [] Nothing sc.drawn
-       in (bs, sc {drawn = r, live = Nothing})
+  atomically (writeTVar d.wanted nothingWanted)
+  draw d (whenLive (\_ -> commitScreen d [] Nothing))
 
 -- * The screen
 
@@ -394,27 +392,32 @@ draw d f = modifyMVar_ d.screen $ \sc0 -> do
 lay :: Driver -> Screen -> Doc -> Grid
 lay d sc = layout d.mode (offset sc.wide)
 
+-- | Draw over what has been drawn of the live region: the bytes, and the
+-- screen with the region they leave.
+onRegion :: (Region -> (ByteString, Region)) -> Screen -> (ByteString, Screen)
+onRegion f sc = let (bs, r) = f sc.drawn in (bs, sc {drawn = r})
+
+-- | Documents printed above the live region ("Tendril.Term.Output"'s
+-- @commit@), and then a live document drawn whole below them, if there is
+-- one, which the screen then holds as its live region.
+commitScreen :: Driver -> [Doc] -> Maybe Doc -> Screen -> (ByteString, Screen)
+commitScreen d docs live sc = onRegion (Output.commit d.sync sc.high (map (lay d sc) docs) (lay d sc <$> live)) sc {live = live}
+
+-- | A draw of the live region, or nothing if there is none.
+whenLive :: (Doc -> Screen -> (ByteString, Screen)) -> Screen -> (ByteString, Screen)
+whenLive f sc = maybe ("", sc) (`f` sc) sc.live
+
 -- | The live region's frame, if there is one.
 frameLive :: Driver -> Screen -> (ByteString, Screen)
-frameLive d sc = case sc.live of
-  Just doc ->
-    let (bs, r) = frame d.sync sc.high (lay d sc doc) sc.drawn
-     in (bs, sc {drawn = r})
-  Nothing -> ("", sc)
+frameLive d = whenLive (\doc sc -> onRegion (frame d.sync sc.high (lay d sc doc)) sc)
 
 -- | Print a document above the live region, or where the cursor is.
 commitDoc :: Driver -> Doc -> IO ()
-commitDoc d doc = draw d $ \sc ->
-  let (bs, r) = Output.commit d.sync sc.high [lay d sc doc] (lay d sc <$> sc.live) sc.drawn
-   in (bs, sc {drawn = r})
+commitDoc d doc = draw d $ \sc -> commitScreen d [doc] sc.live sc
 
 -- | Draw the live region again, whole.
 redrawLive :: Driver -> IO ()
-redrawLive d = draw d $ \sc -> case sc.live of
-  Nothing -> ("", sc)
-  Just doc ->
-    let (bs, r) = Output.commit d.sync sc.high [] (Just (lay d sc doc)) sc.drawn
-     in (bs, sc {drawn = r})
+redrawLive d = draw d (whenLive (commitScreen d [] . Just))
 
 -- | The host is this size now. A new width returns to the live region's
 -- first row, wherever the host's reflow put it, so that the next frame
@@ -424,10 +427,7 @@ resizeScreen :: Driver -> Screen -> Size -> (ByteString, Screen)
 resizeScreen d sc sz =
   let sc' = sc {wide = known sc.wide sz.columns, high = known sc.high sz.rows}
    in case sc.live of
-        Just _
-          | sc'.wide /= sc.wide ->
-              let (gone, r) = resized d.settings.reflow sc'.wide sc.drawn
-               in (gone, sc' {drawn = r})
+        Just _ | sc'.wide /= sc.wide -> onRegion (resized d.settings.reflow sc'.wide) sc'
         _ -> ("", sc')
 
 -- | Take a size the host reported in band ('resizeScreen'). It does not

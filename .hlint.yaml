@@ -8,7 +8,8 @@
 # naming the same module, `Foo.*` is one component and `Foo.**` is `Foo` and
 # all descendants, and bare `Foo` does not match `Foo.Bar`. The rules are by
 # module name, so they span packages; `Main` is not trusted with anything,
-# because tendril-demo's Main and canopy's are the same name. lint/fixtures/
+# because tendril-demo's Main and canopy's are the same name, except by rule 8
+# (a consumer may import any of tendril's layers, D47). lint/fixtures/
 # checks each rule (lint/check-layering.sh).
 - modules:
     # 1. The raw ghostty binding is private to the high-level one, and its tests.
@@ -69,6 +70,31 @@
     # 7. The house uses optics (§2.7).
     - name: Control.Lens.**
       within: []
+
+    # 8. Tendril's layers (§5.2) import only downward: each is imported by
+    #    itself, the layers above it, and what is outside tendril's library,
+    #    Main included (a consumer may use any public module). The widgets (T3)
+    #    use layout (T4), and layout never a widget. T0 needs no rule.
+    - name: Tendril.Edit.**
+      within: [Tendril.Edit.**, Tendril.Keymap.**, Tendril.Widget.**, Tendril.Render.**,
+               Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: Tendril.Keymap.**
+      within: [Tendril.Keymap.**, Tendril.Widget.**, Tendril.Render.**,
+               Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: Tendril.Widget.**
+      within: [Tendril.Widget.**, Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: Tendril.Render.**
+      within: [Tendril.Render.**, Tendril.Widget.**, Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: Tendril.Term.**
+      within: [Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: [Tendril.Editor.**, Tendril.Effect, Tendril.Run]
+      within: [Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
 
 # A scoped handle's continuation is rank-2, so its argument cannot be
 # eta-reduced away (GHC does not deeply skolemise).

@@ -44,7 +44,8 @@ two disagree, the design is the intent and the code is behind. Conventions are c
    `OverloadedRecordDot`, `OverloadedStrings` and `OverloadedLabels`. Anything else, including
    `BlockArguments`, is declared per module or not used, and M0 writes `f $ do`.
 4. **Layering is a lint rule, by module name, across packages** (§2.6). `Main` is trusted with
-   nothing, because `tendril-demo`'s `Main` and `canopy`'s have the same name. So a test suite's
+   nothing, because `tendril-demo`'s `Main` and `canopy`'s have the same name. The one exception is
+   rule 8: `Main` may import any of tendril's layers, as any consumer may (D47). So a test suite's
    tests live in `Test.*` modules, not in its `Main`. A rule change comes with fixtures in
    `lint/fixtures/{reported,allowed}`.
 5. **Ormolu reads `default-extensions` from each package's `.cabal`. Never pass `--no-cabal`.**
