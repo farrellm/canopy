@@ -29,51 +29,45 @@ import Tendril.Text.Units (Range, Unit (..), range)
 -- Nothing
 bracketEnclosing :: Buffer -> Range 'CodePoint -> Maybe (Range 'CodePoint)
 bracketEnclosing b r = do
-  (start, open) <- outward [] (clustersBefore b r.start)
-  end <- onward open [] (clustersFrom b r.end)
-  pure (range start end)
+  ((start, _), open) <- unmatched Closing (clustersBefore b r.start)
+  (c, close) <- unmatched Opening (clustersFrom b r.end)
+  guard (open == close)
+  pure (range start (clusterEnd c))
+
+-- | Walking away from the range, the first bracket facing back toward it
+-- that none passed is waiting for, and its kind. The brackets facing away
+-- wait, each for one of its kind; 'Nothing' if one is met by another kind,
+-- or if the clusters run out.
+unmatched :: Facing -> [(o, Text)] -> Maybe ((o, Text), BracketKind)
+unmatched away = go []
   where
-    -- Back from the range's start: the closing brackets passed wait for
-    -- their openers, and the first opener with none waiting is the pair's.
-    outward waiting = \case
-      [] -> Nothing
-      (o, c) : cs -> case bracket c of
-        Just (Closing k) -> outward (k : waiting) cs
-        Just (Opening k) -> case waiting of
-          [] -> Just (o, k)
-          k' : rest
-            | k == k' -> outward rest cs
-            | otherwise -> Nothing
-        Nothing -> outward waiting cs
-    -- On from its end: the openers passed wait for their closers, and the
-    -- first closer with none waiting must close the pair's opener.
-    onward open waiting = \case
+    go waiting = \case
       [] -> Nothing
       c@(_, t) : cs -> case bracket t of
-        Just (Opening k) -> onward open (k : waiting) cs
-        Just (Closing k) -> case waiting of
-          []
-            | k == open -> Just (clusterEnd c)
-            | otherwise -> Nothing
-          k' : rest
-            | k == k' -> onward open rest cs
-            | otherwise -> Nothing
-        Nothing -> onward open waiting cs
+        Nothing -> go waiting cs
+        Just (f, k)
+          | f == away -> go (k : waiting) cs
+          | otherwise -> case waiting of
+              [] -> Just (c, k)
+              k' : rest
+                | k == k' -> go rest cs
+                | otherwise -> Nothing
 
--- | A bracket, and which way it faces.
-data Bracket = Opening BracketKind | Closing BracketKind
+-- | Which way a bracket faces.
+data Facing = Opening | Closing
+  deriving stock (Eq)
 
 -- | A kind of bracket.
 data BracketKind = Round | Square | Curly
   deriving stock (Eq)
 
--- | The bracket a cluster starts with, if any.
-bracket :: Text -> Maybe Bracket
+-- | The bracket a cluster starts with, if any, and which way it faces.
+bracket :: Text -> Maybe (Facing, BracketKind)
 bracket t = case T.uncons t of
-  Just ('(', _) -> Just (Opening Round)
-  Just ('[', _) -> Just (Opening Square)
-  Just ('{', _) -> Just (Opening Curly)
-  Just (')', _) -> Just (Closing Round)
-  Just (']', _) -> Just (Closing Square)
-  Just ('}', _) -> Just (Closing Curly)
+  Just ('(', _) -> Just (Opening, Round)
+  Just ('[', _) -> Just (Opening, Square)
+  Just ('{', _) -> Just (Opening, Curly)
+  Just (')', _) -> Just (Closing, Round)
+  Just (']', _) -> Just (Closing, Square)
+  Just ('}', _) -> Just (Closing, Curly)
   _ -> Nothing
