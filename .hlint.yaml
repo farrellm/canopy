@@ -8,7 +8,8 @@
 # naming the same module, `Foo.*` is one component and `Foo.**` is `Foo` and
 # all descendants, and bare `Foo` does not match `Foo.Bar`. The rules are by
 # module name, so they span packages; `Main` is not trusted with anything,
-# because tendril-demo's Main and canopy's are the same name. lint/fixtures/
+# because tendril-demo's Main and canopy's are the same name, except by rule 8
+# (a consumer may import any of tendril's layers, D47). lint/fixtures/
 # checks each rule (lint/check-layering.sh).
 - modules:
     # 1. The raw ghostty binding is private to the high-level one, and its tests.

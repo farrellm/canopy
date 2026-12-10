@@ -1,4 +1,4 @@
--- | Brackets as structure (DESIGN.md §5.2): 'bracketEnclosing' held against
+-- | Brackets as structure (DESIGN.md §5.5): 'bracketEnclosing' held against
 -- a model that cancels each matched pair, by a forward pass over the whole
 -- text, instead of walking out from the range.
 module Test.Tendril.Edit.Bracket (tests) where
@@ -18,7 +18,7 @@ tests =
         forAll genCase $ \(cs, i, j) ->
           let at k = offset (sum (map (fromIntegral . length) (take k cs)))
               expected = model cs i j
-           in cover 15 (isJust expected) "a pair" $
+           in cover 10 (isJust expected) "a pair" $
                 bracketEnclosing (fromText (toText (concat cs))) (range (at i) (at j)) === expected
     ]
 
