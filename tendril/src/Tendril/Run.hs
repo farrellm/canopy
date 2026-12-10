@@ -346,7 +346,7 @@ readInput d th after = do
       -- than the screen is too: a frame would draw only the window it is
       -- scrolled to. What the prompt prints after a submitted input is in
       -- the same draw, under the lock, so no commit comes between (D46).
-      draw d (withoutLive . commitScreen d (submitted d.mode p th before : below) Nothing)
+      draw d (commitScreen d (submitted d.mode p th before : below) Nothing)
       pure result
 
 -- | A read an exception ended: the editor as of the events it had not
@@ -363,9 +363,7 @@ interrupted d = mask_ $ do
       )
   writeIORef d.reading Nothing
   atomically (writeTVar d.wanted nothingWanted)
-  draw d $ \sc -> case sc.live of
-    Nothing -> ("", sc)
-    Just _ -> withoutLive (commitScreen d [] Nothing sc)
+  draw d (whenLive (\_ -> commitScreen d [] Nothing))
 
 -- * The screen
 
@@ -401,19 +399,17 @@ onRegion f sc = let (bs, r) = f sc.drawn in (bs, sc {drawn = r})
 
 -- | Documents printed above the live region ("Tendril.Term.Output"'s
 -- @commit@), and then a live document drawn whole below them, if there is
--- one.
+-- one, which the screen then holds as its live region.
 commitScreen :: Driver -> [Doc] -> Maybe Doc -> Screen -> (ByteString, Screen)
-commitScreen d docs live sc = onRegion (Output.commit d.sync sc.high (map (lay d sc) docs) (lay d sc <$> live)) sc
+commitScreen d docs live sc = onRegion (Output.commit d.sync sc.high (map (lay d sc) docs) (lay d sc <$> live)) sc {live = live}
 
--- | The screen with no live region, once an input is done.
-withoutLive :: (ByteString, Screen) -> (ByteString, Screen)
-withoutLive = second (\sc -> sc {live = Nothing})
+-- | A draw of the live region, or nothing if there is none.
+whenLive :: (Doc -> Screen -> (ByteString, Screen)) -> Screen -> (ByteString, Screen)
+whenLive f sc = maybe ("", sc) (`f` sc) sc.live
 
 -- | The live region's frame, if there is one.
 frameLive :: Driver -> Screen -> (ByteString, Screen)
-frameLive d sc = case sc.live of
-  Just doc -> onRegion (frame d.sync sc.high (lay d sc doc)) sc
-  Nothing -> ("", sc)
+frameLive d = whenLive (\doc sc -> onRegion (frame d.sync sc.high (lay d sc doc)) sc)
 
 -- | Print a document above the live region, or where the cursor is.
 commitDoc :: Driver -> Doc -> IO ()
@@ -421,9 +417,7 @@ commitDoc d doc = draw d $ \sc -> commitScreen d [doc] sc.live sc
 
 -- | Draw the live region again, whole.
 redrawLive :: Driver -> IO ()
-redrawLive d = draw d $ \sc -> case sc.live of
-  Nothing -> ("", sc)
-  Just doc -> commitScreen d [] (Just doc) sc
+redrawLive d = draw d (whenLive (commitScreen d [] . Just))
 
 -- | The host is this size now. A new width returns to the live region's
 -- first row, wherever the host's reflow put it, so that the next frame
