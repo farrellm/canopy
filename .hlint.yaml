@@ -70,6 +70,31 @@
     - name: Control.Lens.**
       within: []
 
+    # 8. Tendril's layers (§5.2) import only downward: each is imported by
+    #    itself, the layers above it, and what is outside tendril's library,
+    #    Main included (a consumer may use any public module). The widgets (T3)
+    #    use layout (T4), and layout never a widget. T0 needs no rule.
+    - name: Tendril.Edit.**
+      within: [Tendril.Edit.**, Tendril.Keymap.**, Tendril.Widget.**, Tendril.Render.**,
+               Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: Tendril.Keymap.**
+      within: [Tendril.Keymap.**, Tendril.Widget.**, Tendril.Render.**,
+               Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: Tendril.Widget.**
+      within: [Tendril.Widget.**, Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: Tendril.Render.**
+      within: [Tendril.Render.**, Tendril.Widget.**, Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: Tendril.Term.**
+      within: [Tendril.Term.**, Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+    - name: [Tendril.Editor.**, Tendril.Effect, Tendril.Run]
+      within: [Tendril.Editor.**, Tendril.Effect, Tendril.Run,
+               Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
+
 # A scoped handle's continuation is rank-2, so its argument cannot be
 # eta-reduced away (GHC does not deeply skolemise).
 - ignore: {name: Eta reduce, within: [Ghostty.Effectful.Encode, Ghostty.Effectful.Render]}

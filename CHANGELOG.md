@@ -569,6 +569,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - `Tendril.Run` draws through one helper over the screen's region in place of six copies,
     `Tendril.Term.Input` builds chords with `key`, `Tendril.Editor.View.inputLines` loses an
     unused parameter, and several private names say what they are.
+  - tendril's layers (DESIGN.md §5.2) are a lint rule, `.hlint.yaml`'s rule 8 (D47); the widgets'
+    use of layout, T3 on T4, is the one exception and is stated.
 
 ### M1: ghostty
 

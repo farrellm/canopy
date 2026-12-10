@@ -272,6 +272,12 @@ The rules, by module name across all packages:
    enforces that.
 7. **`Control.Lens.**` is banned everywhere.** The house uses optics (§2.7). A rule with an empty
    `within`.
+8. **Tendril's layers (§5.2) import only downward** (D47). Each of T1–T6 may be imported by its own
+   layer and those above it, and by anything outside tendril's library: the umbrella `Tendril`,
+   `Tendril.Demo`, `Canopy.**`, `Test.**`, `Bench.**` and `Main`. A consumer may use any of
+   tendril's public modules, so `Main` is trusted here, as it is nowhere else; the rule is about
+   tendril's insides. T3 may use T4 (a widget is a document, laid out), and T4 not T3. T0 needs no
+   rule: everything may import it, and it importing upward is caught by the higher layers' rules.
 
 ### 2.7 House style
 
@@ -1015,6 +1021,10 @@ makes the history file's directories, its owner's alone (§5.5), so the demo doe
 | T4 layout | `Tendril.Render.Style`, `.Doc`, `.Layout`, `.Grid`, `.Diff` | no |
 | T5 terminal | `Tendril.Term.Input` (decoder), `.Output` (VT emitter), `.Tty` (raw mode, size, SIGWINCH), `.Caps` (capability probing) | decoder, emitter and `.Caps` no; `.Tty` yes |
 | T6 driver | `Tendril.Editor` (`EditorState`, `step`; §5.8), `Tendril.Editor.View` (`view`, the renderer), `Tendril.Effect`, `Tendril.Run` | `.Editor` and `.Editor.View` no; the others yes |
+
+Each layer imports only those below it, except that the widgets (T3) build their documents with
+T4's `Doc` and lay out with its `Layout`, and T4 never sees a widget. §2.6's rule 8 enforces it
+(D47).
 
 T0–T5's pure parts and `Tendril.Editor` are where nearly all the logic and all the property tests
 are.
@@ -3287,6 +3297,7 @@ input; a per-session toggle hides them.
 | D44 | A history search's new text, typed or deleted, keeps the match shown while it contains the text, and moves made before the text's matches come go on from it; a key that would take the match, pressed with none shown while the history is asked for one, waits for the answer with the input after it, as a hold does (D40). Before, typing started again from the newest entry, so Enter pressed ahead of the answer took nothing and the match shown flickered to the input on each key (M2.12 review; D42 and D43 are M2.13's) | §5.8 |
 | D45 | tendril's driver keeps one editor thread, which alone steps the editor, fed by an input thread (which owns the decoder and its timeout) and a completer thread, which asks only the newest request of each kind, and none whose text has since changed; the screen is behind a lock, so a commit may come from any thread, and each draw reads the size under it first. Raw mode and the threads last for `runLineEditor`'s body, not one input, so keys typed ahead are kept. `Completer`'s operations carry the request's revision (M2.14) | §5.5, §5.8 |
 | D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. It is the caller's code, so it is evaluated whole before the editor's state moves and outside the lock: one that throws ends the read with the input kept, as any exception does (regression 89). `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
+| D47 | tendril's layers (§5.2) are a lint rule (§2.6, rule 8): each of T1–T6 is imported only by its own layer, those above it, and what is outside tendril's library (`Main` included, since a consumer may use any public module). The widgets (T3) use layout (T4), as they did from M2.12, and layout never uses a widget; the order is kept, and its one exception stated, so that the layer numbers cited elsewhere stay put (refactor review) | §2.6, §5.2 |
 
 ### 15.2 Deferred
 
