@@ -62,14 +62,15 @@ data Theme = Theme
   }
   deriving stock (Eq, Show)
 
--- | A bold @> @ prompt, a faint hint, the selection in inverse video, the
+-- | A bold @> @ prompt, a faint grey hint (the palette's 8, so a host that
+-- ignores faint still sets it apart from the input), the selection in inverse video, the
 -- diagnostic in red, the menu on grey (the palette's 8) with the chosen
 -- candidate in inverse video, and the text searched for underlined.
 defaultTheme :: Theme
 defaultTheme =
   Theme
     { prompt = Prompt.textPrompt plain {bold = True} "> ",
-      hint = plain {faint = True},
+      hint = plain {faint = True, foreground = Palette 8},
       selection = plain {inverse = True},
       problem = Palette 1,
       diagnostic = plain {foreground = Palette 1},

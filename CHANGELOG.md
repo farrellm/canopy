@@ -573,6 +573,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
     (`unmatched`), held to what they did by a property against a model that cancels pairs.
   - tendril's layers (DESIGN.md §5.2) are a lint rule, `.hlint.yaml`'s rule 8 (D47); the widgets'
     use of layout, T3 on T4, is the one exception and is stated.
+- `defaultTheme`'s hint is grey (the palette's 8) as well as faint: a host that ignores SGR 2, as
+  some multiplexers do, drew the hint in the input's own colour. The `hint` and `hint-cursor-back`
+  widget goldens hold the colour. No numbered regression case: a style, not a bug in tendril.
 
 ### M1: ghostty
 
