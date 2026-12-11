@@ -4,6 +4,6 @@ cells
 0 1.11111111111111
 styles
 0 0-1 bold
-0 4-15 faint
+0 4-15 faint fg=8
 cursor
 0 2
