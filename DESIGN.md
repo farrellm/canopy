@@ -235,6 +235,8 @@ three as `arguments`, since hlint does not read cabal files.
 Per module, as needed: `TemplateHaskell` (only for `makeFieldLabelsNoPrefix` and
 `makeEffect`), `UndecidableInstances` (only where `LabelOptic` instances are made, by
 `makeFieldLabelsNoPrefix` or by hand: their equality constraints fail the coverage condition),
+`RequiredTypeArguments` (a type a caller must name, as `zoomMaybe`'s state, D48),
+`ExplicitNamespaces` (to pass one written `type Model`, where the name is also a constructor's),
 `TypeFamilies`, `CApiFFI`, `StrictData` (§10.7), `PatternSynonyms`,
 `DuplicateRecordFields` (where records in one module share a field name, read by record dot).
 
@@ -314,10 +316,14 @@ The rules, by module name across all packages:
   Prisms for sum types (`#_Busy`), affine traversals for "the selected completion, if any".
   `Canopy.Optics` provides the effectful state operators (`use`, `.=`, `%=`, `zoomMaybe`) over
   `Effectful.State.Static.Local`, since `Optics.State` is mtl-shaped. Effectful's `State s :> es`
-  has no functional dependency, as mtl's `MonadState s m` has, so a label leaves `s` ambiguous, as
-  it does for effectful's own `get`; each operator takes the state's type as its first type
-  argument, `use @Model #count`, `(.=) @Model #count 0`, and an optic of a known type needs none
-  (D48, D-deferred-17).
+  has no functional dependency, as mtl's `MonadState s m` has, so a label alone leaves `s`
+  ambiguous, as it does for effectful's own `get`. `canopy`'s library and suites compile with
+  `effectful-plugin`, which takes `s` from the only `State` in the row that fits, so
+  `use #count` and `#count .= 0` need nothing more. `zoomMaybe` takes the state's type as a
+  required argument, `zoomMaybe (type Model) (#child % #_Ready) …`, and in its action, whose row
+  holds two `State`s, each operation names its state (`get @PromptInfo`, `use @Model #count`;
+  each takes the type first): the plugin runs before a label's type is solved, so left to infer
+  the outer state it can give the inner operations that one (D48).
 - Explicit export lists everywhere; `Internal` modules hold representations and their siblings the
   API.
 - No partial functions; indexing returns `Maybe` or `Either`.
@@ -3308,7 +3314,7 @@ input; a per-session toggle hides them.
 | D45 | tendril's driver keeps one editor thread, which alone steps the editor, fed by an input thread (which owns the decoder and its timeout) and a completer thread, which asks only the newest request of each kind, and none whose text has since changed; the screen is behind a lock, so a commit may come from any thread, and each draw reads the size under it first. Raw mode and the threads last for `runLineEditor`'s body, not one input, so keys typed ahead are kept. `Completer`'s operations carry the request's revision (M2.14) | §5.5, §5.8 |
 | D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. It is the caller's code, so it is evaluated whole before the editor's state moves and outside the lock: one that throws ends the read with the input kept, as any exception does (regression 89). `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
 | D47 | tendril's layers (§5.2) are a lint rule (§2.6, rule 8): each of T1–T6 is imported only by its own layer, those above it, and what is outside tendril's library (`Main` included, since a consumer may use any public module). The widgets (T3) use layout (T4), as they did from M2.12, and layout never uses a widget; the order is kept, and its one exception stated, so that the layer numbers cited elsewhere stay put (refactor review) | §2.6, §5.2 |
-| D48 | Canopy's state operators (`Canopy.Optics`) take the state's type as their first type argument, and the project uses no type-checker plugin: effectful's `:>` has no functional dependency, so a label (`#count`) cannot fix the state, and `use @Model #count` names it where the optic does not. `effectful-plugin` would infer it from the row, at the cost of a compiler plugin in every module that uses state (M3.1) | §2.7 |
+| D48 | `canopy` compiles with `effectful-plugin`, so `use #count` finds its state in the row, as mtl's functional dependency would (effectful's `:>` has none, and a label cannot say). The plugin commits as soon as one candidate's other constraints can be met, and it runs before a label's type is solved: inside `zoomMaybe (#phase % #_Running)`, with the outer state left to it, a bare `get` was given the outer state, because the inner one's label was not yet solved and so did not "fit". So `zoomMaybe` takes its state's type as a required argument, which makes the plugin's choices there either right or ambiguous, and in its action each operation names its state. The plugin's cost is the `ghc` library in canopy's build plan; no package already in the plan moved (M3.1) | §2.4, §2.7 |
 
 ### 15.2 Deferred
 
@@ -3330,7 +3336,6 @@ input; a per-session toggle hides them.
 | D-deferred-14 | Whether "up, or history on the first line" (and down on the last) becomes commands a keymap binds (`LineUpOrHistory`, `LineDownOrHistory`), as ending input did (D40), instead of the editor recalling history whenever `Move LineUp` or `Move LineDown` would not move (§5.4, §5.8) | M6.1's vi keymap, or M6.2's user keybindings: a keymap that wants `Move LineUp` to stay put on the first line (vi's `k` in normal mode), or one that wants history on another key |
 | D-deferred-15 | Whether moving back from a taken history-search match recalls the entry before the match, as readline does, instead of the newest (§5.8, D41): the history would report each match's place in it | Users who expect readline's order after C-r, or a history plug-in that can report positions cheaply |
 | D-deferred-16 | How `Output.resized` learns how far up the region's first row can be (§5.6, D43): today it works the rows out from the `Region` alone, so a region the host scrolled into its scrollback, or one whose reflow left the cursor on the screen's last row (libghostty-vt then drops blank rows rather than scroll, and `resized` moves up too far, erasing a row of output), is out of its model, and the resize property discards both. The answer is likely the cursor's screen row passed in, from a cursor position report after the resize, with `resized` staying pure and clamping its move to it. **Not taken in M2.14**: the report would hold every redraw after a resize for a round trip to the host, and the clamp would change nothing in the first case (`CUU` already stops at the screen's top, and the rows in the scrollback are out of reach either way); whether it fixes the second is not known. So the driver sends none | A row of output seen erased after a resize near the screen's bottom (M2.15's daily use, or a user): then the report is sent after a resize, and the property generates regions near the bottom rather than discarding them |
-| D-deferred-17 | `effectful-plugin`, which picks `State s :> es` by the only `State` in the row, so that `use #count` needs no `@Model` (D48) | The type applications crowding canopy's shell, from M3.4: most uses of `Canopy.Optics` needing one |
 
 ---
 

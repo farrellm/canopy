@@ -1,3 +1,5 @@
+{-# LANGUAGE RequiredTypeArguments #-}
+
 -- | Optics over @effectful@'s static local state (DESIGN.md §2.7).
 --
 -- @Optics.State@ is written for mtl's @MonadState@, which the house does not
@@ -6,17 +8,20 @@
 -- and run an action on a part that may be absent with 'zoomMaybe'.
 --
 -- Effectful's @State s :> es@ has no functional dependency, as mtl's
--- @MonadState s m@ has, so nothing in the row says what @s@ is, and a label
--- (@#count@) cannot say it either (D48). Each operation takes the state's
--- type as its first type argument, so a call names it where the optic does
--- not:
+-- @MonadState s m@ has, so a label (@#count@) alone does not say what @s@ is.
+-- @canopy@ compiles with @effectful-plugin@, which takes @s@ from the row
+-- when exactly one @State@ there fits what the call asks of it (D48):
 --
--- > use @Model #count
--- > (.=) @Model #count 0
--- > zoomMaybe @Model (#child % #_Ready) …
+-- > use #count
+-- > #count .= 0
 --
--- An optic whose type is already known (a named @Lens' Model a@) needs no
--- application.
+-- 'zoomMaybe' puts a second @State@ in its action's row. The plugin can
+-- choose between the two wrongly while the part's type is still unknown,
+-- since a label's type is solved after it runs, so 'zoomMaybe' takes the
+-- state's type as a required argument, @zoomMaybe (type Model)@, and in its
+-- action every operation names its state: @get \@Int@, @use \@Model #count@.
+-- Each operation here takes the state's type as its first type argument for
+-- that.
 module Canopy.Optics
   ( use,
     (.=),
@@ -47,18 +52,30 @@ o %= f = modify (over o f)
 -- one, and write what the action leaves back; 'Nothing', and the action not
 -- run, if it has none. The model's states are constructors that carry what
 -- each needs (§6.4), so an action on what only one state has goes through
--- that constructor's prism, as @zoomMaybe (#child % #_Ready) …@.
+-- that constructor's prism:
+--
+-- > zoomMaybe (type Model) (#child % #_Ready) $ do
+-- >   info <- get @PromptInfo
+-- >   …
+--
+-- The state's type comes first, and is required (D48): the action's row
+-- holds two @State@s, and @effectful-plugin@, left to infer the outer one,
+-- can give the inner operations the outer state. With it named, an
+-- operation in the action that does not name its own state either finds
+-- one state that fits or fails to compile. (@type@ is needed where the
+-- type's name is also a constructor's, under @ExplicitNamespaces@.)
 --
 -- The write-back goes into the state as the action left it: a change the
 -- action made to the whole state is kept, and if that change removed the
 -- target, the part is dropped.
 zoomMaybe ::
-  forall s k is a r es.
+  forall s ->
+  forall k is a r es.
   (Is k An_AffineTraversal, State s :> es) =>
   Optic' k is s a ->
   Eff (State a : es) r ->
   Eff es (Maybe r)
-zoomMaybe o act =
+zoomMaybe _ o act =
   get >>= \s -> case preview t s of
     Nothing -> pure Nothing
     Just a -> do

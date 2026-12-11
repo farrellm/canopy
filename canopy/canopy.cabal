@@ -39,10 +39,14 @@ library
   other-modules:    Paths_canopy
   autogen-modules:  Paths_canopy
   hs-source-dirs:   src
+
+  -- D48: picks State s :> es by the row, so a label needs no @Model.
+  ghc-options:      -fplugin=Effectful.Plugin
   build-depends:
     , base ^>=4.21.2.0
     , canopy-prelude
     , effectful-core ^>=2.7.1
+    , effectful-plugin ^>=2.2
     , ghostty-effectful
     , optics ^>=0.4.2
     , tendril
@@ -80,6 +84,9 @@ test-suite canopy-test
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test
   main-is:          Main.hs
+
+  -- D48, as the library.
+  ghc-options:      -fplugin=Effectful.Plugin
   other-modules:
     Test.Canopy
     Test.Canopy.Optics
@@ -90,6 +97,7 @@ test-suite canopy-test
     , canopy
     , canopy-prelude
     , effectful-core ^>=2.7.1
+    , effectful-plugin ^>=2.2
     , optics ^>=0.4.2
     , tasty ^>=1.5
     , tasty-hunit ^>=0.10.2

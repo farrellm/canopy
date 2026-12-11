@@ -488,9 +488,11 @@ budgets met, or each miss recorded (§13).
   and `Pos space u`: read by record dot (`HasField`), updated by `#line` and `#col`, which keep the
   space and unit. `Line` and `Pos` are nominal, with coercion tests; the `Line` one fails with its
   annotation removed. Effectful's `State s :> es` has no functional dependency, so a label cannot
-  fix `s` (nor can effectful's own `get`): `Canopy.Optics`' four operations take the state's type
-  first, `use @Model #count` (D48), and `effectful-plugin` is deferred until the applications crowd
-  M3.4's shell (D-deferred-17). `zoomMaybe` writes its part back into the state as the action left
+  fix `s` (nor can effectful's own `get`): `canopy` compiles with `effectful-plugin` (D48). It runs
+  before a label's type is solved, and gave a bare `get` in `zoomMaybe`'s action the outer state,
+  so `zoomMaybe` takes its state's type as a required argument (`zoomMaybe (type Model) …`) and
+  its action names each operation's state. `zoomMaybe` writes its part back into the state as the
+  action left
   it. **Done.**
 
 ### M3.2 PTY
