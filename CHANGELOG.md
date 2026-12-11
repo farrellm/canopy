@@ -46,6 +46,17 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - Stale text: the introduction, §2.8 step 1, §2.1's dependency table, §8.5's cleaning rule,
     PLAN.md's header and M1.6's note, and the root `CLAUDE.md`.
 
+### M3: canopy
+
+- `Canopy.Units` and `Canopy.Optics`, canopy's C0 vocabulary (M3.1, DESIGN.md §2.7, §10.1).
+  `Canopy.Units` re-exports tendril's units and adds the coordinate spaces: `Space`, an abstract
+  `Line space` and `Pos space u`, read by record dot and updated by labels that keep its space and
+  unit, every parameter nominal (D30), with tests that a coercion of a line's or a position's space
+  or unit does not type-check. `Canopy.Optics` is `use`, `.=`, `%=` and `zoomMaybe` over
+  effectful's static local state. Effectful's `:>` cannot infer the state from a label, so each
+  takes the state's type as its first type argument (D48); `effectful-plugin`, which would infer
+  it, is D-deferred-17. `canopy` gains its `optics` dependency.
+
 ### M2: tendril
 
 - `scripts/gen-unicode-tables.py` writes `Tendril.Text.Unicode.Tables` from the UCD at 18.0.0,

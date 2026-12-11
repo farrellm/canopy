@@ -31,7 +31,11 @@ common extensions
 
 library
   import:           warnings, extensions
-  exposed-modules:  Canopy
+  exposed-modules:
+    Canopy
+    Canopy.Optics
+    Canopy.Units
+
   other-modules:    Paths_canopy
   autogen-modules:  Paths_canopy
   hs-source-dirs:   src
@@ -40,6 +44,7 @@ library
     , canopy-prelude
     , effectful-core ^>=2.7.1
     , ghostty-effectful
+    , optics ^>=0.4.2
     , tendril
     , tree-sitter-effectful
     , text ^>=2.1
@@ -75,12 +80,17 @@ test-suite canopy-test
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test
   main-is:          Main.hs
-  other-modules:    Test.Canopy
+  other-modules:
+    Test.Canopy
+    Test.Canopy.Optics
+    Test.Canopy.Units
+
   build-depends:
     , base ^>=4.21.2.0
     , canopy
     , canopy-prelude
     , effectful-core ^>=2.7.1
+    , optics ^>=0.4.2
     , tasty ^>=1.5
     , tasty-hunit ^>=0.10.2
 
