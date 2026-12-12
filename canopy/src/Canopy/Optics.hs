@@ -67,7 +67,9 @@ o %= f = modify (over o f)
 --
 -- The write-back goes into the state as the action left it: a change the
 -- action made to the whole state is kept, and if that change removed the
--- target, the part is dropped.
+-- target, the part is dropped. A change the action made through the whole
+-- state to the target itself is not kept: the part the action leaves is
+-- written over it.
 zoomMaybe ::
   forall s ->
   forall k is a r es.
