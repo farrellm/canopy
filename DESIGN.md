@@ -233,7 +233,11 @@ common extensions
 three as `arguments`, since hlint does not read cabal files.
 
 Per module, as needed: `TemplateHaskell` (only for `makeFieldLabelsNoPrefix` and
-`makeEffect`), `TypeFamilies`, `CApiFFI`, `StrictData` (§10.7), `PatternSynonyms`,
+`makeEffect`), `UndecidableInstances` (only where `LabelOptic` instances are made, by
+`makeFieldLabelsNoPrefix` or by hand: their equality constraints fail the coverage condition),
+`RequiredTypeArguments` (a type a caller must name, as `zoomMaybe`'s state, D48),
+`ExplicitNamespaces` (to pass one written `type Model`, where the name is also a constructor's),
+`TypeFamilies`, `CApiFFI`, `StrictData` (§10.7), `PatternSynonyms`,
 `DuplicateRecordFields` (where records in one module share a field name, read by record dot).
 
 ### 2.5 Formatting and lint
@@ -311,7 +315,15 @@ The rules, by module name across all packages:
   dot; updating uses optics**: `m.editor.buffer` to read, `m & #editor % #buffer .~ b` to write.
   Prisms for sum types (`#_Busy`), affine traversals for "the selected completion, if any".
   `Canopy.Optics` provides the effectful state operators (`use`, `.=`, `%=`, `zoomMaybe`) over
-  `Effectful.State.Static.Local`, since `Optics.State` is mtl-shaped.
+  `Effectful.State.Static.Local`, since `Optics.State` is mtl-shaped. Effectful's `State s :> es`
+  has no functional dependency, as mtl's `MonadState s m` has, so a label alone leaves `s`
+  ambiguous, as it does for effectful's own `get`. `canopy`'s library and suites compile with
+  `effectful-plugin`, which takes `s` from the only `State` in the row that fits, so
+  `use #count` and `#count .= 0` need nothing more. `zoomMaybe` takes the state's type as a
+  required argument, `zoomMaybe (type Model) (#child % #_Ready) …`, and in its action, whose row
+  holds two `State`s, each operation names its state (`get @PromptInfo`, `use @Model #count`;
+  each takes the type first): the plugin runs before a label's type is solved, so left to infer
+  the outer state it can give the inner operations that one (D48).
 - Explicit export lists everywhere; `Internal` modules hold representations and their siblings the
   API.
 - No partial functions; indexing returns `Maybe` or `Either`.
@@ -2712,13 +2724,17 @@ code points (Haskell `Text` APIs, and the cursor, on a cluster boundary: D34), g
 terminal cells, and host-terminal cells. Confusing two is the single most common bug in editors.
 
 ```haskell
-newtype Offset (u :: Unit) = Offset Word
-data Pos (space :: Space) (u :: Unit) = Pos { line :: Line space, col :: Offset u }
+newtype Offset (u :: Unit) = Offset Word            -- tendril's, abstract
+newtype Line (space :: Space) = Line Word           -- canopy's, abstract
+data Pos (space :: Space) (u :: Unit) = Pos (Line space) (Offset u)
 data Space = Input | ShadowDoc | ChildGrid | HostGrid
 ```
 
-No `Num` instance on `Offset` (adding two offsets in different units cannot type-check); conversions
-are functions of the rope that owns the text.
+No `Num` instance on `Offset` or `Line` (adding two offsets in different units cannot type-check);
+conversions are functions of the rope that owns the text. `Canopy.Units` holds `Space`, `Line` and
+`Pos`, and re-exports tendril's units. A `Pos` is read by record dot (`p.line`, `p.col`, from
+`HasField` instances, not selectors) and updated by the labels `#line` and `#col`, which keep its
+space and unit.
 
 **Every parameter that carries a guarantee has a nominal role** (D30). GHC infers a phantom role
 for a parameter no field mentions, and `coerce` then changes it without the constructor in scope:
@@ -3298,6 +3314,7 @@ input; a per-session toggle hides them.
 | D45 | tendril's driver keeps one editor thread, which alone steps the editor, fed by an input thread (which owns the decoder and its timeout) and a completer thread, which asks only the newest request of each kind, and none whose text has since changed; the screen is behind a lock, so a commit may come from any thread, and each draw reads the size under it first. Raw mode and the threads last for `runLineEditor`'s body, not one input, so keys typed ahead are kept. `Completer`'s operations carry the request's revision (M2.14) | §5.5, §5.8 |
 | D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. It is the caller's code, so it is evaluated whole before the editor's state moves and outside the lock: one that throws ends the read with the input kept, as any exception does (regression 89). `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
 | D47 | tendril's layers (§5.2) are a lint rule (§2.6, rule 8): each of T1–T6 is imported only by its own layer, those above it, and what is outside tendril's library (`Main` included, since a consumer may use any public module). The widgets (T3) use layout (T4), as they did from M2.12, and layout never uses a widget; the order is kept, and its one exception stated, so that the layer numbers cited elsewhere stay put (refactor review) | §2.6, §5.2 |
+| D48 | `canopy` compiles with `effectful-plugin`, so `use #count` finds its state in the row, as mtl's functional dependency would (effectful's `:>` has none, and a label cannot say). The plugin commits as soon as one candidate's other constraints can be met, and it runs before a label's type is solved: inside `zoomMaybe (#phase % #_Running)`, with the outer state left to it, a bare `get` was given the outer state, because the inner one's label was not yet solved and so did not "fit". So `zoomMaybe` takes its state's type as a required argument, which makes the plugin's choices there either right or ambiguous, and in its action each operation names its state. The plugin's cost is the `ghc` library in canopy's build plan; no package already in the plan moved (M3.1) | §2.4, §2.7 |
 
 ### 15.2 Deferred
 

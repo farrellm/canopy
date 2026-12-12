@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is next. Steps
+(M2.1–M2.15). M3 is under way (M3.1). Steps
 are numbered `M<n>.<k>`
 and are in dependency order within a milestone.
 
@@ -484,6 +484,16 @@ budgets met, or each miss recorded (§13).
 
 - `Canopy.Optics` (`use`, `.=`, `%=`, `zoomMaybe` over static local state), `Canopy.Units`
   (`Pos space u`, `Space`).
+- `Canopy.Units` re-exports tendril's `Unit` and `Offset` and adds `Space`, an abstract `Line space`
+  and `Pos space u`: read by record dot (`HasField`), updated by `#line` and `#col`, which keep the
+  space and unit. `Line` and `Pos` are nominal, with coercion tests; the `Line` one fails with its
+  annotation removed. Effectful's `State s :> es` has no functional dependency, so a label cannot
+  fix `s` (nor can effectful's own `get`): `canopy` compiles with `effectful-plugin` (D48). It runs
+  before a label's type is solved, and gave a bare `get` in `zoomMaybe`'s action the outer state,
+  so `zoomMaybe` takes its state's type as a required argument (`zoomMaybe (type Model) …`) and
+  its action names each operation's state. `zoomMaybe` writes its part back into the state as the
+  action left
+  it. **Done.**
 
 ### M3.2 PTY
 
