@@ -31,7 +31,7 @@ module Canopy.Optics
 where
 
 import Effectful (Eff, (:>))
-import Effectful.State.Static.Local (State, get, gets, modify, runState)
+import Effectful.State.Static.Local (State, gets, modify, runState)
 import Optics (A_Getter, A_Setter, An_AffineTraversal, Is, Optic, Optic', castOptic, over, preview, set, view)
 
 infix 4 .=, %=
@@ -39,14 +39,17 @@ infix 4 .=, %=
 -- | What the optic sees in the state.
 use :: forall s k is a es. (Is k A_Getter, State s :> es) => Optic' k is s a -> Eff es a
 use o = gets (view o)
+{-# INLINE use #-}
 
 -- | Set what the optic focuses on in the state.
 (.=) :: forall s k is a b es. (Is k A_Setter, State s :> es) => Optic k is s s a b -> b -> Eff es ()
 o .= b = modify (set o b)
+{-# INLINE (.=) #-}
 
 -- | Apply a function to what the optic focuses on in the state.
 (%=) :: forall s k is a b es. (Is k A_Setter, State s :> es) => Optic k is s s a b -> (a -> b) -> Eff es ()
 o %= f = modify (over o f)
+{-# INLINE (%=) #-}
 
 -- | Run an action with the optic's target as its state, if the state has
 -- one, and write what the action leaves back; 'Nothing', and the action not
@@ -77,13 +80,12 @@ zoomMaybe ::
   Optic' k is s a ->
   Eff (State a : es) r ->
   Eff es (Maybe r)
-zoomMaybe _ o act =
-  get >>= \s -> case preview t s of
-    Nothing -> pure Nothing
-    Just a -> do
-      (r, a') <- runState a act
-      modify (set t a')
-      pure (Just r)
+zoomMaybe _ o act = do
+  target <- gets (preview t)
+  forM target $ \a -> do
+    (r, a') <- runState a act
+    modify (set t a')
+    pure r
   where
     -- 'Is' is not transitive, so the optic is cast once to the kind that
     -- both previews and sets.

@@ -35,7 +35,6 @@ library
     Canopy
     Canopy.Optics
     Canopy.Units
-
   other-modules:    Paths_canopy
   autogen-modules:  Paths_canopy
   hs-source-dirs:   src

@@ -18,21 +18,9 @@ tests :: TestTree
 tests =
   testGroup
     "Canopy.Units"
-    [ testCase "coerce cannot change a line's space" $ do
-        r <- try (evaluate lineInputToShadow)
-        case r of
-          Left (TypeError _) -> pass
-          Right (_ :: Coercion (Line 'Input) (Line 'ShadowDoc)) -> assertFailure "a Line 'Input coerces to a Line 'ShadowDoc",
-      testCase "coerce cannot change a position's space" $ do
-        r <- try (evaluate posInputToShadow)
-        case r of
-          Left (TypeError _) -> pass
-          Right (_ :: Coercion (Pos 'Input 'Byte) (Pos 'ShadowDoc 'Byte)) -> assertFailure "a Pos 'Input coerces to a Pos 'ShadowDoc",
-      testCase "coerce cannot change a position's unit" $ do
-        r <- try (evaluate posByteToUtf16)
-        case r of
-          Left (TypeError _) -> pass
-          Right (_ :: Coercion (Pos 'Input 'Byte) (Pos 'Input 'Utf16)) -> assertFailure "a Pos 'Input 'Byte coerces to a Pos 'Input 'Utf16",
+    [ refused "coerce cannot change a line's space" lineInputToShadow,
+      refused "coerce cannot change a position's space" posInputToShadow,
+      refused "coerce cannot change a position's unit" posByteToUtf16,
       testCase "a position reads by record dot and updates by label" $ do
         let p = Pos (line 3) (offset 7) :: Pos 'Input 'CodePoint
             q = p & #col .~ offset 9 & #line .~ line 4
@@ -49,3 +37,12 @@ posInputToShadow = Coercion
 
 posByteToUtf16 :: Coercion (Pos 'Input 'Byte) (Pos 'Input 'Utf16)
 posByteToUtf16 = Coercion
+
+-- | The coercion did not type-check: evaluating it throws its deferred
+-- type error.
+refused :: String -> Coercion a b -> TestTree
+refused name c = testCase name $ do
+  r <- try (evaluate c)
+  case r of
+    Left (TypeError _) -> pass
+    Right Coercion -> assertFailure (name <> ": it coerced")

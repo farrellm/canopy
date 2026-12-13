@@ -86,11 +86,11 @@ instance
   (k ~ A_Lens, a ~ Line space, b ~ Line space) =>
   LabelOptic "line" k (Pos space u) (Pos space u) a b
   where
-  labelOptic = lens (\(Pos l _) -> l) (\(Pos _ c) l -> Pos l c)
+  labelOptic = lens (.line) (\(Pos _ c) l -> Pos l c)
 
 -- | Type-preserving: a new column is in the position's own unit.
 instance
   (k ~ A_Lens, a ~ Offset u, b ~ Offset u) =>
   LabelOptic "col" k (Pos space u) (Pos space u) a b
   where
-  labelOptic = lens (\(Pos _ c) -> c) (\(Pos l _) c -> Pos l c)
+  labelOptic = lens (.col) (\(Pos l _) c -> Pos l c)
