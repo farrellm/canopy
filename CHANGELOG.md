@@ -48,6 +48,24 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
+  `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
+  `SETSID` (the child leads a session whose controlling terminal is the slave), every signal at
+  its default and an empty mask, the launch's directory and whole environment, and a pipe as fd 3
+  when asked for (§7.5). The master and the channel are nonblocking, and `readSome`, `writeAll`
+  and `writeChannel` wait on them through GHC's IO manager. `close` hangs the terminal up and
+  kills a child that outlives a second; a thread reaps it (`awaitExit`, `exitStatus`). `termios`
+  reads `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `VINTR` and `VEOF` from the master. Tests against
+  real children read the session, controlling terminal, descriptors, signal masks and directory
+  from `/proc`; `canopy-test` is now `-threaded`, and the library gains `bytestring` and `unix`.
+- Fixed in M3.2, found by its descriptor test: every child inherited a pipe GHC's runtime holds
+  without `O_CLOEXEC`. The spawn now closes every descriptor above the child's own
+  (`posix_spawn_file_actions_addclosefrom_np`, glibc 2.34) (DESIGN.md §6.2; regression 90).
+- DESIGN.md §6.2 and §14.2: GHC's runtime does not ignore `SIGPIPE` (at 9.12.4 it catches it with an
+  empty handler, which `exec` resets), so the reason for resetting signals and the mask is what
+  canopy itself inherited and the spawning thread's mask; two ✗ rows record both findings, and
+  the open musl check gains `addclosefrom_np`.
+
 - `Canopy.Units` and `Canopy.Optics`, canopy's C0 vocabulary (M3.1, DESIGN.md §2.7, §10.1).
   `Canopy.Units` re-exports tendril's units and adds the coordinate spaces: `Space`, an abstract
   `Line space` and `Pos space u`, read by record dot and updated by labels that keep its space and

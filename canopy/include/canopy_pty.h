@@ -1,0 +1,35 @@
+/* The child's pseudo-terminal, for Canopy.Ffi.Pty (DESIGN.md §6.2).
+ *
+ * The child is started with posix_spawn, never fork, which a threaded GHC
+ * runtime cannot do safely. Every function returns 0 on success and an errno
+ * value on failure, so Haskell needs no errno of its own. */
+#ifndef CANOPY_PTY_H
+#define CANOPY_PTY_H
+
+#include <stdint.h>
+#include <sys/types.h>
+
+/* Open a pseudo-terminal of the given size, with IUTF8 set, and start file
+ * on it (searched for in canopy's PATH, as execvp does) with argv and envp,
+ * both NULL-terminated, in the working directory dir.
+ *
+ * The child is the leader of a new session, whose controlling terminal is
+ * the slave, open as its fds 0, 1 and 2. Every signal is at its default and
+ * none is blocked: an ignored signal and the mask survive exec, and canopy
+ * may have been started with some ignored (a shell's & ignores SIGINT). When
+ * side_channel is nonzero, the read end of a new pipe is the child's fd 3.
+ * No other descriptor is open in the child.
+ *
+ * On success *master is the master, open O_CLOEXEC and O_NONBLOCK, *pid the
+ * child, and *channel the pipe's write end (O_CLOEXEC, O_NONBLOCK), or -1
+ * without a side channel. Canopy holds nothing else: the slave is never open
+ * in canopy. On failure nothing is left open and no child runs. */
+int canopy_pty_spawn(const char *file, char *const argv[], char *const envp[], const char *dir,
+                     uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t ypixel,
+                     int side_channel, int *master, pid_t *pid, int *channel);
+
+/* Set the size of the terminal whose master is fd (TIOCSWINSZ). The kernel
+ * sends SIGWINCH to the terminal's foreground process group. */
+int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t ypixel);
+
+#endif

@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.2). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -504,6 +504,17 @@ budgets met, or each miss recorded (§13).
 - Tests: child is session leader with a controlling tty; termios changes visible from the master;
   the child reads a frame from fd 3; the child has `SIGPIPE` at its default, an empty mask and the
   launch's working directory.
+- `Canopy.Ffi.Pty` alone marshals the shim's pointers; `Canopy.Child.Pty` is plain `IO` over it:
+  `spawn`/`withPty` (a `Spawn`: program, arguments, the whole environment, directory, tendril's
+  `Size`, a side channel or not) returning `Either SpawnError`, `close` (hang up, a second's grace,
+  then `SIGKILL`), `awaitExit` and `exitStatus` from a reaping thread, `readSome` and `writeAll`
+  over the nonblocking master, `resize`, `termios` (read through `unix`'s `tcgetattr`, no C) and
+  `writeChannel`. The terminal starts with `IUTF8`. GHC's runtime does not ignore `SIGPIPE`, as
+  DESIGN.md §6.2 said (it catches it, and `exec` resets that), so the test makes the case itself:
+  the test ignores `SIGPIPE` and the spawning thread blocks `SIGUSR1`. The test of what fds the
+  child holds found GHC's runtime holding a pipe without `O_CLOEXEC`, which every child inherited:
+  the spawn closes every descriptor above the child's own (`addclosefrom_np`, glibc 2.34), and
+  musl's check gains it (§6.2, §14.2). Each guard's test fails with the guard taken out. **Done.**
 
 ### M3.3 Child effect and fake REPL
 

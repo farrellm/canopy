@@ -1,0 +1,97 @@
+{-# LANGUAGE CApiFFI #-}
+
+-- | The PTY shim (@cbits/canopy_pty.c@, DESIGN.md §6.2): the one place canopy
+-- marshals pointers for it (§10.6). Private to "Canopy.Child.Pty" (§2.6 rule
+-- 3), which gives it its types; what this module exports takes and returns
+-- plain values.
+module Canopy.Ffi.Pty
+  ( Spawned (..),
+    spawn,
+    setSize,
+  )
+where
+
+import Data.ByteString qualified as BS
+import Foreign.C.Error (Errno (..))
+import Foreign.C.String (CString)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (alloca)
+import Foreign.Marshal.Array (withArray0)
+import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Storable (peek)
+import System.Posix.Internals (withFilePath)
+import System.Posix.Types (CPid (..), Fd (..), ProcessID)
+
+foreign import capi unsafe "canopy_pty.h canopy_pty_spawn"
+  c_spawn ::
+    CString ->
+    Ptr CString ->
+    Ptr CString ->
+    CString ->
+    Word16 ->
+    Word16 ->
+    Word16 ->
+    Word16 ->
+    CInt ->
+    Ptr CInt ->
+    Ptr CPid ->
+    Ptr CInt ->
+    IO CInt
+
+foreign import capi unsafe "canopy_pty.h canopy_pty_set_size"
+  c_set_size :: CInt -> Word16 -> Word16 -> Word16 -> Word16 -> IO CInt
+
+-- | A child started on a pseudo-terminal: the master, the child, and the
+-- side channel's write end if one was asked for.
+data Spawned = Spawned
+  { -- | the master, @O_CLOEXEC@ and @O_NONBLOCK@
+    master :: Fd,
+    -- | the child, the leader of its own session
+    pid :: ProcessID,
+    -- | the write end of the pipe that is the child's fd 3
+    channel :: Maybe Fd
+  }
+
+-- | Open a pseudo-terminal of the given rows, columns and pixel width and
+-- height, and start the program (searched for in canopy's @PATH@) on it with
+-- the arguments (the program's name first) and the environment (each
+-- @NAME=value@), in the directory; with a side channel as fd 3 when asked.
+-- The errno of what failed otherwise, with nothing left open or running.
+spawn ::
+  FilePath ->
+  [ByteString] ->
+  [ByteString] ->
+  FilePath ->
+  (Word16, Word16, Word16, Word16) ->
+  Bool ->
+  IO (Either Errno Spawned)
+spawn file args env dir (rows, cols, xpixel, ypixel) side =
+  withFilePath file $ \cfile ->
+    withFilePath dir $ \cdir ->
+      withCStrings args $ \cargs ->
+        withCStrings env $ \cenv ->
+          withArray0 nullPtr cargs $ \argv ->
+            withArray0 nullPtr cenv $ \envp ->
+              alloca $ \pm -> alloca $ \pp -> alloca $ \pc -> do
+                err <-
+                  c_spawn cfile argv envp cdir rows cols xpixel ypixel (bool 0 1 side) pm pp pc
+                if err /= 0
+                  then pure (Left (Errno err))
+                  else do
+                    m <- peek pm
+                    p <- peek pp
+                    c <- peek pc
+                    pure . Right $
+                      Spawned {master = Fd m, pid = p, channel = if c < 0 then Nothing else Just (Fd c)}
+
+-- | Set the terminal's rows, columns and pixel width and height, through its
+-- master. The errno when that fails.
+setSize :: Fd -> (Word16, Word16, Word16, Word16) -> IO (Maybe Errno)
+setSize (Fd fd) (rows, cols, xpixel, ypixel) = do
+  err <- c_set_size fd rows cols xpixel ypixel
+  pure (if err == 0 then Nothing else Just (Errno err))
+
+-- | Each string as a C string, for as long as the action runs.
+withCStrings :: [ByteString] -> ([CString] -> IO a) -> IO a
+withCStrings [] k = k []
+withCStrings (s : ss) k = BS.useAsCString s $ \c -> withCStrings ss (k . (c :))
