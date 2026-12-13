@@ -1,7 +1,16 @@
 module Main (main) where
 
 import Test.Canopy qualified
-import Test.Tasty (defaultMain)
+import Test.Canopy.Optics qualified
+import Test.Canopy.Units qualified
+import Test.Tasty (defaultMain, testGroup)
 
 main :: IO ()
-main = defaultMain Test.Canopy.tests
+main =
+  defaultMain $
+    testGroup
+      "canopy"
+      [ Test.Canopy.tests,
+        Test.Canopy.Optics.tests,
+        Test.Canopy.Units.tests
+      ]
