@@ -15,8 +15,8 @@
 -- > use #count
 -- > #count .= 0
 --
--- 'zoomMaybe''s action sees only its target's @State@, so the same holds in
--- it. 'zoomMaybe'' also lets its action change the whole state, so two
+-- The action of 'zoomMaybe' sees only its target's @State@, so the same holds
+-- in it. 'zoomMaybe'' also lets its action change the whole state, so two
 -- @State@s are in its row, and each operation there names its own:
 -- @get \@Int@, @use \@Model #count@. Each operation here takes the state's
 -- type as its first type argument for that.
