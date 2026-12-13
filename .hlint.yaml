@@ -96,6 +96,6 @@
       within: [Tendril.Editor.**, Tendril.Effect, Tendril.Run,
                Tendril, Tendril.Demo, Canopy.**, Main, Test.**, Bench.**]
 
-# A scoped handle's continuation is rank-2, so its argument cannot be
-# eta-reduced away (GHC does not deeply skolemise).
-- ignore: {name: Eta reduce, within: [Ghostty.Effectful.Encode, Ghostty.Effectful.Render]}
+# A scoped handle's continuation, and zoomMaybe's action, are rank-2, so
+# their argument cannot be eta-reduced away (GHC does not deeply skolemise).
+- ignore: {name: Eta reduce, within: [Ghostty.Effectful.Encode, Ghostty.Effectful.Render, Canopy.Optics]}

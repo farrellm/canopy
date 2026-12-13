@@ -52,12 +52,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
   `Canopy.Units` re-exports tendril's units and adds the coordinate spaces: `Space`, an abstract
   `Line space` and `Pos space u`, read by record dot and updated by labels that keep its space and
   unit, every parameter nominal (D30), with tests that a coercion of a line's or a position's space
-  or unit does not type-check. `Canopy.Optics` is `use`, `.=`, `%=` and `zoomMaybe` over
-  effectful's static local state. Effectful's `:>` cannot infer the state from a label, so
-  `canopy` compiles with `effectful-plugin`, and `use #count` needs no type (D48). The plugin gave
-  a bare `get` inside `zoomMaybe` the outer state, before the inner one's label was solved, so
-  `zoomMaybe` takes its state's type as a required argument, `zoomMaybe (type Model) …`, and its
-  action names the state of each operation. `canopy` gains its `optics` and `effectful-plugin`
+  or unit does not type-check. `Canopy.Optics` is `use`, `.=`, `%=`, `zoomMaybe` and
+  `zoomMaybe'` over effectful's static local state. Effectful's `:>` cannot infer the state from a
+  label, so `canopy` compiles with `effectful-plugin`, and `use #count` needs no type (D48). The
+  plugin gave a bare `get` in a zoomed action the outer state, before the inner one's label was
+  solved, so `zoomMaybe`'s action is rank-2 and sees only its target. `zoomMaybe'`, whose action
+  may change the whole state, takes its state's type as a required argument,
+  `zoomMaybe' (type Model) …`, and its action names the state of each operation. `canopy` gains its `optics` and `effectful-plugin`
   dependencies.
 
 ### M2: tendril

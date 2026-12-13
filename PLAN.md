@@ -488,11 +488,11 @@ budgets met, or each miss recorded (§13).
   space and unit. `Line` and `Pos` are nominal, with coercion tests; the `Line` one fails with its
   annotation removed. Effectful's `State s :> es` has no functional dependency, so a label cannot
   fix `s` (nor can effectful's own `get`): `canopy` compiles with `effectful-plugin` (D48). It runs
-  before a label's type is solved, and gave a bare `get` in `zoomMaybe`'s action the outer state,
-  so `zoomMaybe` takes its state's type as a required argument (`zoomMaybe (type Model) …`) and
-  its action names each operation's state. `zoomMaybe` writes its part back into the state as the
-  action left it.
-  **Done.**
+  before a label's type is solved, and gave a bare `get` in a zoomed action the outer state, so
+  `zoomMaybe`'s action is rank-2 and sees only its target. `zoomMaybe'` lets the action change the
+  whole state: it takes the state's type as a required argument (`zoomMaybe' (type Model) …`), its
+  action names each operation's state, and it writes the part back into the state as the action
+  left it. M3.4 drops `zoomMaybe'` if no handler needs it. **Done.**
 
 ### M3.2 PTY
 
