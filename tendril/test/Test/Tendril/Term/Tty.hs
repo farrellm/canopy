@@ -175,13 +175,18 @@ tests =
           got @?= Bytes "ab",
       testCase "the probe reads the replies, and keeps the keys typed ahead" $ withPty $ \master slave -> do
         withRaw (tty slave) pass $ \r -> do
-          -- A key typed before the replies, and one after DA1's.
-          hostSend master "x\ESC[?1u\ESC[?2026;2$y\ESC[?62c"
-          hostSend master "y"
+          -- A key typed before the replies, and one after DA1's in the same
+          -- read. One write, so one read: the probe stops once DA1 answers,
+          -- and a key sent in a second write may come after that, which a
+          -- loaded CI runner showed. Such a key is the caller's to read.
+          hostSend master "x\ESC[?1u\ESC[?2026;2$y\ESC[?62cy"
           (caps, evs, _) <- probe r 1_000_000 decoder
           caps.kittyFlags @?= Just 1
           caps.primary @?= Just [62]
           [k.chord | Key k <- evs] @?= [key (Char 'x'), key (Char 'y')]
+          hostSend master "z"
+          later <- receive (tty slave) (Just 1_000_000)
+          later @?= Bytes "z"
         sent <- drain master
         sent @?= queries <> shown,
       testCase "regression 72: the probe keeps a reply to none of its queries" $ withPty $ \master slave -> do

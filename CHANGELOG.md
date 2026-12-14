@@ -61,6 +61,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - Fixed in M3.2, found by its descriptor test: every child inherited a pipe GHC's runtime holds
   without `O_CLOEXEC`. The spawn now closes every descriptor above the child's own
   (`posix_spawn_file_actions_addclosefrom_np`, glibc 2.34) (DESIGN.md §6.2; regression 90).
+- Fixed in M3.2's CI: `tendril-test`'s "the probe reads the replies, and keeps the keys typed
+  ahead" sent a key in a second write after DA1's reply and expected the probe to keep it, but the
+  probe stops once DA1 answers, so on a loaded runner the key came after it. The key now travels in
+  the replies' write, and a key sent after the probe is checked to be left for `receive`. No
+  regression number: the bug was the test's, and forcing the delay reproduced CI's failure.
 - DESIGN.md §6.2 and §14.2: GHC's runtime does not ignore `SIGPIPE` (at 9.12.4 it catches it with an
   empty handler, which `exec` resets), so the reason for resetting signals and the mask is what
   canopy itself inherited and the spawning thread's mask; two ✗ rows record both findings, and
