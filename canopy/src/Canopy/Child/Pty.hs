@@ -12,7 +12,14 @@
 -- that submits on a side channel (§7.5), the read end of a pipe as fd 3,
 -- whose write end canopy holds with the master. Canopy never opens the
 -- slave. A program using this is built @-threaded@: the child is reaped by
--- a blocking @waitpid@.
+-- a blocking @waitpid@, so the spawn sets @SIGCHLD@ to its default if
+-- canopy was started with it ignored, which would let the kernel reap the
+-- child first.
+--
+-- Every use of the master and the side channel holds 'close' off until it
+-- ends, and none begins once 'close' has, so none reaches a descriptor
+-- number the system has since given to something else. The child is killed
+-- through a pidfd, which cannot reach another process that reuses its pid.
 --
 -- The child's termios are read from the master ('termios'), which is how
 -- canopy knows whether the child runs its own line editor or reads cooked
@@ -51,17 +58,18 @@ where
 
 import Canopy.Ffi.Pty qualified as Ffi
 import Control.Concurrent (forkIO)
-import Control.Exception (bracket, throwIO, try)
+import Control.Exception (bracket, finally, mask, mask_, throwIO, try, uninterruptibleMask_)
 import Data.ByteString qualified as BS
 import Data.Ord (clamp)
-import Foreign.C.Error (Errno (..), eAGAIN, eINTR, eIO, errnoToIOError)
+import Foreign.C.Error (Errno (..), eAGAIN, eBADF, eINTR, eIO, errnoToIOError)
 import Foreign.C.Types (CInt)
-import GHC.Conc (closeFdWith, threadWaitRead, threadWaitWrite)
+import GHC.Conc (closeFdWith, orElse, retry, threadWaitReadSTM, threadWaitWriteSTM)
 import GHC.IO.Exception (IOException (..))
+import System.IO.Error (isEOFError)
 import System.Posix.IO (closeFd)
 import System.Posix.IO.ByteString (fdRead, fdWrite)
 import System.Posix.Process (ProcessStatus, getProcessStatus)
-import System.Posix.Signals (sigKILL, signalProcess)
+import System.Posix.Signals (sigKILL)
 import System.Posix.Terminal
   ( ControlCharacter (..),
     TerminalMode (..),
@@ -109,22 +117,56 @@ data SpawnError = SpawnError
 data Pty = Pty
   { master :: Fd,
     pid :: ProcessID,
+    -- | the child's pidfd, which 'close' kills it through
+    pidfd :: Fd,
     side :: Maybe Channel,
     -- | filled once, by the thread that reaps the child
     exit :: MVar (Either IOException ProcessStatus),
-    -- | the descriptors are still open
-    open :: IORef Bool
+    -- | the master's and the side channel's
+    fds :: Guard
   }
 
--- | The write end of a child's side channel (§7.5).
-newtype Channel = Channel Fd
+-- | The write end of a child's side channel (§7.5), under its 'Pty''s
+-- guard.
+data Channel = Channel Guard Fd
+
+-- | What keeps a 'Pty''s descriptors open while they are used: how many
+-- uses are under way, and whether 'close' has begun. 'close' waits for the
+-- uses under way to end before it closes them, and no use begins after.
+data Guard = Guard
+  { users :: TVar Int,
+    closing :: TVar Bool
+  }
+
+-- | Run the action, which uses the descriptors, unless 'close' has begun.
+using :: Guard -> IO a -> IO (Maybe a)
+using g act = mask $ \restore -> do
+  ok <- atomically $ do
+    c <- readTVar g.closing
+    unless c (modifyTVar' g.users (+ 1))
+    pure (not c)
+  if ok
+    then (Just <$> restore act) `finally` atomically (modifyTVar' g.users (subtract 1))
+    else pure Nothing
+
+-- | Wait, while 'using' the descriptor, until it is ready ('True') or
+-- 'close' has begun ('False', first).
+ready :: Guard -> (Fd -> IO (STM (), IO ())) -> Fd -> IO Bool
+ready g register fd =
+  bracket (register fd) snd $ \(isReady, _) ->
+    atomically $ (False <$ (readTVar g.closing >>= \c -> unless c retry)) `orElse` (True <$ isReady)
+
+-- | What a use of a closed 'Pty' throws: @EBADF@.
+closed :: String -> IOException
+closed name = errnoToIOError ("Canopy.Child.Pty." <> name) eBADF Nothing Nothing
 
 -- | Start a child on a new pseudo-terminal of the size it names, with @IUTF8@
 -- set (a cooked child's line discipline erases a whole UTF-8 character only
 -- with it). A thread waits for its exit ('awaitExit'). The caller must
--- 'close' it; 'withPty' does.
+-- 'close' it; 'withPty' does. Masked, so an asynchronous exception cannot
+-- come between the child's start and the 'Pty' that holds it.
 spawn :: Spawn -> IO (Either SpawnError Pty)
-spawn s = do
+spawn s = mask_ $ do
   r <-
     Ffi.spawn
       s.program
@@ -140,9 +182,16 @@ spawn s = do
     Right sp -> do
       exit <- newEmptyMVar
       _ <- forkIO (reap sp.pid >>= putMVar exit)
-      open <- newIORef True
+      fds <- Guard <$> newTVarIO 0 <*> newTVarIO False
       pure . Right $
-        Pty {master = sp.master, pid = sp.pid, side = Channel <$> sp.channel, exit, open}
+        Pty
+          { master = sp.master,
+            pid = sp.pid,
+            pidfd = sp.pidfd,
+            side = Channel fds <$> sp.channel,
+            exit,
+            fds
+          }
 
 -- | Start a child, run the action with it, and 'close' it after, however
 -- the action ends.
@@ -152,19 +201,31 @@ withPty s f = bracket (spawn s) (traverse_ close) (traverse f)
 -- | Close the master and the side channel, and wait for the child to exit.
 -- Closing the master hangs the terminal up, which sends @SIGHUP@ to the
 -- child and its foreground process group; a child still running a second
--- later is killed. Closing twice closes once.
+-- later is killed. A 'readSome' waiting then returns 'Nothing', and a write
+-- waiting throws @EBADF@, as every use after does. Closing twice closes
+-- once: a second 'close' waits for the child's exit.
 close :: Pty -> IO ProcessStatus
 close p = do
-  wasOpen <- atomicModifyIORef' p.open (False,)
-  when wasOpen $ do
-    closeFdWith closeFd p.master
-    for_ p.side $ \(Channel fd) -> closeFdWith closeFd fd
-  done <- timeout hangupGrace (awaitExit p)
-  case done of
-    Just st -> pure st
-    Nothing -> do
-      void (try @IOException (signalProcess sigKILL p.pid))
-      awaitExit p
+  isFirst <- atomically $ do
+    c <- readTVar p.fds.closing
+    writeTVar p.fds.closing True
+    pure (not c)
+  if not isFirst
+    then awaitExit p
+    else flip finally (closeFd p.pidfd) $ do
+      -- Uninterruptible: the uses under way end within a system call each,
+      -- and an exception here would leave the descriptors open for good.
+      uninterruptibleMask_ $ do
+        atomically $ readTVar p.fds.users >>= \n -> when (n > 0) retry
+        closeFdWith closeFd p.master
+        for_ p.side $ \(Channel _ fd) -> closeFdWith closeFd fd
+      done <- timeout hangupGrace (awaitExit p)
+      case done of
+        Just st -> pure st
+        Nothing -> do
+          -- Through the pidfd: once reaped, the child's pid may be another's.
+          void (Ffi.kill p.pidfd sigKILL)
+          awaitExit p
 
 -- | How long 'close' waits for a hung-up child before killing it, in
 -- microseconds.
@@ -192,18 +253,20 @@ reap pid = try loop
     loop = getProcessStatus True False pid >>= maybe loop pure
 
 -- | The next bytes the child wrote, waiting for some; 'Nothing' once the
--- terminal is hung up (every process that held the slave closed it).
+-- terminal is hung up (every process that held the slave closed it), or
+-- once 'close' has begun.
 readSome :: Pty -> IO (Maybe ByteString)
-readSome p = loop
+readSome p = join <$> using p.fds loop
   where
-    loop = do
-      threadWaitRead p.master
+    loop = ready p.fds threadWaitReadSTM p.master >>= bool (pure Nothing) readOnce
+    readOnce = do
+      -- unix's fdRead throws EOF on a read of nothing, rather than
+      -- returning an empty string.
       r <- try @IOException (fdRead p.master readSize)
       case r of
-        Right bs
-          | BS.null bs -> pure Nothing
-          | otherwise -> pure (Just bs)
+        Right bs -> pure (Just bs)
         Left e
+          | isEOFError e -> pure Nothing
           | e.ioe_errno `elem` map Just [code eAGAIN, code eINTR] -> loop
           | e.ioe_errno == Just (code eIO) -> pure Nothing
           | otherwise -> throwIO e
@@ -213,16 +276,18 @@ readSize :: (Num a) => a
 readSize = 4096
 
 -- | Write all the bytes to the terminal, as the child's keyboard, waiting
--- while its buffer is full without blocking the capability.
+-- while its buffer is full without blocking the capability. Throws
+-- @EBADF@ once 'close' has begun.
 writeAll :: Pty -> ByteString -> IO ()
-writeAll p = writeFd p.master
+writeAll p = writeFd "writeAll" p.fds p.master
 
 -- | Set the terminal's size. The kernel sends @SIGWINCH@ to the child's
--- foreground process group.
+-- foreground process group. Throws @EBADF@ once 'close' has begun.
 resize :: Pty -> Size -> IO ()
 resize p sz =
-  Ffi.setSize p.master (winsize sz)
-    >>= traverse_ (\e -> throwIO (errnoToIOError "Canopy.Child.Pty.resize" e Nothing Nothing))
+  using p.fds (Ffi.setSize p.master (winsize sz)) >>= \case
+    Nothing -> throwIO (closed "resize")
+    Just err -> for_ err $ \e -> throwIO (errnoToIOError "Canopy.Child.Pty.resize" e Nothing Nothing)
 
 -- | The child's terminal settings that canopy reads (§6.2, §7.4).
 data Termios = Termios
@@ -243,10 +308,11 @@ data Termios = Termios
 
 -- | The child's terminal settings, read from the master (@tcgetattr@; on
 -- Linux a master reports its slave's), so a change the child made is seen
--- at the next read, with no packet mode (§6.2).
+-- at the next read, with no packet mode (§6.2). Throws @EBADF@ once 'close'
+-- has begun.
 termios :: Pty -> IO Termios
 termios p = do
-  a <- getTerminalAttributes p.master
+  a <- using p.fds (getTerminalAttributes p.master) >>= maybe (throwIO (closed "termios")) pure
   pure
     Termios
       { canonical = terminalMode ProcessInput a,
@@ -264,20 +330,25 @@ channel :: Pty -> Maybe Channel
 channel p = p.side
 
 -- | Write all the bytes to the side channel, waiting while the pipe is
--- full. Throws @EPIPE@ once the child has closed its end.
+-- full. Throws @EPIPE@ once the child has closed its end, and @EBADF@ once
+-- its 'Pty''s 'close' has begun.
 writeChannel :: Channel -> ByteString -> IO ()
-writeChannel (Channel fd) = writeFd fd
+writeChannel (Channel g fd) = writeFd "writeChannel" g fd
 
--- | Write all of the bytes to a nonblocking descriptor.
-writeFd :: Fd -> ByteString -> IO ()
-writeFd fd bs = unless (BS.null bs) $ do
-  threadWaitWrite fd
-  r <- try @IOException (fdWrite fd bs)
-  case r of
-    Right n -> writeFd fd (BS.drop (fromIntegral n) bs)
-    Left e
-      | e.ioe_errno `elem` map Just [code eAGAIN, code eINTR] -> writeFd fd bs
-      | otherwise -> throwIO e
+-- | Write all of the bytes to a nonblocking descriptor under the guard, as
+-- the function named.
+writeFd :: String -> Guard -> Fd -> ByteString -> IO ()
+writeFd name g fd bytes = using g (loop bytes) >>= maybe (throwIO (closed name)) pure
+  where
+    loop bs = unless (BS.null bs) $ do
+      ok <- ready g threadWaitWriteSTM fd
+      unless ok (throwIO (closed name))
+      r <- try @IOException (fdWrite fd bs)
+      case r of
+        Right n -> loop (BS.drop (fromIntegral n) bs)
+        Left e
+          | e.ioe_errno `elem` map Just [code eAGAIN, code eINTR] -> loop bs
+          | otherwise -> throwIO e
 
 code :: Errno -> CInt
 code (Errno c) = c

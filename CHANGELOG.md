@@ -61,6 +61,28 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - Fixed in M3.2, found by its descriptor test: every child inherited a pipe GHC's runtime holds
   without `O_CLOEXEC`. The spawn now closes every descriptor above the child's own
   (`posix_spawn_file_actions_addclosefrom_np`, glibc 2.34) (DESIGN.md §6.2; regression 90).
+- Fixed in M3.2's review (DESIGN.md §6.2, §14.2):
+  - With `SIGCHLD` ignored, which survives `exec`, the kernel reaped the child, and `awaitExit`
+    and `close` waited for every child and then threw `ECHILD`. The spawn sets an ignored
+    `SIGCHLD` back to its default and clears `SA_NOCLDWAIT` (regression 91).
+  - A read, write, `resize` or `termios` after `close`, or one past its wait when `close` ran,
+    used whatever was given the master's or the channel's descriptor number next. Every use now
+    holds `close` off until it ends, and none begins after; each throws `EBADF` then (regression
+    92). A `readSome` waiting when `close` runs returns `Nothing`, where it threw the IO manager's
+    exception (regression 93).
+  - `close` killed by pid, and the reaper may have reaped the child, whose pid another process may
+    then have, just before. It kills through a pidfd taken at the spawn (Linux 5.3). No regression
+    number: the window is between the timeout firing and the kill, which a test cannot arrange
+    (§11.1).
+  - `spawn` was not masked, so an asynchronous exception just after the child started left its
+    descriptors open and it unreaped. No regression number: the window is a few instructions
+    (§11.1).
+  - `canopy_pty_spawn` was an unsafe foreign call, and `posix_spawnp` searches `PATH` and waits for
+    the child's `exec`, so a slow one held every Haskell thread at the next GC. It is safe. No
+    regression number: a test cannot make an `exec` slow on demand (§11.1).
+  - `readSome` would have thrown at a read of nothing, which unix's `fdRead` reports as an EOF
+    error; it returns `Nothing`. No regression number: a Linux master reads `EIO` once hung up,
+    never nothing, so no test reaches it.
 - Fixed in M3.2's CI: `tendril-test`'s "the probe reads the replies, and keeps the keys typed
   ahead" sent a key in a second write after DA1's reply and expected the probe to keep it, but the
   probe stops once DA1 answers, so on a loaded runner the key came after it. The key now travels in

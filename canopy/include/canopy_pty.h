@@ -20,13 +20,22 @@
  * side_channel is nonzero, the read end of a new pipe is the child's fd 3.
  * No other descriptor is open in the child.
  *
+ * SIGCHLD is first set to its default if it was ignored, and SA_NOCLDWAIT
+ * cleared, in canopy: either would let the kernel reap the child before
+ * canopy's waitpid.
+ *
  * On success *master is the master, open O_CLOEXEC and O_NONBLOCK, *pid the
- * child, and *channel the pipe's write end (O_CLOEXEC, O_NONBLOCK), or -1
- * without a side channel. Canopy holds nothing else: the slave is never open
- * in canopy. On failure nothing is left open and no child runs. */
+ * child, *pidfd a pidfd for it (O_CLOEXEC; Linux 5.3), and *channel the
+ * pipe's write end (O_CLOEXEC, O_NONBLOCK), or -1 without a side channel.
+ * Canopy holds nothing else: the slave is never open in canopy. On failure nothing is left open and no child runs. */
 int canopy_pty_spawn(const char *file, char *const argv[], char *const envp[], const char *dir,
                      uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t ypixel,
-                     int side_channel, int *master, pid_t *pid, int *channel);
+                     int side_channel, int *master, pid_t *pid, int *pidfd, int *channel);
+
+/* Send sig to the process the pidfd names (pidfd_send_signal, Linux 5.1),
+ * which cannot reach another process that reuses its pid once it is reaped:
+ * ESRCH then. */
+int canopy_pty_kill(int pidfd, int sig);
 
 /* Set the size of the terminal whose master is fd (TIOCSWINSZ). The kernel
  * sends SIGWINCH to the terminal's foreground process group. */

@@ -20,14 +20,23 @@ import Canopy.Child.Pty
     writeAll,
     writeChannel,
   )
-import Control.Concurrent (runInBoundThread)
-import Control.Exception (finally)
+import Control.Concurrent (forkIO, runInBoundThread)
+import Control.Exception (finally, try)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
-import Foreign.C.Error (Errno (..), eNOENT)
+import Foreign.C.Error (Errno (..), eBADF, eNOENT)
+import Foreign.C.Types (CInt)
+import GHC.IO.Exception (IOException (..))
 import Numeric (readHex)
-import System.Directory (canonicalizePath, getSymbolicLinkTarget, getTemporaryDirectory, listDirectory)
+import System.Directory
+  ( canonicalizePath,
+    getSymbolicLinkTarget,
+    getTemporaryDirectory,
+    listDirectory,
+    removeFile,
+  )
 import System.Exit (ExitCode (..))
+import System.IO (hClose, openTempFile)
 import System.Posix.Process (ProcessStatus (..))
 import System.Posix.Signals
   ( Handler (..),
@@ -35,6 +44,7 @@ import System.Posix.Signals
     blockSignals,
     emptySignalSet,
     installHandler,
+    sigCHLD,
     sigHUP,
     sigKILL,
     sigPIPE,
@@ -147,6 +157,47 @@ tests =
           Right p -> do
             _ <- readUntil p "ready"
             close p >>= (@?= Terminated sigKILL False),
+      -- Regression 91 (DESIGN.md §6.2): with SIGCHLD ignored, as it survives
+      -- exec, the kernel reaped the child, and the reaper's waitpid waited
+      -- for every child and failed.
+      testCase "regression 91: a child's exit is read when canopy has SIGCHLD ignored" $ do
+        old <- installHandler sigCHLD Ignore Nothing
+        flip finally (installHandler sigCHLD old Nothing) $ do
+          r <-
+            timeout 5_000_000 . withChild "sh" ["-c", "exit 4"] $
+              awaitExit >=> (@?= Exited (ExitFailure 4))
+          r @?= Just (),
+      -- Regression 92 (DESIGN.md §6.2): a use after close reached the
+      -- master's descriptor number, which the next open is given.
+      testCase "regression 92: after close, nothing reaches the master's old descriptor" $ do
+        r <- spawn (child "cat" []) {sideChannel = True}
+        case r of
+          Left e -> assertFailure (show e)
+          Right p -> do
+            _ <- close p
+            dir <- getTemporaryDirectory
+            (path, h) <- openTempFile dir "canopy-test"
+            flip finally (removeFile path) $ do
+              wrote <- try @IOException (writeAll p "leaked")
+              hClose h
+              readFileBS path >>= (@?= "")
+              errnoOf wrote @?= Just (errnoCode eBADF)
+              readSome p >>= (@?= Nothing)
+              badDescriptor (termios p)
+              badDescriptor (resize p (Size {columns = 1, rows = 1, width = 0, height = 0}))
+              for_ (channel p) $ \c -> badDescriptor (writeChannel c "leaked"),
+      -- Regression 93 (DESIGN.md §6.2): closing woke a waiting readSome with
+      -- the IO manager's exception.
+      testCase "regression 93: a readSome waiting when close runs returns Nothing" $ do
+        r <- spawn waiting
+        case r of
+          Left e -> assertFailure (show e)
+          Right p -> do
+            running p
+            result <- newEmptyMVar
+            _ <- forkIO (try @IOException (readSome p) >>= putMVar result)
+            _ <- close p
+            timeout 5_000_000 (takeMVar result) >>= (@?= Just (Right Nothing)),
       testCase "a program that is not found is an error" $ do
         r <- spawn (child "canopy-no-such-program" [])
         either (\e -> e.errno) (const 0) r @?= errnoCode eNOENT,
@@ -156,6 +207,10 @@ tests =
     ]
   where
     errnoCode (Errno c) = c
+    errnoOf :: Either IOException a -> Maybe CInt
+    errnoOf = either (.ioe_errno) (const Nothing)
+    badDescriptor :: IO a -> Assertion
+    badDescriptor act = try act >>= (@?= Just (errnoCode eBADF)) . errnoOf
 
 -- | A child of the program with the arguments, in canopy's environment and
 -- directory, 80 by 24, with no side channel.

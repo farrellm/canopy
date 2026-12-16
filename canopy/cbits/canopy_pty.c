@@ -10,6 +10,8 @@
 #include <spawn.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -35,6 +37,30 @@ static int set_nonblocking(int fd) {
     return errno;
   }
   return 0;
+}
+
+/* Canopy reaps each child with waitpid, which an ignored SIGCHLD or
+ * SA_NOCLDWAIT defeats: the kernel then reaps children itself, and waitpid
+ * waits for every child and fails with ECHILD. Both survive exec, so canopy
+ * may have been started with them (DESIGN.md §6.2). Canopy installs no
+ * SIGCHLD handler; a handler someone else installed is kept, without
+ * SA_NOCLDWAIT. */
+static int keep_children(void) {
+  struct sigaction sa;
+  if (sigaction(SIGCHLD, NULL, &sa) != 0) {
+    return errno;
+  }
+  if (!(sa.sa_flags & SA_SIGINFO) && sa.sa_handler == SIG_IGN) {
+    sa.sa_handler = SIG_DFL;
+  } else if (!(sa.sa_flags & SA_NOCLDWAIT)) {
+    return 0;
+  }
+  sa.sa_flags &= ~SA_NOCLDWAIT;
+  return sigaction(SIGCHLD, &sa, NULL) == 0 ? 0 : errno;
+}
+
+int canopy_pty_kill(int pidfd, int sig) {
+  return syscall(SYS_pidfd_send_signal, pidfd, sig, NULL, 0) == 0 ? 0 : errno;
 }
 
 int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t ypixel) {
@@ -109,10 +135,14 @@ static int open_channel(int *read_end, int *write_end) {
 
 int canopy_pty_spawn(const char *file, char *const argv[], char *const envp[], const char *dir,
                      uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t ypixel,
-                     int side_channel, int *master, pid_t *pid, int *channel) {
+                     int side_channel, int *master, pid_t *pid, int *pidfd, int *channel) {
+  int err = keep_children();
+  if (err != 0) {
+    return err;
+  }
   char slave[PATH_MAX];
   int m = -1;
-  int err = open_master(rows, cols, xpixel, ypixel, &m, slave, sizeof slave);
+  err = open_master(rows, cols, xpixel, ypixel, &m, slave, sizeof slave);
   if (err != 0) {
     return err;
   }
@@ -158,6 +188,19 @@ int canopy_pty_spawn(const char *file, char *const argv[], char *const envp[], c
   }
 
   err = posix_spawnp(pid, file, &actions, &attr, argv, envp);
+  if (err == 0) {
+    /* The child is not reaped until canopy waits for it, so its pid is still
+     * its own here. pidfd_open's descriptor is O_CLOEXEC. */
+    int fd = (int)syscall(SYS_pidfd_open, *pid, 0);
+    if (fd == -1) {
+      err = errno;
+      kill(*pid, SIGKILL);
+      while (waitpid(*pid, NULL, 0) == -1 && errno == EINTR) {
+      }
+    } else {
+      *pidfd = fd;
+    }
+  }
 
 out_attr:
   posix_spawnattr_destroy(&attr);

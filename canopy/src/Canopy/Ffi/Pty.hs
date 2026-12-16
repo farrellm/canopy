@@ -8,6 +8,7 @@ module Canopy.Ffi.Pty
   ( Spawned (..),
     spawn,
     setSize,
+    kill,
   )
 where
 
@@ -22,7 +23,11 @@ import Foreign.Storable (peek)
 import System.Posix.Internals (withFilePath)
 import System.Posix.Types (CPid (..), Fd (..), ProcessID)
 
-foreign import capi unsafe "canopy_pty.h canopy_pty_spawn"
+-- safe: it calls nothing back, but can run long (posix_spawnp searches PATH
+-- and waits for the child's exec), and an unsafe call would hold up every
+-- Haskell thread at the next GC (DESIGN.md §3.3, §5A.3). A safe call runs on
+-- the calling OS thread, so the mask the spawn reads is still its own.
+foreign import capi safe "canopy_pty.h canopy_pty_spawn"
   c_spawn ::
     CString ->
     Ptr CString ->
@@ -36,8 +41,14 @@ foreign import capi unsafe "canopy_pty.h canopy_pty_spawn"
     Ptr CInt ->
     Ptr CPid ->
     Ptr CInt ->
+    Ptr CInt ->
     IO CInt
 
+-- unsafe: one system call, which calls nothing back.
+foreign import capi unsafe "canopy_pty.h canopy_pty_kill"
+  c_kill :: CInt -> CInt -> IO CInt
+
+-- unsafe: one ioctl, which calls nothing back.
 foreign import capi unsafe "canopy_pty.h canopy_pty_set_size"
   c_set_size :: CInt -> Word16 -> Word16 -> Word16 -> Word16 -> IO CInt
 
@@ -48,6 +59,8 @@ data Spawned = Spawned
     master :: Fd,
     -- | the child, the leader of its own session
     pid :: ProcessID,
+    -- | a pidfd for the child, @O_CLOEXEC@
+    pidfd :: Fd,
     -- | the write end of the pipe that is the child's fd 3
     channel :: Maybe Fd
   }
@@ -56,7 +69,8 @@ data Spawned = Spawned
 -- height, and start the program (searched for in canopy's @PATH@) on it with
 -- the arguments (the program's name first) and the environment (each
 -- @NAME=value@), in the directory; with a side channel as fd 3 when asked.
--- The errno of what failed otherwise, with nothing left open or running.
+-- @SIGCHLD@ is set to its default first if canopy ignores it. The errno of
+-- what failed otherwise, with nothing left open or running.
 spawn ::
   FilePath ->
   [ByteString] ->
@@ -72,23 +86,36 @@ spawn file args env dir (rows, cols, xpixel, ypixel) side =
         withCStrings env $ \cenv ->
           withArray0 nullPtr cargs $ \argv ->
             withArray0 nullPtr cenv $ \envp ->
-              alloca $ \pm -> alloca $ \pp -> alloca $ \pc -> do
+              alloca $ \pm -> alloca $ \pp -> alloca $ \pf -> alloca $ \pc -> do
                 err <-
-                  c_spawn cfile argv envp cdir rows cols xpixel ypixel (bool 0 1 side) pm pp pc
+                  c_spawn cfile argv envp cdir rows cols xpixel ypixel (bool 0 1 side) pm pp pf pc
                 if err /= 0
                   then pure (Left (Errno err))
                   else do
                     m <- peek pm
                     p <- peek pp
+                    f <- peek pf
                     c <- peek pc
                     pure . Right $
-                      Spawned {master = Fd m, pid = p, channel = if c < 0 then Nothing else Just (Fd c)}
+                      Spawned
+                        { master = Fd m,
+                          pid = p,
+                          pidfd = Fd f,
+                          channel = if c < 0 then Nothing else Just (Fd c)
+                        }
 
 -- | Set the terminal's rows, columns and pixel width and height, through its
 -- master. The errno when that fails.
 setSize :: Fd -> (Word16, Word16, Word16, Word16) -> IO (Maybe Errno)
 setSize (Fd fd) (rows, cols, xpixel, ypixel) = do
   err <- c_set_size fd rows cols xpixel ypixel
+  pure (if err == 0 then Nothing else Just (Errno err))
+
+-- | Send the signal to the process the pidfd names. The errno when that
+-- fails: @ESRCH@ once it has been reaped, never another process's signal.
+kill :: Fd -> CInt -> IO (Maybe Errno)
+kill (Fd fd) sig = do
+  err <- c_kill fd sig
   pure (if err == 0 then Nothing else Just (Errno err))
 
 -- | Each string as a C string, for as long as the action runs.

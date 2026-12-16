@@ -2126,8 +2126,22 @@ the file actions, by reading its source; not yet run. musl has no `addclosefrom_
 refuses to build without glibc 2.34 until that check is made.) The C part is a small shim in
 `cbits/` behind `Canopy.Ffi.Pty`, private by §2.6 rule 3, which alone marshals its pointers (§10.6).
 The child is reaped by a thread of its own in a blocking `waitpid`, so a program that spawns one is
-built `-threaded`. Closing the master hangs the terminal up, which sends `SIGHUP` to the child; one
-that outlives a second's grace is killed. (The macOS equivalent needs `TIOCSCTTY` in a pre-exec hook
+built `-threaded`. That needs `SIGCHLD` neither ignored nor `SA_NOCLDWAIT` in canopy (either lets
+the kernel reap the child itself, and `waitpid` then waits for every child and fails with
+`ECHILD`), and both survive `exec`, so each spawn first sets an ignored `SIGCHLD` back to its
+default and clears `SA_NOCLDWAIT` (M3.2's review). This is process-wide, and canopy installs no
+`SIGCHLD` handler of its own. `posix_spawn` is a safe foreign call: it searches `PATH` and waits for
+the child's `exec`, which can be slow (§3.3). Closing the master hangs the terminal up, which sends
+`SIGHUP` to the child; one that outlives a second's grace is killed through a pidfd taken at the
+spawn (`pidfd_open`, Linux 5.3; `pidfd_send_signal`, 5.1), not by pid: the reaper may have reaped
+it by then, and a reaped pid can be another process's.
+
+A use of the master or the side channel (a read, a write, `resize`, `termios`) holds `close` off
+until it ends, and none begins once `close` has: `close` marks the PTY closing, waits for the uses
+under way (each ends within a system call, since a wait for readiness also ends when closing
+begins), and only then closes the descriptors. Without that, a thread past its wait could read or
+write whatever was given the descriptor's number next. A read waiting when `close` runs sees the
+hang-up; a write, and every use after, fails with `EBADF`. (The macOS equivalent needs `TIOCSCTTY` in a pre-exec hook
 that `posix_spawn` lacks; D-deferred-5.)
 
 A profile that submits on a side channel (§7.5, D26) gets a pipe as well: a file action makes its
@@ -3224,6 +3238,7 @@ reading the pinned sources. A ✗ changed the design, in the section named.
 | tree-sitter node reads never write the tree, so persistent trees can have pure, shareable reads | ✓ by source, v0.27.1: `node.c` writes only stack iterators; subtree ref counts are atomic; only `ts_tree_edit` and `ts_tree_delete` write. To be backed by §5B.7's concurrency test | §5B.2 |
 | GHC can call tree-sitter directly | ✗ 56 functions in `api.h` pass structs by value; generated pointer shims | §5A.2 |
 | `posix_spawn` + `POSIX_SPAWN_SETSID` + open slave by path gives a controlling terminal | ✓ glibc, run; musl ≥ 1.1.17, by source only | §6.2 |
+| `pidfd_open` and `pidfd_send_signal` are there, so a child is killed without a pid that may be reused | ✓ 2026-12-16, Linux 7.3, run (M3.2's review); canopy needs Linux 5.3, and calls both through `syscall`, so glibc 2.34 still suffices | §6.2 |
 | Packet mode reports the child's termios changes | ✗ only with `EXTPROC`, which breaks echo, cooked reads and `^C`; poll `tcgetattr` on the master instead (✓ works) | §6.2 |
 | GHC's runtime ignores `SIGPIPE`, so a spawned child inherits the ignore | ✗ 2026-12-13, GHC 9.12.4: it catches it with an empty handler, which `exec` resets; the spawn still resets every signal and the mask, for what canopy inherited and the spawning thread's mask (M3.2) | §6.2 |
 | A child spawned with `posix_spawn` holds only the descriptors it is given, since GHC opens its own `O_CLOEXEC` | ✗ 2026-12-13, GHC 9.12.4: the runtime holds a pipe without it; the spawn closes every descriptor above the child's own (`addclosefrom_np`, glibc 2.34) (M3.2) | §6.2 |
