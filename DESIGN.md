@@ -2107,7 +2107,8 @@ The child gets a real pseudo-terminal, because REPLs behave differently on a pip
 prompt, buffered output, sometimes no REPL at all). `Canopy.Child.Pty` opens a pair with
 `posix_openpt`, sets the child's window size and termios (`IUTF8` on, since canopy sends UTF-8 and
 a cooked child's line discipline erases a whole character only with it), and spawns with
-`posix_spawnp` (the program is looked up in canopy's `PATH`) using `POSIX_SPAWN_SETSID` and a file
+`posix_spawnp` (the program is looked up in canopy's `PATH`, and its path is `argv[0]` byte for
+byte, since python finds its virtual environment by it) using `POSIX_SPAWN_SETSID` and a file
 action that opens the slave by path, which on Linux makes it the controlling terminal. That avoids
 `fork` in a threaded GHC runtime entirely. The spawn resets what canopy would otherwise hand down
 (`POSIX_SPAWN_SETSIGDEF` for every signal, and `POSIX_SPAWN_SETSIGMASK` with an empty mask): an
@@ -2139,7 +2140,8 @@ default and clears `SA_NOCLDWAIT` (M3.2's review). This is process-wide, and can
 the child's `exec`, which can be slow (§3.3). Closing the master hangs the terminal up, which sends
 `SIGHUP` to the child; one that outlives a second's grace is killed through the same pidfd
 (`pidfd_send_signal`, 5.1), not by pid: the reaper may have reaped it by then, and a reaped pid can
-be another process's. Waiting and killing go through one handle.
+be another process's. Waiting and killing go through one handle. An exception that interrupts
+`close` in the grace kills the child at once, since no later `close` would.
 
 A use of the master or the side channel (a read, a write, `resize`, `termios`) holds `close` off
 until it ends, and none begins once `close` has: `close` marks the PTY closing, waits for the uses

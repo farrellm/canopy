@@ -59,7 +59,7 @@ where
 
 import Canopy.Ffi.Pty qualified as Ffi
 import Control.Concurrent (forkIO, modifyMVar_, threadWaitRead, withMVar)
-import Control.Exception (bracket, finally, mask, mask_, throwIO, try, uninterruptibleMask_)
+import Control.Exception (bracket, finally, mask, mask_, onException, throwIO, try, uninterruptibleMask_)
 import Data.ByteString qualified as BS
 import Data.Ord (clamp)
 import Foreign.C.Error (Errno (..), eAGAIN, eBADF, eINTR, eIO, errnoToIOError)
@@ -177,7 +177,7 @@ spawn s = mask_ $ do
   r <-
     Ffi.spawn
       s.program
-      (map encodeUtf8 (toText s.program : s.arguments))
+      (map encodeUtf8 s.arguments)
       [encodeUtf8 (k <> "=" <> v) | (k, v) <- s.environment]
       s.directory
       (winsize s.size)
@@ -211,15 +211,16 @@ withPty s f = bracket (spawn s) (traverse_ close) (traverse f)
 -- child and its foreground process group; a child still running a second
 -- later is killed. A 'readSome' waiting then returns 'Nothing', and a write
 -- waiting throws @EBADF@, as every use after does. Closing twice closes
--- once: a second 'close' waits for the child's exit.
+-- once: a second 'close' waits for the child's exit. An exception that cuts
+-- the first short kills the child at once, so it never outlives its 'Pty'.
 close :: Pty -> IO ProcessStatus
-close p = do
+close p = mask $ \restore -> do
   isFirst <- atomically $ do
     c <- readTVar p.fds.closing
     writeTVar p.fds.closing True
     pure (not c)
   if not isFirst
-    then awaitExit p
+    then restore (awaitExit p)
     else do
       -- Uninterruptible: the uses under way end within a system call each,
       -- and an exception here would leave the descriptors open for good.
@@ -227,14 +228,16 @@ close p = do
         atomically $ readTVar p.fds.users >>= \n -> when (n > 0) retry
         closeFdWith closeFd p.master
         for_ p.side $ \(Channel _ fd) -> closeFdWith closeFd fd
-      done <- timeout hangupGrace (awaitExit p)
+      -- No later close would kill the child, so an exception here does.
+      done <- restore (timeout hangupGrace (awaitExit p)) `onException` killChild
       case done of
         Just st -> pure st
-        Nothing -> do
-          -- Through the pidfd: once reaped, the child's pid may be another's.
-          -- Under its lock, so the reaper cannot close it first.
-          withMVar p.pidfd $ traverse_ (`Ffi.kill` sigKILL)
-          awaitExit p
+        Nothing -> killChild >> restore (awaitExit p)
+  where
+    -- Through the pidfd: once reaped, the child's pid may be another's.
+    -- Under its lock, so the reaper cannot close it first. Uninterruptible:
+    -- the lock is only ever held for one system call.
+    killChild = uninterruptibleMask_ . withMVar p.pidfd $ traverse_ (`Ffi.kill` sigKILL)
 
 -- | How long 'close' waits for a hung-up child before killing it, in
 -- microseconds.

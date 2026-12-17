@@ -68,8 +68,9 @@ data Spawned = Spawned
 
 -- | Open a pseudo-terminal of the given rows, columns and pixel width and
 -- height, and start the program (searched for in canopy's @PATH@) on it with
--- the arguments (the program's name first) and the environment (each
--- @NAME=value@), in the directory; with a side channel as fd 3 when asked.
+-- the arguments (after its name, which is the program as given, byte for
+-- byte) and the environment (each @NAME=value@), in the directory; with a
+-- side channel as fd 3 when asked.
 -- @SIGCHLD@ is set to its default first if canopy ignores it. The errno of
 -- what failed otherwise, with nothing left open or running.
 spawn ::
@@ -85,7 +86,7 @@ spawn file args env dir (rows, cols, xpixel, ypixel) side =
     withFilePath dir $ \cdir ->
       withMany BS.useAsCString args $ \cargs ->
         withMany BS.useAsCString env $ \cenv ->
-          withArray0 nullPtr cargs $ \argv ->
+          withArray0 nullPtr (cfile : cargs) $ \argv ->
             withArray0 nullPtr cenv $ \envp ->
               alloca $ \pm -> alloca $ \pp -> alloca $ \pf -> alloca $ \pc -> do
                 err <-

@@ -83,6 +83,14 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - `readSome` would have thrown at a read of nothing, which unix's `fdRead` reports as an EOF
     error; it returns `Nothing`. No regression number: a Linux master reads `EIO` once hung up,
     never nothing, so no test reaches it.
+  - An asynchronous exception in `close`'s second of grace left a child that ignores `SIGHUP`
+    running, and a second `close` waited for it for good; one just before the descriptors were
+    closed left them open. `close` is masked, and kills the child when it is interrupted
+    (regression 94).
+  - `argv[0]` went through `Text`, so a byte of the program's path that is not valid in canopy's
+    locale (any non-ASCII one under `LC_ALL=C`) reached the child as U+FFFD, and a virtual
+    environment's python, which finds itself by `argv[0]`, ran outside it. The shim's binding gives
+    the child the path it executes (regression 95).
 - Fixed in M3.2's CI: `tendril-test`'s "the probe reads the replies, and keeps the keys typed
   ahead" sent a key in a second write after DA1's reply and expected the probe to keep it, but the
   probe stops once DA1 answers, so on a loaded runner the key came after it. The key now travels in

@@ -31,6 +31,8 @@ import GHC.IO.Exception (IOException (..))
 import Numeric (readHex)
 import System.Directory
   ( canonicalizePath,
+    createFileLink,
+    findExecutable,
     getSymbolicLinkTarget,
     getTemporaryDirectory,
     listDirectory,
@@ -38,7 +40,7 @@ import System.Directory
   )
 import System.Exit (ExitCode (..))
 import System.IO (hClose, openTempFile)
-import System.Posix.Process (ProcessStatus (..))
+import System.Posix.Process (ProcessStatus (..), getProcessID)
 import System.Posix.Signals
   ( Handler (..),
     Signal,
@@ -153,6 +155,13 @@ tests =
         p <- spawnOrFail (child "sh" ["-c", "trap '' HUP; echo ready; exec sleep 60"])
         _ <- readUntil p "ready"
         close p >>= (@?= Terminated sigKILL False),
+      -- Regression 94 (DESIGN.md §6.2): the child outlived a close cut short
+      -- in its grace, and a second close waited for it for good.
+      testCase "regression 94: a close interrupted in its grace still kills the child" $ do
+        p <- spawnOrFail (child "sh" ["-c", "trap '' HUP; echo ready; exec sleep 60"])
+        _ <- readUntil p "ready"
+        timeout 100_000 (close p) >>= (@?= Nothing)
+        timeout 5_000_000 (close p) >>= (@?= Just (Terminated sigKILL False)),
       -- Regression 91 (DESIGN.md §6.2): with SIGCHLD ignored, as it survives
       -- exec, the kernel reaped the child, and the reaper's waitpid waited
       -- for every child and failed.
@@ -188,6 +197,22 @@ tests =
         _ <- forkIO (try @IOException (readSome p) >>= putMVar result)
         _ <- close p
         timeout 5_000_000 (takeMVar result) >>= (@?= Just (Right Nothing)),
+      -- Regression 95 (DESIGN.md §6.2): argv[0] went through Text, which
+      -- turned the byte of a path that is not valid in canopy's locale into
+      -- U+FFFD.
+      testCase "regression 95: argv[0] is the program's path, byte for byte" $ do
+        sh <- findExecutable "sh" >>= maybe (assertFailure "no sh") pure
+        dir <- getTemporaryDirectory
+        self <- getProcessID
+        -- U+DCE9 is how GHC decodes the byte 0xE9 when it is not valid.
+        let name = "canopy-test-" <> show self
+            path = dir <> "/" <> name <> "\xDCE9"
+        createFileLink sh path
+        flip finally (removeFile path) $
+          withSpawn (child path ["-c", "echo running; read x"]) $ \p -> do
+            running p
+            cmdline <- readFileBS (proc p "cmdline")
+            assertBool (show cmdline) ((encodeUtf8 (toText name) <> "\xE9\0-c\0") `BS.isInfixOf` cmdline),
       testCase "a running child holds no OS thread of canopy's" $ do
         -- One first, so a worker the spawn's safe call needs is there.
         warm <- spawnOrFail waiting
