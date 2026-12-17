@@ -78,51 +78,43 @@ static int open_master(uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t y
   if (fd == -1) {
     return errno;
   }
-  int err = 0;
+  int err;
   struct termios t;
   if (grantpt(fd) != 0 || unlockpt(fd) != 0) {
-    err = errno;
-  } else if ((err = ptsname_r(fd, slave, slave_len)) != 0) {
-  } else if ((err = set_nonblocking(fd)) != 0) {
-  } else if ((err = canopy_pty_set_size(fd, rows, cols, xpixel, ypixel)) != 0) {
-  } else if (tcgetattr(fd, &t) != 0) {
-    /* On Linux a master's termios are its slave's. */
-    err = errno;
-  } else {
-    t.c_iflag |= IUTF8;
-    if (tcsetattr(fd, TCSANOW, &t) != 0) {
-      err = errno;
-    }
+    goto fail_errno;
   }
-  if (err != 0) {
-    close(fd);
-    return err;
+  if ((err = ptsname_r(fd, slave, slave_len)) != 0 || (err = set_nonblocking(fd)) != 0 ||
+      (err = canopy_pty_set_size(fd, rows, cols, xpixel, ypixel)) != 0) {
+    goto fail;
+  }
+  /* On Linux a master's termios are its slave's. */
+  if (tcgetattr(fd, &t) != 0) {
+    goto fail_errno;
+  }
+  t.c_iflag |= IUTF8;
+  if (tcsetattr(fd, TCSANOW, &t) != 0) {
+    goto fail_errno;
   }
   *out = fd;
   return 0;
+
+fail_errno:
+  err = errno;
+fail:
+  close(fd);
+  return err;
 }
 
-/* A pipe for the side channel: the read end for the child, not 3 itself
- * (dup2 onto the same fd would leave its O_CLOEXEC set), and the write end
- * canopy's, nonblocking. Both O_CLOEXEC. */
+/* A pipe for the side channel: the read end for the child and the write end
+ * canopy's, nonblocking. Both O_CLOEXEC. A read end that is 3 already is
+ * kept: since glibc 2.29 a dup2 action onto the same fd clears its
+ * FD_CLOEXEC in the child. */
 static int open_channel(int *read_end, int *write_end) {
   int fds[2];
   if (pipe2(fds, O_CLOEXEC) != 0) {
     return errno;
   }
-  int err = 0;
-  if (fds[0] == CHANNEL_FD) {
-    int moved = fcntl(fds[0], F_DUPFD_CLOEXEC, CHANNEL_FD + 1);
-    if (moved == -1) {
-      err = errno;
-    } else {
-      close(fds[0]);
-      fds[0] = moved;
-    }
-  }
-  if (err == 0) {
-    err = set_nonblocking(fds[1]);
-  }
+  int err = set_nonblocking(fds[1]);
   if (err != 0) {
     close(fds[0]);
     close(fds[1]);

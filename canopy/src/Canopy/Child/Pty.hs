@@ -149,6 +149,11 @@ using g act = mask $ \restore -> do
     then (Just <$> restore act) `finally` atomically (modifyTVar' g.users (subtract 1))
     else pure Nothing
 
+-- | Run the action, which uses the descriptors, as the function named;
+-- throws @EBADF@ once 'close' has begun.
+usingOpen :: String -> Guard -> IO a -> IO a
+usingOpen name g act = using g act >>= maybe (throwIO (closed name)) pure
+
 -- | Wait, while 'using' the descriptor, until it is ready ('True') or
 -- 'close' has begun ('False', first).
 ready :: Guard -> (Fd -> IO (STM (), IO ())) -> Fd -> IO Bool
@@ -258,17 +263,17 @@ reap pid = try loop
 readSome :: Pty -> IO (Maybe ByteString)
 readSome p = join <$> using p.fds loop
   where
-    loop = ready p.fds threadWaitReadSTM p.master >>= bool (pure Nothing) readOnce
-    readOnce = do
+    -- The read first, and a wait only when there is nothing to read.
+    loop = do
       -- unix's fdRead throws EOF on a read of nothing, rather than
       -- returning an empty string.
       r <- try @IOException (fdRead p.master readSize)
       case r of
         Right bs -> pure (Just bs)
         Left e
-          | isEOFError e -> pure Nothing
-          | e.ioe_errno `elem` map Just [code eAGAIN, code eINTR] -> loop
-          | e.ioe_errno == Just (code eIO) -> pure Nothing
+          | isEOFError e || errnoIs eIO e -> pure Nothing
+          | errnoIs eAGAIN e -> ready p.fds threadWaitReadSTM p.master >>= bool (pure Nothing) loop
+          | errnoIs eINTR e -> loop
           | otherwise -> throwIO e
 
 -- | How much 'readSome' reads at once: the line discipline's buffer.
@@ -285,9 +290,8 @@ writeAll p = writeFd "writeAll" p.fds p.master
 -- foreground process group. Throws @EBADF@ once 'close' has begun.
 resize :: Pty -> Size -> IO ()
 resize p sz =
-  using p.fds (Ffi.setSize p.master (winsize sz)) >>= \case
-    Nothing -> throwIO (closed "resize")
-    Just err -> for_ err $ \e -> throwIO (errnoToIOError "Canopy.Child.Pty.resize" e Nothing Nothing)
+  usingOpen "resize" p.fds (Ffi.setSize p.master (winsize sz))
+    >>= traverse_ (\e -> throwIO (errnoToIOError "Canopy.Child.Pty.resize" e Nothing Nothing))
 
 -- | The child's terminal settings that canopy reads (§6.2, §7.4).
 data Termios = Termios
@@ -312,7 +316,7 @@ data Termios = Termios
 -- has begun.
 termios :: Pty -> IO Termios
 termios p = do
-  a <- using p.fds (getTerminalAttributes p.master) >>= maybe (throwIO (closed "termios")) pure
+  a <- usingOpen "termios" p.fds (getTerminalAttributes p.master)
   pure
     Termios
       { canonical = terminalMode ProcessInput a,
@@ -338,17 +342,22 @@ writeChannel (Channel g fd) = writeFd "writeChannel" g fd
 -- | Write all of the bytes to a nonblocking descriptor under the guard, as
 -- the function named.
 writeFd :: String -> Guard -> Fd -> ByteString -> IO ()
-writeFd name g fd bytes = using g (loop bytes) >>= maybe (throwIO (closed name)) pure
+writeFd name g fd bytes = usingOpen name g (loop bytes)
   where
+    -- The write first, and a wait only when the buffer is full.
     loop bs = unless (BS.null bs) $ do
-      ok <- ready g threadWaitWriteSTM fd
-      unless ok (throwIO (closed name))
       r <- try @IOException (fdWrite fd bs)
       case r of
         Right n -> loop (BS.drop (fromIntegral n) bs)
         Left e
-          | e.ioe_errno `elem` map Just [code eAGAIN, code eINTR] -> loop bs
+          | errnoIs eAGAIN e ->
+              ready g threadWaitWriteSTM fd >>= bool (throwIO (closed name)) (loop bs)
+          | errnoIs eINTR e -> loop bs
           | otherwise -> throwIO e
+
+-- | Whether the exception is the errno's.
+errnoIs :: Errno -> IOException -> Bool
+errnoIs e ex = ex.ioe_errno == Just (code e)
 
 code :: Errno -> CInt
 code (Errno c) = c

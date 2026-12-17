@@ -22,6 +22,7 @@ import Canopy.Child.Pty
   )
 import Control.Concurrent (forkIO, runInBoundThread)
 import Control.Exception (finally, try)
+import Data.Bits (testBit)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
 import Foreign.C.Error (Errno (..), eBADF, eNOENT)
@@ -40,6 +41,7 @@ import System.IO (hClose, openTempFile)
 import System.Posix.Process (ProcessStatus (..))
 import System.Posix.Signals
   ( Handler (..),
+    Signal,
     addSignal,
     blockSignals,
     emptySignalSet,
@@ -99,8 +101,8 @@ tests =
           blockSignals (addSignal sigUSR1 emptySignalSet)
           flip finally (unblockSignals (addSignal sigUSR1 emptySignalSet)) $ do
             own <- status "/proc/thread-self/status"
-            assertBool "the test ignores SIGPIPE" (hasBit sigPipeBit (field "SigIgn" own))
-            assertBool "the test blocks SIGUSR1" (hasBit sigUsr1Bit (field "SigBlk" own))
+            assertBool "the test ignores SIGPIPE" (hasSignal sigPIPE (field "SigIgn" own))
+            assertBool "the test blocks SIGUSR1" (hasSignal sigUSR1 (field "SigBlk" own))
             withChild "cat" [] $ \p -> do
               st <- status (proc p "status")
               field "SigIgn" st @?= Just 0
@@ -143,20 +145,14 @@ tests =
           assertBool "its output" ("bye" `BS.isInfixOf` out)
           awaitExit p >>= (@?= Exited (ExitFailure 3)),
       testCase "closing hangs the child up" $ do
-        r <- spawn (child "cat" [])
-        case r of
-          Left e -> assertFailure (show e)
-          Right p -> do
-            st <- close p
-            st @?= Terminated sigHUP False
-            close p >>= (@?= st),
+        p <- spawnOrFail (child "cat" [])
+        st <- close p
+        st @?= Terminated sigHUP False
+        close p >>= (@?= st),
       testCase "closing kills a child that ignores the hangup" $ do
-        r <- spawn (child "sh" ["-c", "trap '' HUP; echo ready; exec sleep 60"])
-        case r of
-          Left e -> assertFailure (show e)
-          Right p -> do
-            _ <- readUntil p "ready"
-            close p >>= (@?= Terminated sigKILL False),
+        p <- spawnOrFail (child "sh" ["-c", "trap '' HUP; echo ready; exec sleep 60"])
+        _ <- readUntil p "ready"
+        close p >>= (@?= Terminated sigKILL False),
       -- Regression 91 (DESIGN.md §6.2): with SIGCHLD ignored, as it survives
       -- exec, the kernel reaped the child, and the reaper's waitpid waited
       -- for every child and failed.
@@ -170,40 +166,32 @@ tests =
       -- Regression 92 (DESIGN.md §6.2): a use after close reached the
       -- master's descriptor number, which the next open is given.
       testCase "regression 92: after close, nothing reaches the master's old descriptor" $ do
-        r <- spawn (child "cat" []) {sideChannel = True}
-        case r of
-          Left e -> assertFailure (show e)
-          Right p -> do
-            _ <- close p
-            dir <- getTemporaryDirectory
-            (path, h) <- openTempFile dir "canopy-test"
-            flip finally (removeFile path) $ do
-              wrote <- try @IOException (writeAll p "leaked")
-              hClose h
-              readFileBS path >>= (@?= "")
-              errnoOf wrote @?= Just (errnoCode eBADF)
-              readSome p >>= (@?= Nothing)
-              badDescriptor (termios p)
-              badDescriptor (resize p (Size {columns = 1, rows = 1, width = 0, height = 0}))
-              for_ (channel p) $ \c -> badDescriptor (writeChannel c "leaked"),
+        p <- spawnOrFail (child "cat" []) {sideChannel = True}
+        _ <- close p
+        dir <- getTemporaryDirectory
+        (path, h) <- openTempFile dir "canopy-test"
+        flip finally (removeFile path) $ do
+          wrote <- try @IOException (writeAll p "leaked")
+          hClose h
+          readFileBS path >>= (@?= "")
+          errnoOf wrote @?= Just (errnoCode eBADF)
+          readSome p >>= (@?= Nothing)
+          badDescriptor (termios p)
+          badDescriptor (resize p (Size {columns = 1, rows = 1, width = 0, height = 0}))
+          for_ (channel p) $ \c -> badDescriptor (writeChannel c "leaked"),
       -- Regression 93 (DESIGN.md §6.2): closing woke a waiting readSome with
       -- the IO manager's exception.
       testCase "regression 93: a readSome waiting when close runs returns Nothing" $ do
-        r <- spawn waiting
-        case r of
-          Left e -> assertFailure (show e)
-          Right p -> do
-            running p
-            result <- newEmptyMVar
-            _ <- forkIO (try @IOException (readSome p) >>= putMVar result)
-            _ <- close p
-            timeout 5_000_000 (takeMVar result) >>= (@?= Just (Right Nothing)),
-      testCase "a program that is not found is an error" $ do
-        r <- spawn (child "canopy-no-such-program" [])
-        either (\e -> e.errno) (const 0) r @?= errnoCode eNOENT,
-      testCase "a directory that does not exist is an error" $ do
-        r <- spawn (childIn "/canopy-no-such-directory" "cat" [])
-        either (\e -> e.errno) (const 0) r @?= errnoCode eNOENT
+        p <- spawnOrFail waiting
+        running p
+        result <- newEmptyMVar
+        _ <- forkIO (try @IOException (readSome p) >>= putMVar result)
+        _ <- close p
+        timeout 5_000_000 (takeMVar result) >>= (@?= Just (Right Nothing)),
+      testCase "a program that is not found is an error" $
+        notFound (child "canopy-no-such-program" []),
+      testCase "a directory that does not exist is an error" $
+        notFound (childIn "/canopy-no-such-directory" "cat" [])
     ]
   where
     errnoCode (Errno c) = c
@@ -211,6 +199,8 @@ tests =
     errnoOf = either (.ioe_errno) (const Nothing)
     badDescriptor :: IO a -> Assertion
     badDescriptor act = try act >>= (@?= Just (errnoCode eBADF)) . errnoOf
+    notFound :: Spawn -> Assertion
+    notFound s = spawn s >>= (@?= errnoCode eNOENT) . either (.errno) (const 0)
 
 -- | A child of the program with the arguments, in canopy's environment and
 -- directory, 80 by 24, with no side channel.
@@ -239,6 +229,10 @@ withSpawn s f = do
   path <- maybe [] (\v -> [("PATH", toText v)]) <$> lookupEnv "PATH"
   r <- withPty s {environment = path <> s.environment} f
   either (assertFailure . show) pure r
+
+-- | Start the child, without closing it after: the test does.
+spawnOrFail :: Spawn -> IO Pty
+spawnOrFail = spawn >=> either (assertFailure . show) pure
 
 -- | What the child wrote until the text appears in it, within five seconds.
 readUntil :: Pty -> ByteString -> IO ByteString
@@ -304,14 +298,7 @@ field name ls = do
     [(n, "")] -> Just n
     _ -> Nothing
 
--- | Whether a status file's mask has the bit.
-hasBit :: Integer -> Maybe Integer -> Bool
-hasBit b = maybe False (\m -> m `div` b `mod` 2 == 1)
-
--- | @SIGPIPE@'s bit in a signal mask: signal 13's.
-sigPipeBit :: Integer
-sigPipeBit = 2 ^ (12 :: Int)
-
--- | @SIGUSR1@'s bit in a signal mask: signal 10's.
-sigUsr1Bit :: Integer
-sigUsr1Bit = 2 ^ (9 :: Int)
+-- | Whether a status file's signal mask has the signal: signal n is bit
+-- n - 1.
+hasSignal :: Signal -> Maybe Integer -> Bool
+hasSignal sig = maybe False (`testBit` (fromIntegral sig - 1))

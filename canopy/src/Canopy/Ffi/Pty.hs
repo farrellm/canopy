@@ -18,6 +18,7 @@ import Foreign.C.String (CString)
 import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (withArray0)
+import Foreign.Marshal.Utils (withMany)
 import Foreign.Ptr (Ptr, nullPtr)
 import Foreign.Storable (peek)
 import System.Posix.Internals (withFilePath)
@@ -82,16 +83,16 @@ spawn ::
 spawn file args env dir (rows, cols, xpixel, ypixel) side =
   withFilePath file $ \cfile ->
     withFilePath dir $ \cdir ->
-      withCStrings args $ \cargs ->
-        withCStrings env $ \cenv ->
+      withMany BS.useAsCString args $ \cargs ->
+        withMany BS.useAsCString env $ \cenv ->
           withArray0 nullPtr cargs $ \argv ->
             withArray0 nullPtr cenv $ \envp ->
               alloca $ \pm -> alloca $ \pp -> alloca $ \pf -> alloca $ \pc -> do
                 err <-
                   c_spawn cfile argv envp cdir rows cols xpixel ypixel (bool 0 1 side) pm pp pf pc
-                if err /= 0
-                  then pure (Left (Errno err))
-                  else do
+                case toErrno err of
+                  Just e -> pure (Left e)
+                  Nothing -> do
                     m <- peek pm
                     p <- peek pp
                     f <- peek pf
@@ -107,18 +108,13 @@ spawn file args env dir (rows, cols, xpixel, ypixel) side =
 -- | Set the terminal's rows, columns and pixel width and height, through its
 -- master. The errno when that fails.
 setSize :: Fd -> (Word16, Word16, Word16, Word16) -> IO (Maybe Errno)
-setSize (Fd fd) (rows, cols, xpixel, ypixel) = do
-  err <- c_set_size fd rows cols xpixel ypixel
-  pure (if err == 0 then Nothing else Just (Errno err))
+setSize (Fd fd) (rows, cols, xpixel, ypixel) = toErrno <$> c_set_size fd rows cols xpixel ypixel
 
 -- | Send the signal to the process the pidfd names. The errno when that
 -- fails: @ESRCH@ once it has been reaped, never another process's signal.
 kill :: Fd -> CInt -> IO (Maybe Errno)
-kill (Fd fd) sig = do
-  err <- c_kill fd sig
-  pure (if err == 0 then Nothing else Just (Errno err))
+kill (Fd fd) sig = toErrno <$> c_kill fd sig
 
--- | Each string as a C string, for as long as the action runs.
-withCStrings :: [ByteString] -> ([CString] -> IO a) -> IO a
-withCStrings [] k = k []
-withCStrings (s : ss) k = BS.useAsCString s $ \c -> withCStrings ss (k . (c :))
+-- | The errno a shim function returned, unless it is 0.
+toErrno :: CInt -> Maybe Errno
+toErrno err = if err == 0 then Nothing else Just (Errno err)
