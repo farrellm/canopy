@@ -11,15 +11,16 @@
 -- and 2 are the slave, and nothing else is open in it but, for a profile
 -- that submits on a side channel (§7.5), the read end of a pipe as fd 3,
 -- whose write end canopy holds with the master. Canopy never opens the
--- slave. A program using this is built @-threaded@: the child is reaped by
--- a blocking @waitpid@, so the spawn sets @SIGCHLD@ to its default if
--- canopy was started with it ignored, which would let the kernel reap the
--- child first.
+-- slave. The child is reaped once its pidfd is readable, which a thread
+-- waits for through GHC's IO manager, holding no OS thread; the spawn sets
+-- @SIGCHLD@ to its default if canopy was started with it ignored, which
+-- would let the kernel reap the child, and its status, first.
 --
 -- Every use of the master and the side channel holds 'close' off until it
 -- ends, and none begins once 'close' has, so none reaches a descriptor
 -- number the system has since given to something else. The child is killed
--- through a pidfd, which cannot reach another process that reuses its pid.
+-- through its pidfd, which cannot reach another process that reuses its
+-- pid, and which the reaper closes only under the same lock as the kill.
 --
 -- The child's termios are read from the master ('termios'), which is how
 -- canopy knows whether the child runs its own line editor or reads cooked
@@ -57,7 +58,7 @@ module Canopy.Child.Pty
 where
 
 import Canopy.Ffi.Pty qualified as Ffi
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, modifyMVar_, threadWaitRead, withMVar)
 import Control.Exception (bracket, finally, mask, mask_, throwIO, try, uninterruptibleMask_)
 import Data.ByteString qualified as BS
 import Data.Ord (clamp)
@@ -117,8 +118,9 @@ data SpawnError = SpawnError
 data Pty = Pty
   { master :: Fd,
     pid :: ProcessID,
-    -- | the child's pidfd, which 'close' kills it through
-    pidfd :: Fd,
+    -- | the child's pidfd, which the reaper waits on and 'close' kills it
+    -- through; 'Nothing' once the reaper has closed it, after the reap
+    pidfd :: MVar (Maybe Fd),
     side :: Maybe Channel,
     -- | filled once, by the thread that reaps the child
     exit :: MVar (Either IOException ProcessStatus),
@@ -186,13 +188,14 @@ spawn s = mask_ $ do
         SpawnError {program = s.program, directory = s.directory, errno = c, reason = describe e}
     Right sp -> do
       exit <- newEmptyMVar
-      _ <- forkIO (reap sp.pid >>= putMVar exit)
+      pidfd <- newMVar (Just sp.pidfd)
+      _ <- forkIO (reap sp.pid sp.pidfd pidfd >>= putMVar exit)
       fds <- Guard <$> newTVarIO 0 <*> newTVarIO False
       pure . Right $
         Pty
           { master = sp.master,
             pid = sp.pid,
-            pidfd = sp.pidfd,
+            pidfd,
             side = Channel fds <$> sp.channel,
             exit,
             fds
@@ -217,7 +220,7 @@ close p = do
     pure (not c)
   if not isFirst
     then awaitExit p
-    else flip finally (closeFd p.pidfd) $ do
+    else do
       -- Uninterruptible: the uses under way end within a system call each,
       -- and an exception here would leave the descriptors open for good.
       uninterruptibleMask_ $ do
@@ -229,7 +232,8 @@ close p = do
         Just st -> pure st
         Nothing -> do
           -- Through the pidfd: once reaped, the child's pid may be another's.
-          void (Ffi.kill p.pidfd sigKILL)
+          -- Under its lock, so the reaper cannot close it first.
+          withMVar p.pidfd $ traverse_ (`Ffi.kill` sigKILL)
           awaitExit p
 
 -- | How long 'close' waits for a hung-up child before killing it, in
@@ -250,12 +254,13 @@ awaitExit p = readMVar p.exit >>= either throwIO pure
 exitStatus :: Pty -> IO (Maybe ProcessStatus)
 exitStatus p = tryReadMVar p.exit >>= traverse (either throwIO pure)
 
--- | Wait for a child, on a thread of its own: @waitpid@ is a safe call,
--- which blocks this thread alone.
-reap :: ProcessID -> IO (Either IOException ProcessStatus)
-reap pid = try loop
+-- | Wait for a child, on a thread of its own: its pidfd turns readable when
+-- it exits, which the IO manager waits for, and then @waitpid@ reaps it
+-- without blocking. The pidfd is closed after, under its lock.
+reap :: ProcessID -> Fd -> MVar (Maybe Fd) -> IO (Either IOException ProcessStatus)
+reap pid fd lock = try loop `finally` modifyMVar_ lock (\m -> Nothing <$ traverse_ closeFd m)
   where
-    loop = getProcessStatus True False pid >>= maybe loop pure
+    loop = threadWaitRead fd >> getProcessStatus False False pid >>= maybe loop pure
 
 -- | The next bytes the child wrote, waiting for some; 'Nothing' once the
 -- terminal is hung up (every process that held the slave closed it), or

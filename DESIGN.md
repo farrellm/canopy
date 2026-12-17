@@ -2125,16 +2125,21 @@ its process group is the foreground group. musl has the flag since 1.1.17 and ca
 the file actions, by reading its source; not yet run. musl has no `addclosefrom_np`, so the shim
 refuses to build without glibc 2.34 until that check is made.) The C part is a small shim in
 `cbits/` behind `Canopy.Ffi.Pty`, private by §2.6 rule 3, which alone marshals its pointers (§10.6).
-The child is reaped by a thread of its own in a blocking `waitpid`, so a program that spawns one is
-built `-threaded`. That needs `SIGCHLD` neither ignored nor `SA_NOCLDWAIT` in canopy (either lets
-the kernel reap the child itself, and `waitpid` then waits for every child and fails with
-`ECHILD`), and both survive `exec`, so each spawn first sets an ignored `SIGCHLD` back to its
+The child is reaped through a pidfd taken at the spawn (`pidfd_open`, Linux 5.3): it turns readable
+when the child exits, a thread waits for that through GHC's IO manager, and a `waitpid` with
+`WNOHANG` then reaps it. So a running child holds no OS thread of canopy's. (This first reaped with a
+blocking `waitpid`, one OS thread for each child's whole life, and so required `-threaded`; M3.2's
+simplify review moved it to the pidfd, and canopy is `-threaded` for D42 regardless.) The reaper
+closes the pidfd after the reap, under the lock the kill takes. Reaping needs `SIGCHLD` neither
+ignored nor `SA_NOCLDWAIT` in canopy (either lets the kernel reap the child itself and throw its
+status away, and `waitpid` then waits for every child and fails with `ECHILD`), and both survive
+`exec`, so each spawn first sets an ignored `SIGCHLD` back to its
 default and clears `SA_NOCLDWAIT` (M3.2's review). This is process-wide, and canopy installs no
 `SIGCHLD` handler of its own. `posix_spawn` is a safe foreign call: it searches `PATH` and waits for
 the child's `exec`, which can be slow (§3.3). Closing the master hangs the terminal up, which sends
-`SIGHUP` to the child; one that outlives a second's grace is killed through a pidfd taken at the
-spawn (`pidfd_open`, Linux 5.3; `pidfd_send_signal`, 5.1), not by pid: the reaper may have reaped
-it by then, and a reaped pid can be another process's.
+`SIGHUP` to the child; one that outlives a second's grace is killed through the same pidfd
+(`pidfd_send_signal`, 5.1), not by pid: the reaper may have reaped it by then, and a reaped pid can
+be another process's. Waiting and killing go through one handle.
 
 A use of the master or the side channel (a read, a write, `resize`, `termios`) holds `close` off
 until it ends, and none begins once `close` has: `close` marks the PTY closing, waits for the uses

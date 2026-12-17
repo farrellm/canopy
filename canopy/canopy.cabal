@@ -94,8 +94,8 @@ test-suite canopy-test
   hs-source-dirs:   test
   main-is:          Main.hs
 
-  -- D48, as the library. Canopy.Child.Pty reaps a child with a blocking
-  -- waitpid, which only the threaded runtime runs without stopping the rest.
+  -- D48, as the library. Threaded as the executable is (D42), and for the
+  -- bound thread the spawn's signal test sets its mask on.
   ghc-options:      -fplugin=Effectful.Plugin -threaded
   other-modules:
     Test.Canopy

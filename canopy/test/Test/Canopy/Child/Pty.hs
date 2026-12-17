@@ -188,6 +188,18 @@ tests =
         _ <- forkIO (try @IOException (readSome p) >>= putMVar result)
         _ <- close p
         timeout 5_000_000 (takeMVar result) >>= (@?= Just (Right Nothing)),
+      testCase "a running child holds no OS thread of canopy's" $ do
+        -- One first, so a worker the spawn's safe call needs is there.
+        warm <- spawnOrFail waiting
+        flip finally (close warm) $ do
+          running warm
+          before <- osThreads
+          ps <- replicateM 16 (spawnOrFail waiting)
+          flip finally (traverse_ close ps) $ do
+            traverse_ running ps
+            after <- osThreads
+            assertBool ("OS threads went from " <> show before <> " to " <> show after) $
+              after - before < 8,
       testCase "a program that is not found is an error" $
         notFound (child "canopy-no-such-program" []),
       testCase "a directory that does not exist is an error" $
@@ -285,6 +297,13 @@ procStat p = do
       | Just st <- Stat <$> readMaybe (toString g) <*> readMaybe (toString sid) <*> readMaybe (toString t) <*> readMaybe (toString fg) ->
           pure st
     _ -> assertFailure ("unreadable stat: " <> toString s)
+
+-- | How many OS threads the test has.
+osThreads :: IO Integer
+osThreads = do
+  st <- status "/proc/self/status"
+  l <- maybe (assertFailure "no Threads line") pure (find ("Threads:" `T.isPrefixOf`) st)
+  maybe (assertFailure ("unreadable: " <> toString l)) pure (readMaybe (toString (T.drop 8 l)))
 
 -- | A @/proc@ status file's lines.
 status :: FilePath -> IO [Text]

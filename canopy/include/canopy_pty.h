@@ -22,7 +22,7 @@
  *
  * SIGCHLD is first set to its default if it was ignored, and SA_NOCLDWAIT
  * cleared, in canopy: either would let the kernel reap the child before
- * canopy's waitpid.
+ * canopy's waitpid, and throw its status away.
  *
  * On success *master is the master, open O_CLOEXEC and O_NONBLOCK, *pid the
  * child, *pidfd a pidfd for it (O_CLOEXEC; Linux 5.3), and *channel the

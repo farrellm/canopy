@@ -524,6 +524,18 @@ budgets met, or each miss recorded (§13).
   terminal or, with a flag, from fd 3 (§11.4).
 - Tests: real PTY path against the fake REPL; a submission larger than the PTY's buffer, sent
   while the child is writing, does not deadlock.
+- Checks left by M3.2's simplify review, each settled by measurement, not by guess:
+  - A `canopy-bench` with an allocation baseline (§12.3) over the reader thread on a busy child.
+    `readSome`'s `fdRead` keeps a pinned 4 KiB block per read, even one of a byte of echo, and
+    is a safe call on a descriptor that never blocks. If the bench shows it, read with an unsafe
+    import into a buffer the `Pty` keeps and copy out what was read (or copy a short read into a
+    fresh `ByteString` first, the cheaper step).
+  - Whether `termios` runs once a key. It allocates a `termios` and makes six reads through unix
+    each call. If it is once a key, read it once a line or a submission first; one shim call that
+    packs the flags in a word only if that is not enough.
+  - `close`'s second of grace makes the test that kills a child ignoring the hang-up take a
+    second. Leave it unless `canopy-test` grows slow; a shorter grace would need an export the
+    tests alone use.
 
 ### M3.4 App core and shell
 

@@ -88,6 +88,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
   probe stops once DA1 answers, so on a loaded runner the key came after it. The key now travels in
   the replies' write, and a key sent after the probe is checked to be left for `receive`. No
   regression number: the bug was the test's, and forcing the delay reproduced CI's failure.
+- DESIGN.md §6.2: a child is reaped through its pidfd, which turns readable when it exits and which
+  a thread waits for through GHC's IO manager, then a `waitpid` with `WNOHANG`. It was a blocking
+  `waitpid`, one OS thread for each child's whole life. Waiting and killing now share the one
+  handle, which the reaper closes after the reap under the kill's lock. A test spawns 16 children
+  and checks that the OS threads do not grow with them (they went from 7 to 23 before).
 - DESIGN.md §6.2 and §14.2: GHC's runtime does not ignore `SIGPIPE` (at 9.12.4 it catches it with an
   empty handler, which `exec` resets), so the reason for resetting signals and the mask is what
   canopy itself inherited and the spawning thread's mask; two ✗ rows record both findings, and
