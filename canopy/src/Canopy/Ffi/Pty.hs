@@ -1,0 +1,121 @@
+{-# LANGUAGE CApiFFI #-}
+
+-- | The PTY shim (@cbits/canopy_pty.c@, DESIGN.md §6.2): the one place canopy
+-- marshals pointers for it (§10.6). Private to "Canopy.Child.Pty" (§2.6 rule
+-- 3), which gives it its types; what this module exports takes and returns
+-- plain values.
+module Canopy.Ffi.Pty
+  ( Spawned (..),
+    spawn,
+    setSize,
+    kill,
+  )
+where
+
+import Data.ByteString qualified as BS
+import Foreign.C.Error (Errno (..))
+import Foreign.C.String (CString)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (alloca)
+import Foreign.Marshal.Array (withArray0)
+import Foreign.Marshal.Utils (withMany)
+import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Storable (peek)
+import System.Posix.Internals (withFilePath)
+import System.Posix.Types (CPid (..), Fd (..), ProcessID)
+
+-- safe: it calls nothing back, but can run long (posix_spawnp searches PATH
+-- and waits for the child's exec), and an unsafe call would hold up every
+-- Haskell thread at the next GC (DESIGN.md §3.3, §5A.3). A safe call runs on
+-- the calling OS thread, so the mask the spawn reads is still its own.
+foreign import capi safe "canopy_pty.h canopy_pty_spawn"
+  c_spawn ::
+    CString ->
+    Ptr CString ->
+    Ptr CString ->
+    CString ->
+    Word16 ->
+    Word16 ->
+    Word16 ->
+    Word16 ->
+    CInt ->
+    Ptr CInt ->
+    Ptr CPid ->
+    Ptr CInt ->
+    Ptr CInt ->
+    IO CInt
+
+-- unsafe: one system call, which calls nothing back.
+foreign import capi unsafe "canopy_pty.h canopy_pty_kill"
+  c_kill :: CInt -> CInt -> IO CInt
+
+-- unsafe: one ioctl, which calls nothing back.
+foreign import capi unsafe "canopy_pty.h canopy_pty_set_size"
+  c_set_size :: CInt -> Word16 -> Word16 -> Word16 -> Word16 -> IO CInt
+
+-- | A child started on a pseudo-terminal: the master, the child, and the
+-- side channel's write end if one was asked for.
+data Spawned = Spawned
+  { -- | the master, @O_CLOEXEC@ and @O_NONBLOCK@
+    master :: Fd,
+    -- | the child, the leader of its own session
+    pid :: ProcessID,
+    -- | a pidfd for the child, @O_CLOEXEC@
+    pidfd :: Fd,
+    -- | the write end of the pipe that is the child's fd 3
+    channel :: Maybe Fd
+  }
+
+-- | Open a pseudo-terminal of the given rows, columns and pixel width and
+-- height, and start the program (searched for in canopy's @PATH@) on it with
+-- the arguments (after its name, which is the program as given, byte for
+-- byte) and the environment (each @NAME=value@), in the directory; with a
+-- side channel as fd 3 when asked.
+-- @SIGCHLD@ is set to its default first if canopy ignores it. The errno of
+-- what failed otherwise, with nothing left open or running.
+spawn ::
+  FilePath ->
+  [ByteString] ->
+  [ByteString] ->
+  FilePath ->
+  (Word16, Word16, Word16, Word16) ->
+  Bool ->
+  IO (Either Errno Spawned)
+spawn file args env dir (rows, cols, xpixel, ypixel) side =
+  withFilePath file $ \cfile ->
+    withFilePath dir $ \cdir ->
+      withMany BS.useAsCString args $ \cargs ->
+        withMany BS.useAsCString env $ \cenv ->
+          withArray0 nullPtr (cfile : cargs) $ \argv ->
+            withArray0 nullPtr cenv $ \envp ->
+              alloca $ \pm -> alloca $ \pp -> alloca $ \pf -> alloca $ \pc -> do
+                err <-
+                  c_spawn cfile argv envp cdir rows cols xpixel ypixel (bool 0 1 side) pm pp pf pc
+                case toErrno err of
+                  Just e -> pure (Left e)
+                  Nothing -> do
+                    m <- peek pm
+                    p <- peek pp
+                    f <- peek pf
+                    c <- peek pc
+                    pure . Right $
+                      Spawned
+                        { master = Fd m,
+                          pid = p,
+                          pidfd = Fd f,
+                          channel = if c < 0 then Nothing else Just (Fd c)
+                        }
+
+-- | Set the terminal's rows, columns and pixel width and height, through its
+-- master. The errno when that fails.
+setSize :: Fd -> (Word16, Word16, Word16, Word16) -> IO (Maybe Errno)
+setSize (Fd fd) (rows, cols, xpixel, ypixel) = toErrno <$> c_set_size fd rows cols xpixel ypixel
+
+-- | Send the signal to the process the pidfd names. The errno when that
+-- fails: @ESRCH@ once it has been reaped, never another process's signal.
+kill :: Fd -> CInt -> IO (Maybe Errno)
+kill (Fd fd) sig = toErrno <$> c_kill fd sig
+
+-- | The errno a shim function returned, unless it is 0.
+toErrno :: CInt -> Maybe Errno
+toErrno err = if err == 0 then Nothing else Just (Errno err)

@@ -33,16 +33,25 @@ library
   import:           warnings, extensions
   exposed-modules:
     Canopy
+    Canopy.Child.Pty
+    Canopy.Ffi.Pty
     Canopy.Optics
     Canopy.Units
   other-modules:    Paths_canopy
   autogen-modules:  Paths_canopy
   hs-source-dirs:   src
 
+  -- The PTY shim (DESIGN.md §6.2): posix_spawn, since a threaded runtime
+  -- cannot fork. Its pointers stay in Canopy.Ffi.Pty (§10.6).
+  include-dirs:     include
+  includes:         canopy_pty.h
+  c-sources:        cbits/canopy_pty.c
+
   -- D48: picks State s :> es by the row, so a label needs no @Model.
   ghc-options:      -fplugin=Effectful.Plugin
   build-depends:
     , base ^>=4.21.2.0
+    , bytestring ^>=0.12
     , canopy-prelude
     , effectful-core ^>=2.7.1
     , effectful-plugin ^>=2.2
@@ -51,6 +60,7 @@ library
     , tendril
     , tree-sitter-effectful
     , text ^>=2.1
+    , unix ^>=2.8
 
   mixins:
     base hiding (Prelude),
@@ -84,22 +94,29 @@ test-suite canopy-test
   hs-source-dirs:   test
   main-is:          Main.hs
 
-  -- D48, as the library.
-  ghc-options:      -fplugin=Effectful.Plugin
+  -- D48, as the library. Threaded as the executable is (D42), and for the
+  -- bound thread the spawn's signal test sets its mask on.
+  ghc-options:      -fplugin=Effectful.Plugin -threaded
   other-modules:
     Test.Canopy
+    Test.Canopy.Child.Pty
     Test.Canopy.Optics
     Test.Canopy.Units
 
   build-depends:
     , base ^>=4.21.2.0
+    , bytestring ^>=0.12
     , canopy
     , canopy-prelude
+    , directory ^>=1.3
     , effectful-core ^>=2.7.1
     , effectful-plugin ^>=2.2
     , optics ^>=0.4.2
     , tasty ^>=1.5
     , tasty-hunit ^>=0.10.2
+    , tendril
+    , text ^>=2.1
+    , unix ^>=2.8
 
   mixins:
     base hiding (Prelude),

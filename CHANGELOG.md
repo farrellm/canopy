@@ -48,6 +48,64 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
+  `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
+  `SETSID` (the child leads a session whose controlling terminal is the slave), every signal at
+  its default and an empty mask, the launch's directory and whole environment, and a pipe as fd 3
+  when asked for (§7.5). The master and the channel are nonblocking, and `readSome`, `writeAll`
+  and `writeChannel` wait on them through GHC's IO manager. `close` hangs the terminal up and
+  kills a child that outlives a second; a thread reaps it (`awaitExit`, `exitStatus`). `termios`
+  reads `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `VINTR` and `VEOF` from the master. Tests against
+  real children read the session, controlling terminal, descriptors, signal masks and directory
+  from `/proc`; `canopy-test` is now `-threaded`, and the library gains `bytestring` and `unix`.
+- Fixed in M3.2, found by its descriptor test: every child inherited a pipe GHC's runtime holds
+  without `O_CLOEXEC`. The spawn now closes every descriptor above the child's own
+  (`posix_spawn_file_actions_addclosefrom_np`, glibc 2.34) (DESIGN.md §6.2; regression 90).
+- Fixed in M3.2's review (DESIGN.md §6.2, §14.2):
+  - With `SIGCHLD` ignored, which survives `exec`, the kernel reaped the child, and `awaitExit`
+    and `close` waited for every child and then threw `ECHILD`. The spawn sets an ignored
+    `SIGCHLD` back to its default and clears `SA_NOCLDWAIT` (regression 91).
+  - A read, write, `resize` or `termios` after `close`, or one past its wait when `close` ran,
+    used whatever was given the master's or the channel's descriptor number next. Every use now
+    holds `close` off until it ends, and none begins after; each throws `EBADF` then (regression
+    92). A `readSome` waiting when `close` runs returns `Nothing`, where it threw the IO manager's
+    exception (regression 93).
+  - `close` killed by pid, and the reaper may have reaped the child, whose pid another process may
+    then have, just before. It kills through a pidfd taken at the spawn (Linux 5.3). No regression
+    number: the window is between the timeout firing and the kill, which a test cannot arrange
+    (§11.1).
+  - `spawn` was not masked, so an asynchronous exception just after the child started left its
+    descriptors open and it unreaped. No regression number: the window is a few instructions
+    (§11.1).
+  - `canopy_pty_spawn` was an unsafe foreign call, and `posix_spawnp` searches `PATH` and waits for
+    the child's `exec`, so a slow one held every Haskell thread at the next GC. It is safe. No
+    regression number: a test cannot make an `exec` slow on demand (§11.1).
+  - `readSome` would have thrown at a read of nothing, which unix's `fdRead` reports as an EOF
+    error; it returns `Nothing`. No regression number: a Linux master reads `EIO` once hung up,
+    never nothing, so no test reaches it.
+  - An asynchronous exception in `close`'s second of grace left a child that ignores `SIGHUP`
+    running, and a second `close` waited for it for good; one just before the descriptors were
+    closed left them open. `close` is masked, and kills the child when it is interrupted
+    (regression 94).
+  - `argv[0]` went through `Text`, so a byte of the program's path that is not valid in canopy's
+    locale (any non-ASCII one under `LC_ALL=C`) reached the child as U+FFFD, and a virtual
+    environment's python, which finds itself by `argv[0]`, ran outside it. The shim's binding gives
+    the child the path it executes (regression 95).
+- Fixed in M3.2's CI: `tendril-test`'s "the probe reads the replies, and keeps the keys typed
+  ahead" sent a key in a second write after DA1's reply and expected the probe to keep it, but the
+  probe stops once DA1 answers, so on a loaded runner the key came after it. The key now travels in
+  the replies' write, and a key sent after the probe is checked to be left for `receive`. No
+  regression number: the bug was the test's, and forcing the delay reproduced CI's failure.
+- DESIGN.md §6.2: a child is reaped through its pidfd, which turns readable when it exits and which
+  a thread waits for through GHC's IO manager, then a `waitpid` with `WNOHANG`. It was a blocking
+  `waitpid`, one OS thread for each child's whole life. Waiting and killing now share the one
+  handle, which the reaper closes after the reap under the kill's lock. A test spawns 16 children
+  and checks that the OS threads do not grow with them (they went from 7 to 23 before).
+- DESIGN.md §6.2 and §14.2: GHC's runtime does not ignore `SIGPIPE` (at 9.12.4 it catches it with an
+  empty handler, which `exec` resets), so the reason for resetting signals and the mask is what
+  canopy itself inherited and the spawning thread's mask; two ✗ rows record both findings, and
+  the open musl check gains `addclosefrom_np`.
+
 - `Canopy.Units` and `Canopy.Optics`, canopy's C0 vocabulary (M3.1, DESIGN.md §2.7, §10.1).
   `Canopy.Units` re-exports tendril's units and adds the coordinate spaces: `Space`, an abstract
   `Line space` and `Pos space u`, read by record dot and updated by labels that keep its space and

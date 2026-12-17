@@ -2105,22 +2105,55 @@ names, fallbacks from `function.builtin` to `function`) is the application's.
 
 The child gets a real pseudo-terminal, because REPLs behave differently on a pipe (no colour, no
 prompt, buffered output, sometimes no REPL at all). `Canopy.Child.Pty` opens a pair with
-`posix_openpt`, sets the child's window size and termios, and spawns with `posix_spawn` using
-`POSIX_SPAWN_SETSID` and a file action that opens the slave by path, which on Linux makes it the
-controlling terminal. That avoids `fork` in a threaded GHC runtime entirely. The spawn resets what a
-GHC program would otherwise hand down (`POSIX_SPAWN_SETSIGDEF` for every signal, and
-`POSIX_SPAWN_SETSIGMASK` with an empty mask): the runtime ignores `SIGPIPE`, and an ignored signal
-and the signal mask survive `exec`, so without this every pipeline the REPL starts would run with
-`SIGPIPE` ignored. The working directory is set with `posix_spawn_file_actions_addchdir_np` (glibc
-2.29, musl 1.1.24), which base POSIX lacks, and the master is `O_CLOEXEC`. (Checked on glibc 2.44:
-the child is a session leader, the slave is its controlling tty, `/dev/tty` opens, and its process
-group is the foreground group. musl has the flag since 1.1.17 and calls `setsid` before the file
-actions, by reading its source; not yet run.) The C part is a small shim in `cbits/` behind
-`Canopy.Ffi.Pty`, private by §2.6 rule 3. (The macOS equivalent needs `TIOCSCTTY` in a pre-exec hook
+`posix_openpt`, sets the child's window size and termios (`IUTF8` on, since canopy sends UTF-8 and
+a cooked child's line discipline erases a whole character only with it), and spawns with
+`posix_spawnp` (the program is looked up in canopy's `PATH`, and its path is `argv[0]` byte for
+byte, since python finds its virtual environment by it) using `POSIX_SPAWN_SETSID` and a file
+action that opens the slave by path, which on Linux makes it the controlling terminal. That avoids
+`fork` in a threaded GHC runtime entirely. The spawn resets what canopy would otherwise hand down
+(`POSIX_SPAWN_SETSIGDEF` for every signal, and `POSIX_SPAWN_SETSIGMASK` with an empty mask): an
+ignored signal and the signal mask survive `exec`, canopy may have been started with signals ignored
+(a non-interactive shell's `&` ignores `SIGINT`, which would leave the REPL deaf to Ctrl-C), and the
+mask is the spawning thread's. (This first said that GHC's runtime ignores `SIGPIPE`. It does not:
+at 9.12.4 it catches it with an empty handler, which `exec` resets; M3.2.) Every descriptor above
+the child's own is closed in it (`posix_spawn_file_actions_addclosefrom_np`, glibc 2.34): GHC's
+runtime holds a pipe without `O_CLOEXEC`, which every child would otherwise inherit (found by M3.2's
+test). The working directory is set with `posix_spawn_file_actions_addchdir_np` (glibc 2.29, musl
+1.1.24), which base POSIX lacks, and the master is `O_CLOEXEC` and `O_NONBLOCK`, so a thread waits
+on it through GHC's IO manager without holding a capability. Canopy never opens the slave. (Checked
+on glibc 2.44: the child is a session leader, the slave is its controlling tty, `/dev/tty` opens, and
+its process group is the foreground group. musl has the flag since 1.1.17 and calls `setsid` before
+the file actions, by reading its source; not yet run. musl has no `addclosefrom_np`, so the shim
+refuses to build without glibc 2.34 until that check is made.) The C part is a small shim in
+`cbits/` behind `Canopy.Ffi.Pty`, private by §2.6 rule 3, which alone marshals its pointers (§10.6).
+The child is reaped through a pidfd taken at the spawn (`pidfd_open`, Linux 5.3): it turns readable
+when the child exits, a thread waits for that through GHC's IO manager, and a `waitpid` with
+`WNOHANG` then reaps it. So a running child holds no OS thread of canopy's. (This first reaped with a
+blocking `waitpid`, one OS thread for each child's whole life, and so required `-threaded`; M3.2's
+simplify review moved it to the pidfd, and canopy is `-threaded` for D42 regardless.) The reaper
+closes the pidfd after the reap, under the lock the kill takes. Reaping needs `SIGCHLD` neither
+ignored nor `SA_NOCLDWAIT` in canopy (either lets the kernel reap the child itself and throw its
+status away, and `waitpid` then waits for every child and fails with `ECHILD`), and both survive
+`exec`, so each spawn first sets an ignored `SIGCHLD` back to its
+default and clears `SA_NOCLDWAIT` (M3.2's review). This is process-wide, and canopy installs no
+`SIGCHLD` handler of its own. `posix_spawn` is a safe foreign call: it searches `PATH` and waits for
+the child's `exec`, which can be slow (§3.3). Closing the master hangs the terminal up, which sends
+`SIGHUP` to the child; one that outlives a second's grace is killed through the same pidfd
+(`pidfd_send_signal`, 5.1), not by pid: the reaper may have reaped it by then, and a reaped pid can
+be another process's. Waiting and killing go through one handle. An exception that interrupts
+`close` in the grace kills the child at once, since no later `close` would.
+
+A use of the master or the side channel (a read, a write, `resize`, `termios`) holds `close` off
+until it ends, and none begins once `close` has: `close` marks the PTY closing, waits for the uses
+under way (each ends within a system call, since a wait for readiness also ends when closing
+begins), and only then closes the descriptors. Without that, a thread past its wait could read or
+write whatever was given the descriptor's number next. A read waiting when `close` runs sees the
+hang-up; a write, and every use after, fails with `EBADF`. (The macOS equivalent needs `TIOCSCTTY` in a pre-exec hook
 that `posix_spawn` lacks; D-deferred-5.)
 
 A profile that submits on a side channel (§7.5, D26) gets a pipe as well: a file action makes its
-read end the child's fd 3, and canopy keeps the write end.
+read end the child's fd 3, and canopy keeps the write end (`O_NONBLOCK`). Without one, the child
+has fds 0 to 2 alone.
 
 **Canopy reads the child's termios from the master** with `tcgetattr` after every read, before
 every submission, and once when a busy child's output goes quiet (§6.4) — a single `ioctl`, and on
@@ -3212,7 +3245,10 @@ reading the pinned sources. A ✗ changed the design, in the section named.
 | tree-sitter node reads never write the tree, so persistent trees can have pure, shareable reads | ✓ by source, v0.27.1: `node.c` writes only stack iterators; subtree ref counts are atomic; only `ts_tree_edit` and `ts_tree_delete` write. To be backed by §5B.7's concurrency test | §5B.2 |
 | GHC can call tree-sitter directly | ✗ 56 functions in `api.h` pass structs by value; generated pointer shims | §5A.2 |
 | `posix_spawn` + `POSIX_SPAWN_SETSID` + open slave by path gives a controlling terminal | ✓ glibc, run; musl ≥ 1.1.17, by source only | §6.2 |
+| `pidfd_open` and `pidfd_send_signal` are there, so a child is killed without a pid that may be reused | ✓ 2026-12-16, Linux 7.3, run (M3.2's review); canopy needs Linux 5.3, and calls both through `syscall`, so glibc 2.34 still suffices | §6.2 |
 | Packet mode reports the child's termios changes | ✗ only with `EXTPROC`, which breaks echo, cooked reads and `^C`; poll `tcgetattr` on the master instead (✓ works) | §6.2 |
+| GHC's runtime ignores `SIGPIPE`, so a spawned child inherits the ignore | ✗ 2026-12-13, GHC 9.12.4: it catches it with an empty handler, which `exec` resets; the spawn still resets every signal and the mask, for what canopy inherited and the spawning thread's mask (M3.2) | §6.2 |
+| A child spawned with `posix_spawn` holds only the descriptors it is given, since GHC opens its own `O_CLOEXEC` | ✗ 2026-12-13, GHC 9.12.4: the runtime holds a pipe without it; the spawn closes every descriptor above the child's own (`addclosefrom_np`, glibc 2.34) (M3.2) | §6.2 |
 | `PYTHON_BASIC_REPL=1` gives a cooked python child | ✗ the basic REPL still runs GNU readline, raw; a `code.interact` bootstrap with readline blocked is cooked (✓) | §7.2 |
 | `TERM=dumb` gives a cooked ghci | ✗ haskeline is raw regardless; echo is suppressed by its NEL + keypad-off boundary instead | §7.4 |
 | ghci and python emit OSC 133 marks set through their prompt strings | ✓ both; PyREPL re-emits per redraw, hence the bootstrap | §7.2 |
@@ -3232,7 +3268,7 @@ reading the pinned sources. A ✗ changed the design, in the section named.
 | unicode.org's UCD files at libghostty-vt's Unicode version are the ones it builds from, and a width rule computed from them agrees with `codepointWidth` | ✓ 2026-11-14, libghostty-vt 1.0.0: its uucode's 18.0.0 copies have the sums the generator pins, and a probe of the generated `width` against `codepointWidth` agreed on all 1,114,112 code points (M2.1; `tendril-test` checks every code point, M2.3) | §5.3 |
 
 Still open, each to be checked when its milestone starts: the node and julia setups (§7.2); musl
-spawn, by running it; clearing `ECHO` and setting `ECHONL` on a cooked child from the master side
+spawn, by running it, with a replacement for glibc's `addclosefrom_np` (§6.2); clearing `ECHO` and setting `ECHONL` on a cooked child from the master side
 around a submission's write, and that the echo is decided at the write (§7.4); python's bootstrap
 reading its submissions from fd 3 (§7.2); that a block's `UNWRAP` capture, fed to a fresh terminal,
 gives back its cells, and that a feed slice cannot outrun the scrollback (§7.3, §12.2); Helix's

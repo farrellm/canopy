@@ -2,7 +2,7 @@
 
 A language-agnostic REPL frontend for the terminal: a terminal emulator (libghostty-vt) with one pane,
 a line editor, tree-sitter and LSP. **M0 (infrastructure), M1 (the ghostty bindings) and M2 (tendril, with
-`tendril-demo`) are built; M3 (canopy itself) is under way (M3.1)** (`PLAN.md`). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code. Where the
+`tendril-demo`) are built; M3 (canopy itself) is under way (M3.1–M3.2)** (`PLAN.md`). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code. Where the
 two disagree, the design is the intent and the code is behind. Conventions are cassini's
 (`../cassini`) on purpose (§2, D10).
 
