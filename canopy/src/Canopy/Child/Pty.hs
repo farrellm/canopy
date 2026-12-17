@@ -27,11 +27,11 @@
 -- lines, and whether it turned echo off (§6.4, §7.4).
 --
 -- This is the engine: plain 'IO', no thread of its own but the one that
--- reaps the child. "Canopy.Child" (M3.3) puts a reader and a writer thread
--- on it (D28).
+-- reaps the child. "Canopy.Child" puts a reader and a writer thread on it
+-- (D28).
 module Canopy.Child.Pty
   ( -- * Starting
-    Spawn (..),
+    Launch (..),
     SpawnError (..),
     Pty,
     spawn,
@@ -46,6 +46,7 @@ module Canopy.Child.Pty
     -- * The terminal
     readSome,
     writeAll,
+    writeUnechoed,
     resize,
     Termios (..),
     termios,
@@ -57,62 +58,34 @@ module Canopy.Child.Pty
   )
 where
 
+import Canopy.Child.Model (Launch (..), SpawnError (..), Termios (..))
 import Canopy.Ffi.Pty qualified as Ffi
 import Control.Concurrent (forkIO, modifyMVar_, threadWaitRead, withMVar)
-import Control.Exception (bracket, finally, mask, mask_, onException, throwIO, try, uninterruptibleMask_)
+import Control.Exception (bracket, bracket_, finally, mask, mask_, onException, throwIO, try, uninterruptibleMask_)
 import Data.ByteString qualified as BS
 import Data.Ord (clamp)
 import Foreign.C.Error (Errno (..), eAGAIN, eBADF, eINTR, eIO, errnoToIOError)
 import Foreign.C.Types (CInt)
 import GHC.Conc (closeFdWith, orElse, retry, threadWaitReadSTM, threadWaitWriteSTM)
 import GHC.IO.Exception (IOException (..))
-import System.IO.Error (isEOFError)
 import System.Posix.IO (closeFd)
-import System.Posix.IO.ByteString (fdRead, fdWrite)
+import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Process (ProcessStatus, getProcessStatus)
 import System.Posix.Signals (sigKILL)
 import System.Posix.Terminal
   ( ControlCharacter (..),
     TerminalMode (..),
+    TerminalState (..),
     controlChar,
     getTerminalAttributes,
+    setTerminalAttributes,
     terminalMode,
+    withMode,
+    withoutMode,
   )
 import System.Posix.Types (Fd (..), ProcessID)
 import System.Timeout (timeout)
 import Tendril.Term.Input (Size (..))
-
--- | What to start, and how.
-data Spawn = Spawn
-  { -- | the program, searched for in canopy's @PATH@ when it has no slash
-    program :: FilePath,
-    -- | its arguments, after its name (which is the program)
-    arguments :: [Text],
-    -- | its whole environment: nothing is inherited that is not here
-    environment :: [(Text, Text)],
-    -- | its working directory
-    directory :: FilePath,
-    -- | the terminal's size
-    size :: Size,
-    -- | whether it gets a side channel as fd 3 (§7.5)
-    sideChannel :: Bool
-  }
-  deriving stock (Eq, Show)
-
--- | Why a child could not be started: the errno of what failed, from opening
--- the terminal to the @exec@. A program that is not found and a directory
--- that does not exist are both @ENOENT@, which is why both are named.
-data SpawnError = SpawnError
-  { -- | the program
-    program :: FilePath,
-    -- | the directory it was to start in
-    directory :: FilePath,
-    -- | the errno
-    errno :: CInt,
-    -- | the errno's description (@strerror@)
-    reason :: Text
-  }
-  deriving stock (Eq, Show)
 
 -- | A child on a pseudo-terminal.
 data Pty = Pty
@@ -122,6 +95,8 @@ data Pty = Pty
     -- through; 'Nothing' once the reaper has closed it, after the reap
     pidfd :: MVar (Maybe Fd),
     side :: Maybe Channel,
+    -- | what 'readSome' reads into, one read at a time
+    buffer :: MVar Ffi.ReadBuffer,
     -- | filled once, by the thread that reaps the child
     exit :: MVar (Either IOException ProcessStatus),
     -- | the master's and the side channel's
@@ -167,20 +142,20 @@ ready g register fd =
 closed :: String -> IOException
 closed name = errnoToIOError ("Canopy.Child.Pty." <> name) eBADF Nothing Nothing
 
--- | Start a child on a new pseudo-terminal of the size it names, with @IUTF8@
+-- | Start a child on a new pseudo-terminal of the size given, with @IUTF8@
 -- set (a cooked child's line discipline erases a whole UTF-8 character only
 -- with it). A thread waits for its exit ('awaitExit'). The caller must
 -- 'close' it; 'withPty' does. Masked, so an asynchronous exception cannot
 -- come between the child's start and the 'Pty' that holds it.
-spawn :: Spawn -> IO (Either SpawnError Pty)
-spawn s = mask_ $ do
+spawn :: Launch -> Size -> IO (Either SpawnError Pty)
+spawn s sz = mask_ $ do
   r <-
     Ffi.spawn
       s.program
       (map encodeUtf8 s.arguments)
       [encodeUtf8 (k <> "=" <> v) | (k, v) <- s.environment]
       s.directory
-      (winsize s.size)
+      (winsize sz)
       s.sideChannel
   case r of
     Left e@(Errno c) ->
@@ -191,20 +166,22 @@ spawn s = mask_ $ do
       pidfd <- newMVar (Just sp.pidfd)
       _ <- forkIO (reap sp.pid sp.pidfd pidfd >>= putMVar exit)
       fds <- Guard <$> newTVarIO 0 <*> newTVarIO False
+      buffer <- newMVar =<< Ffi.newReadBuffer readSize
       pure . Right $
         Pty
           { master = sp.master,
             pid = sp.pid,
             pidfd,
             side = Channel fds <$> sp.channel,
+            buffer,
             exit,
             fds
           }
 
 -- | Start a child, run the action with it, and 'close' it after, however
 -- the action ends.
-withPty :: Spawn -> (Pty -> IO a) -> IO (Either SpawnError a)
-withPty s f = bracket (spawn s) (traverse_ close) (traverse f)
+withPty :: Launch -> Size -> (Pty -> IO a) -> IO (Either SpawnError a)
+withPty s sz f = bracket (spawn s sz) (traverse_ close) (traverse f)
 
 -- | Close the master and the side channel, and wait for the child to exit.
 -- Closing the master hangs the terminal up, which sends @SIGHUP@ to the
@@ -271,18 +248,17 @@ reap pid fd lock = try loop `finally` modifyMVar_ lock (\m -> Nothing <$ travers
 readSome :: Pty -> IO (Maybe ByteString)
 readSome p = join <$> using p.fds loop
   where
-    -- The read first, and a wait only when there is nothing to read.
-    loop = do
-      -- unix's fdRead throws EOF on a read of nothing, rather than
-      -- returning an empty string.
-      r <- try @IOException (fdRead p.master readSize)
-      case r of
-        Right bs -> pure (Just bs)
+    -- The read first, and a wait only when there is nothing to read. The
+    -- shim returns the errno, so an EAGAIN builds no exception.
+    loop =
+      withMVar p.buffer (`Ffi.readInto` p.master) >>= \case
+        Right bs
+          | BS.null bs -> pure Nothing
+          | otherwise -> pure (Just bs)
         Left e
-          | isEOFError e || errnoIs eIO e -> pure Nothing
-          | errnoIs eAGAIN e -> ready p.fds threadWaitReadSTM p.master >>= bool (pure Nothing) loop
-          | errnoIs eINTR e -> loop
-          | otherwise -> throwIO e
+          | e == eIO -> pure Nothing
+          | e == eAGAIN -> ready p.fds threadWaitReadSTM p.master >>= bool (pure Nothing) loop
+          | otherwise -> throwIO (errnoToIOError "Canopy.Child.Pty.readSome" e Nothing Nothing)
 
 -- | How much 'readSome' reads at once: the line discipline's buffer.
 readSize :: (Num a) => a
@@ -294,29 +270,31 @@ readSize = 4096
 writeAll :: Pty -> ByteString -> IO ()
 writeAll p = writeFd "writeAll" p.fds p.master
 
+-- | Write all the bytes to the terminal with @ECHO@ cleared and @ECHONL@
+-- set, and put both back as they were after (§7.4): a cooked child reads
+-- the text unechoed, and its newlines echoed, so its output starts on a
+-- row of its own. Nothing else of the settings is put back, so a change
+-- the child makes meanwhile stays. Whether the line discipline decides the
+-- echo at this write or at the child's read is M3.8's check (§14.2).
+-- Throws @EBADF@ once 'close' has begun.
+writeUnechoed :: Pty -> ByteString -> IO ()
+writeUnechoed p bytes = usingOpen "writeUnechoed" p.fds $ do
+  before <- getTerminalAttributes p.master
+  let set a = setTerminalAttributes p.master a Immediately
+      quiet = (before `withoutMode` EnableEcho) `withMode` EchoLF
+      restore = do
+        now <- getTerminalAttributes p.master
+        set (as EnableEcho before (as EchoLF before now))
+  bracket_ (set quiet) restore (writeAll p bytes)
+  where
+    as m from to = if terminalMode m from then to `withMode` m else to `withoutMode` m
+
 -- | Set the terminal's size. The kernel sends @SIGWINCH@ to the child's
 -- foreground process group. Throws @EBADF@ once 'close' has begun.
 resize :: Pty -> Size -> IO ()
 resize p sz =
   usingOpen "resize" p.fds (Ffi.setSize p.master (winsize sz))
     >>= traverse_ (\e -> throwIO (errnoToIOError "Canopy.Child.Pty.resize" e Nothing Nothing))
-
--- | The child's terminal settings that canopy reads (§6.2, §7.4).
-data Termios = Termios
-  { -- | @ICANON@: the line discipline reads lines (a cooked child)
-    canonical :: Bool,
-    -- | @ECHO@: the line discipline echoes what it receives
-    echo :: Bool,
-    -- | @ECHONL@: it echoes a newline even without 'echo'
-    echoNewline :: Bool,
-    -- | @ISIG@: 'interrupt' sends @SIGINT@
-    signals :: Bool,
-    -- | @VINTR@, unless disabled
-    interrupt :: Maybe Word8,
-    -- | @VEOF@, unless disabled
-    endOfFile :: Maybe Word8
-  }
-  deriving stock (Eq, Show)
 
 -- | The child's terminal settings, read from the master (@tcgetattr@; on
 -- Linux a master reports its slave's), so a change the child made is seen

@@ -43,7 +43,8 @@
     #    these are allowed everywhere *except* there. hlint has only allow-lists,
     #    so "everywhere else" is spelled out; a new top-level Canopy.* subtree
     #    that needs one of them is added here. The core may import
-    #    TreeSitter.Tree, .Node and .Query, which are pure (§5B.2).
+    #    TreeSitter.Tree, .Node and .Query, which are pure (§5B.2), and
+    #    Canopy.Child.Model, below.
     - name: [Canopy.Child.**, Canopy.Lsp.Transport, Canopy.Syntax.GrammarStore,
              TreeSitter.Parse, Effectful.Concurrent.**]
       within: [Canopy, Canopy.App.Run, Canopy.App.Interpret,
@@ -51,6 +52,11 @@
                Canopy.Lsp.**, Canopy.Optics, Canopy.Profile.**, Canopy.Serve,
                Canopy.Session.**, Canopy.Syntax.**, Canopy.Units, Canopy.Watch,
                Ghostty.**, Tendril.**, TreeSitter.**, Test.**, Bench.**]
+    #    The child's pure model module is the one the core sees of it (§6.1):
+    #    plain values, no handle and no IO.
+    - name: Canopy.Child.Model
+      within: [Canopy.App.Model, Canopy.App.Update, Canopy.App.Event,
+               Canopy.App.Command, Canopy.App.View]
 
     # 5. The raw tree-sitter binding is private to the high-level one and its
     #    tests; the one unsafe module is private to the high-level one.

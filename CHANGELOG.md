@@ -48,6 +48,29 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- The child as an effect (M3.3, DESIGN.md §6.3, D28, D49): `Canopy.Child`'s `Child` (`spawn`,
+  `send`, `sendUnechoed`, `submit`, `resize`), its plain values in `Canopy.Child.Model`
+  (`Launch`, `ChildId`, `SpawnError`, `ChildEvent`, `Termios`). `runChildPty` gives each child a
+  reader, which hands each read to a sink with the terminal's settings when they changed, and a
+  writer, which takes the writes from a queue in order, so no write is on the caller's thread and
+  `sendUnechoed` is never interleaved with another; the sink is called only from those threads.
+  `runChildScripted` plays scripts of output in reply to what it expects, and fails on anything
+  else. `canopy-fake-repl`, an echo REPL framed by OSC 133 that reads lines or, with `--channel`,
+  frames from fd 3, drives the real PTY path in `canopy-test`; a 1 MB send while the child floods
+  a queue of one event does not deadlock. `Canopy.Child.Pty`'s `spawn` and `withPty` take a
+  `Launch` and a size in place of `Spawn`, and gain `writeUnechoed`. A lint rule grants the pure
+  core `Canopy.Child.Model` (fixtures `ChildModelFromEvent`, allowed, and `ChildEffectFromUpdate`,
+  reported). The library gains `containers`, `effectful-th` and `stm`.
+- `canopy-bench` (M3.3, DESIGN.md §12.3), gated in CI's step 8 for its `Child` group: a key's echo
+  cost 16 KB, most of it unix's `fdRead`, a fresh pinned 4 KiB a read and an `IOException` for the
+  `EAGAIN` before each wait. `readSome` now reads through a shim (`canopy_pty_read`) into a buffer
+  the PTY keeps and gets the errno as a value: 4.8 KB a key, 26–33 µs from 48, and 1 MiB of output
+  5.5 MB from 11 MB, 17 ms from 27. A settings read is 1.5 µs and 600 bytes, so it stays once a
+  read. The output benchmark allocates by the kernel's reads, and is reported, not gated.
+- DESIGN.md §14.2: under load, text sent with `sendUnechoed` was echoed, since the line discipline
+  reads a write after it returns and the restore came first; M3.8 must wait for the read. No
+  regression number: M3.8 owns the fix, and M3.3's test checks only what follows.
+
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
   `SETSID` (the child leads a session whose controlling terminal is the slave), every signal at

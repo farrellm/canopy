@@ -9,17 +9,21 @@ module Canopy.Ffi.Pty
     spawn,
     setSize,
     kill,
+    ReadBuffer,
+    newReadBuffer,
+    readInto,
   )
 where
 
 import Data.ByteString qualified as BS
 import Foreign.C.Error (Errno (..))
 import Foreign.C.String (CString)
-import Foreign.C.Types (CInt (..))
+import Foreign.C.Types (CInt (..), CLong (..), CSize (..))
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrBytes, withForeignPtr)
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (withArray0)
 import Foreign.Marshal.Utils (withMany)
-import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import Foreign.Storable (peek)
 import System.Posix.Internals (withFilePath)
 import System.Posix.Types (CPid (..), Fd (..), ProcessID)
@@ -52,6 +56,11 @@ foreign import capi unsafe "canopy_pty.h canopy_pty_kill"
 -- unsafe: one ioctl, which calls nothing back.
 foreign import capi unsafe "canopy_pty.h canopy_pty_set_size"
   c_set_size :: CInt -> Word16 -> Word16 -> Word16 -> Word16 -> IO CInt
+
+-- unsafe: one read of a nonblocking descriptor, which never waits, and
+-- calls nothing back.
+foreign import capi unsafe "canopy_pty.h canopy_pty_read"
+  c_read :: CInt -> Ptr Word8 -> CSize -> IO CLong
 
 -- | A child started on a pseudo-terminal: the master, the child, and the
 -- side channel's write end if one was asked for.
@@ -115,6 +124,26 @@ setSize (Fd fd) (rows, cols, xpixel, ypixel) = toErrno <$> c_set_size fd rows co
 -- fails: @ESRCH@ once it has been reaped, never another process's signal.
 kill :: Fd -> CInt -> IO (Maybe Errno)
 kill (Fd fd) sig = toErrno <$> c_kill fd sig
+
+-- | Memory a read goes into before its bytes are copied out, kept for many
+-- reads: a fresh buffer of the most a read may get would be a large pinned
+-- allocation for each, however little it read (DESIGN.md §12.3). One
+-- read at a time uses it.
+data ReadBuffer = ReadBuffer Int (ForeignPtr Word8)
+
+-- | A buffer for reads of at most the bytes given.
+newReadBuffer :: Int -> IO ReadBuffer
+newReadBuffer n = ReadBuffer n <$> mallocForeignPtrBytes n
+
+-- | Read from the nonblocking descriptor through the buffer: a copy of the
+-- bytes read, empty at the end, or the errno (@EAGAIN@ when there is
+-- nothing yet). Never waits.
+readInto :: ReadBuffer -> Fd -> IO (Either Errno ByteString)
+readInto (ReadBuffer n fp) (Fd fd) = withForeignPtr fp $ \buf -> do
+  r <- c_read fd buf (fromIntegral n)
+  if r < 0
+    then pure (Left (Errno (fromIntegral (negate r))))
+    else Right <$> BS.packCStringLen (castPtr buf, fromIntegral r)
 
 -- | The errno a shim function returned, unless it is 0.
 toErrno :: CInt -> Maybe Errno

@@ -68,6 +68,18 @@ int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, u
   return ioctl(fd, TIOCSWINSZ, &ws) == 0 ? 0 : errno;
 }
 
+long canopy_pty_read(int fd, uint8_t *buf, size_t len) {
+  for (;;) {
+    ssize_t n = read(fd, buf, len);
+    if (n >= 0) {
+      return (long)n;
+    }
+    if (errno != EINTR) {
+      return -(long)errno;
+    }
+  }
+}
+
 /* Open the master, unlocked, sized, with IUTF8 set (canopy sends UTF-8, and
  * a cooked child's line discipline erases a whole character only with it),
  * and write the slave's path into slave. */

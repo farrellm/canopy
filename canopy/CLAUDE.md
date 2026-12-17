@@ -18,6 +18,19 @@ required argument and names each operation's state (D48).
   pidfd turns readable, through GHC's IO manager (no OS thread per child), and each spawn sets an
   ignored `SIGCHLD` back to its default. Every use of the master or channel goes
   through the PTY's `Guard`, which `close` waits on; the kill goes through a pidfd (Linux 5.3).
+  Reads go through `canopy_pty_read` into a buffer the PTY keeps, returning the errno, not
+  through unix's `fdRead` (§12.3).
+- **The child as an effect is `Canopy.Child`** (§6.3, M3.3, D28, D49). `runChildPty` gives each
+  child a reader and a writer thread and calls its sink only from them, never the caller's: the
+  owner must be able to drain the queue the sink fills while a write waits. Its plain values are
+  in `Canopy.Child.Model`, the only module of `Canopy.Child.**` the pure core may import.
+  `runChildScripted` is pure and fails on anything its script did not expect.
+- `canopy-fake-repl` (`fake-repl/`) is an echo REPL framed by OSC 133, on `canopy-test`'s `PATH`
+  through `build-tool-depends`. A test's text sent to a terminal is echoed by the line discipline
+  whenever it reads it, which may be inside the REPL's own writes, so tests do not count
+  replies in the output of a child that is sent more while it writes.
+- **`canopy-bench`** gates allocation for its `Child` group only (`--only All.canopy.Child`).
+  `Throughput` allocates by the number of reads the kernel gives, so it is reported, not gated.
 - `Test.Canopy.Child.Pty` runs real children (`sh`, `cat`, `stty`, `sleep`) and reads what the
   kernel holds about them from `/proc`. A child's descriptors are read only once it has said it
   runs (the dynamic loader holds its libraries open until then), and never of GNU `cat`, which

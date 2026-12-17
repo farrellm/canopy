@@ -7,7 +7,7 @@ facts, and [libghostty-vt](https://github.com/ghostty-org/ghostty) as the termin
 interprets everything the child prints.
 
 This document is the architecture: what to build, in what order, with which boundaries, and how each
-piece is tested. M0 and M1 are built (PLAN.md), and the rest is design. Where the code and this
+piece is tested. M0–M2 are built and M3 is under way (PLAN.md); the rest is design. Where the code and this
 document disagree, this document is the intent and the code is behind. The repository conventions are taken from `../cassini` on purpose,
 so that neither project re-argues them (§2).
 
@@ -262,8 +262,9 @@ The rules, by module name across all packages:
 4. **The pure core does not do IO.** `Canopy.App.Model`, `.Update`, `.Event`, `.Command` and
    `.View` may not import `Canopy.Child.**`, `Canopy.Lsp.Transport`, `Canopy.Syntax.GrammarStore`,
    `TreeSitter.Parse`, or any `Effectful.Concurrent.**`. It sees those subsystems only through their
-   pure model modules. (It *may* import `TreeSitter.Tree`, `.Node` and `.Query`: their reads are pure
-   functions, §5B.2, and the model holds the current input's `Tree`.) The allow-list does not include
+   pure model modules: the child's is `Canopy.Child.Model` (§6.3, D49), which a second rule grants
+   the core, as rule 2 does ghostty's plain values. (It *may* import `TreeSitter.Tree`, `.Node` and
+   `.Query`: their reads are pure functions, §5B.2, and the model holds the current input's `Tree`.) The allow-list does not include
    `Main`: every executable's and test suite's `Main` has that one name, so lint trusts it with
    nothing, and canopy's `Main` reaches these only through `Canopy.Cli` and `Canopy.App.Run`.
 5. **`TreeSitter.FFI.**` is private to `TreeSitter.**`** (and `Test.TreeSitter.**`), as rule 1 does for
@@ -2096,7 +2097,7 @@ names, fallbacks from `function.builtin` to `function`) is the application's.
 | Layer | Modules | Charter |
 | :--- | :--- | :--- |
 | C0 | `Canopy.Optics`, `Canopy.Units`, `Canopy.Config.Codec` | Shared vocabulary |
-| C1 engines | `Canopy.Child.Pty`, `Canopy.Child.Process`, `Canopy.Ffi.Pty`; `Canopy.Syntax.GrammarStore`, `Canopy.Syntax.Grammars` (the known grammars' splices); `Canopy.Lsp.Transport`, `.Client`, `.Capabilities`; `Canopy.Watch` | Talk to the outside world; each also exposes a pure model module |
+| C1 engines | `Canopy.Child`, `Canopy.Child.Model`, `Canopy.Child.Pty`, `Canopy.Child.Process`, `Canopy.Ffi.Pty`; `Canopy.Syntax.GrammarStore`, `Canopy.Syntax.Grammars` (the known grammars' splices); `Canopy.Lsp.Transport`, `.Client`, `.Capabilities`; `Canopy.Watch` | Talk to the outside world; each also exposes a pure model module |
 | C2 domain | `Canopy.Profile.*`, `Canopy.Session.Frame`, `.Block`, `.Store`, `.Transcript`, `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
 | C3 app core | `Canopy.App.Model`, `.Event`, `.Command`, `.Update`, `.View` | The state machine and the view; pure (§2.6 rule 4) |
 | C4 shell | `Canopy.App.Run`, `Canopy.App.Interpret`, `Canopy.Cli`, `Main` | Wire effects, threads and interpreters. `Main` only calls into `Canopy.Cli`: lint trusts no `Main` (§2.6) |
@@ -2143,6 +2144,12 @@ the child's `exec`, which can be slow (§3.3). Closing the master hangs the term
 be another process's. Waiting and killing go through one handle. An exception that interrupts
 `close` in the grace kills the child at once, since no later `close` would.
 
+A read of the master goes through the shim (`canopy_pty_read`), an unsafe call into a 4 KiB
+buffer the PTY keeps, whose bytes are copied out; it returns the errno, so the `EAGAIN` that comes
+before every wait builds no exception. (It was unix's `fdRead`, a fresh pinned 4 KiB a read,
+however little it read, and an `IOException` with its description for each `EAGAIN`; M3.3's
+benchmark put a typed key's echo at 16 KB, §12.3.)
+
 A use of the master or the side channel (a read, a write, `resize`, `termios`) holds `close` off
 until it ends, and none begins once `close` has: `close` marks the PTY closing, waits for the uses
 under way (each ends within a system call, since a wait for readiness also ends when closing
@@ -2178,20 +2185,54 @@ the child. Ctrl-D on an empty input sends `VEOF`.
 
 ```haskell
 data Child :: Effect where
-  Spawn    :: Launch -> Size -> Child m ChildId
+  Spawn    :: Launch -> Size -> Child m (Either SpawnError ChildId)
   Send     :: ChildId -> ByteString -> Child m ()   -- to the PTY: keystrokes, or a program's stdin
   SendUnechoed :: ChildId -> ByteString -> Child m ()  -- to a cooked child's PTY, unechoed (§7.4)
   Submit   :: ChildId -> ByteString -> Child m ()   -- one frame on the side channel (§7.5)
   Resize   :: ChildId -> Size -> Child m ()
-  Signal   :: ChildId -> Signal -> Child m ()
-  -- output, termios changes and exit arrive as Events through the queue, not as return values
+  -- output, termios changes and exit arrive as ChildEvents through a sink, not as return values
+
+data ChildEvent                                    -- Canopy.Child.Model, with Launch and Termios
+  = Output ChildId ByteString
+  | TermiosChanged ChildId Termios                 -- at the start, and after a read when changed
+  | Failed ChildId ChildFailure                    -- NoChannel, WriteFailed, ReadFailed
+  | Ended ChildId (Maybe ProcessStatus)            -- hung up and exited; the child's last event
 ```
+
+`Canopy.Child.Model` holds the plain values (`ChildId`, `Launch`, `SpawnError`, `ChildEvent`,
+`Termios`), and is the one module of the child that the pure core sees (§2.6 rule 4, D49): a
+`Command` names a child and what to send it, and an `Event` carries a `ChildEvent`. A spawn that
+fails is a value, as `SpawnError`, not an exception (§4.7).
 
 Two interpreters: `runChildPty` (real) and `runChildScripted`, which plays a recorded or hand-written
 script of output in response to input, for tests (§11.4). `SendUnechoed` is one operation because
 its termios change, write and restore must not interleave with another write. None of the three
 writes on the caller's thread: each is queued for the child's writer thread (§1.4, D28), which is
 also what keeps `SendUnechoed` whole.
+
+**`runChildPty` takes a sink** (`ChildEvent -> IO ()`) and calls it only from a child's own
+threads, never the caller's (D49): the sink may block, as a write to M3.4's bounded queue does,
+and that holds back the child, never the owner, which may be the one draining the queue. Each
+child has a reader, which reports the terminal's settings once and then each read with the
+settings after it when they changed (§6.2), and a writer, which takes `Send`, `SendUnechoed` and
+`Submit` from its queue in order (`Submit` frames the bytes, `channelFrame`). `Resize` is one
+`ioctl`, made on the caller's thread. A write that fails because the terminal is closing is
+dropped; any other failure is `Failed`. When the terminal hangs up the reader closes it and sends
+`Ended`, and what is sent after is dropped. A child's background process that keeps the slave
+open holds the hang-up, and with it `Ended`, back after the child exits; M3.11 decides whether
+the child's exit closes the terminal. When the interpreter's scope ends, its children's threads
+stop first, so the sink is not called after, and the children are closed together.
+
+**`runChildScripted`** has no thread and no terminal. Each spawn takes the next `Script`: one
+that fails to start (`Fails SpawnError`), or one that plays `Step`s: `Write` bytes, `Change` the
+settings, `Exit`, and `Expect` exactly what the operation sent (`Sent`, `SentUnechoed`,
+`Submitted`, `Resized`). It plays up to the next `Expect` at the spawn and after each match,
+handing events to a sink in the caller's row; anything unexpected is a `ScriptError` through
+effectful's `Error`, as a scripted LSP fails on an unexpected request (§11.4). An exited child
+drops what it is sent, as on a terminal.
+
+`Signal`, which the first draft had, waits for a use: an interrupt is a byte (§6.2), and a restart
+or a stop (M3.11) closes the child through its PTY, which kills it through its pidfd.
 
 `Canopy.Child.Process` runs the processes that need no terminal (language servers, `canopy grammar
 build`, a profile's out-of-process commands) over `effectful`'s `Process`, with the same reader and
@@ -2943,7 +2984,10 @@ of expected requests and canned responses, failing on anything unexpected) make 
 deterministic: "type `x = 1`, Enter, child prints prompt, type `x.`, completion arrives late with an old
 revision" is a unit test. A `Model` holds no handle and no region-tagged value (D25), so a test of
 `update` needs no terminal. A tiny `canopy-fake-repl` test executable (an echo REPL that emits OSC 133)
-exercises the real PTY path in CI without depending on any language being installed.
+exercises the real PTY path in CI without depending on any language being installed. Its prompt is
+`A`, `fake> `, `B`; it reads a line from the terminal, or with `--channel` a frame from fd 3 (§7.5),
+and writes `C`, the input back as `=> ` lines, and `D;0`. `flood N` writes N lines and `exit N`
+exits. `canopy-test` has it on its `PATH` through `build-tool-depends`.
 
 Built-in profiles are tested by compiling their grammars' queries against pinned grammar versions, and
 their projections by golden shadow documents for transcripts.
@@ -3180,6 +3224,25 @@ or one list folded against the other with `foldr`, allocated 538 KB in the same 
 `foldr` builds a closure per element whatever consumes it. So `==` stays. Rows in an array, or a
 per-row fingerprint from layout, would remove it; neither is worth a change of `Grid` yet.
 
+**The child (M3.3)**, `canopy-bench`: the reader and writer threads on real terminals. `keys` is
+1,000 keys sent to `cat` one at a time, each waiting for its echo, so a write, a read and a
+settings read for each; `termios` is 1,000 settings reads alone; `life` is a child that exits at
+once; each also pays a child's life. `Throughput`'s `output` is a child that writes 1 MiB of lines.
+First figures (2026-12-17; GHC 9.12.4, one developer machine), with reads through unix's
+`fdRead`: a key 48 µs and 16 KB, and `output` 27 ms and 11 MB. `fdRead` makes a fresh pinned
+4 KiB for each read, however little it reads, and a read on a nonblocking master that finds
+nothing (the first of every key's, before the wait) threw an `IOException`, its description a
+`String`. Reads now go into a buffer the PTY keeps, through a shim that returns the errno
+(§6.2): a key 26–33 µs and 4.8 KB, `output` 17 ms and 5.5–5.9 MB. A settings read is 1.5 µs and
+600 bytes, which unix's `getTerminalAttributes` and its six field reads cost; once a read, as
+§6.2 asks, that is small beside §12.1's 4 ms a keystroke, so it stays once a read rather than
+once a line. `close`'s second of grace makes one test take a second (M3.2), which is left as it is.
+
+`output`'s allocation follows how many reads the kernel's buffering gives the 1 MiB, nearly all of
+it per read, and moved by up to 10% between runs (5.47–6.0 MB), which a gate of 10% would fail on
+a slower runner. So it is a group of its own, reported and not gated: CI checks
+`--only All.canopy.Child`.
+
 **The menu (M2.12)**, the same group: `menuBox` alone, the box the renderer builds on every frame
 while the completion menu is open, for 8 candidates and for 2,000, as a language server may give,
 the middle one chosen. First figures (2026-12-04; GHC 9.12.4, one developer machine): 85 µs and
@@ -3269,7 +3332,9 @@ reading the pinned sources. A ✗ changed the design, in the section named.
 
 Still open, each to be checked when its milestone starts: the node and julia setups (§7.2); musl
 spawn, by running it, with a replacement for glibc's `addclosefrom_np` (§6.2); clearing `ECHO` and setting `ECHONL` on a cooked child from the master side
-around a submission's write, and that the echo is decided at the write (§7.4); python's bootstrap
+around a submission's write, and that the echo is decided at the write (§7.4): M3.3's test saw
+it fail under load, the text echoed, since the line discipline reads a write after it returns
+and the restore had come first, so M3.8 needs a way to know the text was read; python's bootstrap
 reading its submissions from fd 3 (§7.2); that a block's `UNWRAP` capture, fed to a fresh terminal,
 gives back its cells, and that a feed slice cannot outrun the scrollback (§7.3, §12.2); Helix's
 query collection loading under canopy's `inherits` and predicate support (§9.1); HLS type-checking
@@ -3353,6 +3418,7 @@ input; a per-session toggle hides them.
 | D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. It is the caller's code, so it is evaluated whole before the editor's state moves and outside the lock: one that throws ends the read with the input kept, as any exception does (regression 89). `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
 | D47 | tendril's layers (§5.2) are a lint rule (§2.6, rule 8): each of T1–T6 is imported only by its own layer, those above it, and what is outside tendril's library (`Main` included, since a consumer may use any public module). The widgets (T3) use layout (T4), as they did from M2.12, and layout never uses a widget; the order is kept, and its one exception stated, so that the layer numbers cited elsewhere stay put (refactor review) | §2.6, §5.2 |
 | D48 | `canopy` compiles with `effectful-plugin`, so `use #count` finds its state in the row, as mtl's functional dependency would (effectful's `:>` has none, and a label cannot say). The plugin commits as soon as one candidate's other constraints can be met, and it runs before a label's type is solved: inside a zoom whose action's row held the outer state as well, a bare `get` was given the outer state, because the inner one's label was not yet solved and so did not "fit". So `zoomMaybe`'s action is rank-2, `forall es'. State a :> es' => Eff es' r`: it sees only its target, so the plugin has one candidate and nothing is named, and it cannot write the target through the whole state only to be overwritten. The price is that it can use no other effect and cannot change the whole state. `zoomMaybe'` keeps the action that can, with both `State`s in its row: it takes its state's type as a required argument, which makes the plugin's choices there either right or ambiguous, and in its action each operation names its state. It stays until M3.4's `update` shows whether a zoomed action needs the whole state (a transition, §6.4), and goes if none does. The plugin's cost is the `ghc` library in canopy's build plan; no package already in the plan moved (M3.1) | §2.4, §2.7 |
+| D49 | The child's events reach the application through a sink its interpreter is given, which `runChildPty` calls only from each child's reader and writer threads, so it may block on a bounded queue without blocking the owner; a spawn's failure is a value. The plain values are `Canopy.Child.Model`, the one module of the child the pure core may import | §2.6, §6.3 |
 
 ### 15.2 Deferred
 
