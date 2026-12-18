@@ -25,7 +25,8 @@ import Canopy.Child.Model
     SpawnError (..),
     Termios (..),
   )
-import Control.Concurrent.STM (TBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.STM (TBQueue, flushTBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
 import Data.ByteString qualified as BS
 import Effectful (Eff, IOE, UnliftStrategy (..), runEff, runPureEff, withEffToIO, (:>))
 import Effectful.Error.Static (runErrorNoCallStack)
@@ -117,6 +118,26 @@ pty =
         send cid "late\n"
         submit cid "late"
         resize cid Size {columns = 1, rows = 1, width = 0, height = 0},
+    -- Regression 96 (DESIGN.md §6.3): the reader said 'Ended' before the
+    -- child was forgotten and its writer stopped, so a write queued in
+    -- between was taken, and its failure came after the child's last event.
+    -- The sink holds the reader at 'Ended' while the test writes.
+    testCase "regression 96: nothing comes after a child's end" $ do
+      q <- newTBQueueIO 64
+      atEnd <- newEmptyMVar
+      release <- newEmptyMVar
+      let sink e = do
+            atomically (writeTBQueue q e)
+            when (isEnded e) (putMVar atEnd () >> readMVar release)
+      r <- timeout 30_000_000 . runEff . runChildPty sink $ do
+        cid <- spawnOk q (launch "sh" ["-c", "exit 0"])
+        liftIO (takeMVar atEnd)
+        submit cid "late"
+        send cid "late\n"
+        liftIO (threadDelay 200_000 >> putMVar release ())
+      r @?= Just ()
+      es <- atomically (flushTBQueue q)
+      drop 1 (dropWhile (not . isEnded) es) @?= [],
     testCase "a child that cannot start is an error, and no child" $
       withChildren 64 $ \_ -> do
         r <- spawn (launch "canopy-no-such-program" []) size
@@ -229,6 +250,12 @@ drainUntilEnd q cid = go []
         Ended c st | c == cid -> pure (reverse acc, st)
         Output c bs | c == cid -> go (bs : acc)
         _ -> go acc
+
+-- | Whether the event is a child's end.
+isEnded :: ChildEvent -> Bool
+isEnded = \case
+  Ended {} -> True
+  _ -> False
 
 -- | The child's next failure, skipping what comes before.
 failureOf :: TBQueue ChildEvent -> ChildId -> IO ChildFailure

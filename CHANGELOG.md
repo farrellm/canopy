@@ -70,6 +70,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - DESIGN.md §14.2: under load, text sent with `sendUnechoed` was echoed, since the line discipline
   reads a write after it returns and the restore came first; M3.8 must wait for the read. No
   regression number: M3.8 owns the fix, and M3.3's test checks only what follows.
+- Fixed in M3.3's review (DESIGN.md §6.3): the reader said `Ended` before the child was forgotten
+  and its writer stopped, so a write queued in between was taken, and its failure (`NoChannel`, or
+  a write cut off by the hang-up) came after the child's last event. The reader now stops the
+  writer before it says `Ended` (regression 96).
 
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with

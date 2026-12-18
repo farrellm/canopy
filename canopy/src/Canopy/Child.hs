@@ -158,7 +158,7 @@ start sink cs l sz = mask_ $ do
     -- The loop closes the terminal when it ends; an exception (a sink
     -- that threw, or the interpreter stopping) closes it here.
     readerThread <- forkIOWithUnmask $ \unmask ->
-      (unmask (readMVar go >> readLoop sink cid pty) `onException` try @IOException (Pty.close pty))
+      (unmask (readMVar go >> readLoop sink cid pty (killThread writerThread)) `onException` try @IOException (Pty.close pty))
         `finally` forget cs cid
     atomically (modifyTVar' cs.running (Map.insert cid Running {pty, queue, readerThread, writerThread}))
     putMVar go ()
@@ -179,14 +179,18 @@ enqueue cs cid w = lookupChild cs cid >>= traverse_ (\r -> atomically (writeTQue
 
 -- | The reader: the terminal's settings at the start, then each read and
 -- the settings after it when they changed, until the terminal hangs up;
--- then the child's end, once its terminal is closed.
-readLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> IO ()
-readLoop sink cid pty = do
+-- then the child's end, once its terminal is closed and its writer is
+-- stopped (the action given), so that no write's failure comes after it.
+readLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> IO () -> IO ()
+readLoop sink cid pty stopWriter = do
   t0 <- settings
   for_ t0 (sink . TermiosChanged cid)
   failure <- loop t0
   for_ failure (sink . Failed cid . ReadFailed)
   st <- try @IOException (Pty.close pty)
+  -- Until the child is forgotten, a write may still be queued for it: the
+  -- writer is gone, so it is dropped, and 'Ended' stays the child's last.
+  stopWriter
   sink (Ended cid (rightToMaybe st))
   where
     -- Fails only once close has begun, when the next read ends the loop.
