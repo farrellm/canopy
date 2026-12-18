@@ -41,4 +41,10 @@ int canopy_pty_kill(int pidfd, int sig);
  * sends SIGWINCH to the terminal's foreground process group. */
 int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t ypixel);
 
+/* Read at most len bytes from fd into buf, retrying on EINTR: the count read
+ * (0 at the end), or minus the errno. Returning the errno, rather than
+ * leaving it in errno, lets Haskell read it with no exception built: a
+ * nonblocking master's EAGAIN is the common case (DESIGN.md §12.3). */
+long canopy_pty_read(int fd, uint8_t *buf, size_t len);
+
 #endif

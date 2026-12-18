@@ -4,8 +4,8 @@
 module Test.Canopy.Child.Pty (tests) where
 
 import Canopy.Child.Pty
-  ( Pty,
-    Spawn (..),
+  ( Launch (..),
+    Pty,
     SpawnError (..),
     Termios (..),
     awaitExit,
@@ -236,40 +236,43 @@ tests =
     errnoOf = either (.ioe_errno) (const Nothing)
     badDescriptor :: IO a -> Assertion
     badDescriptor act = try act >>= (@?= Just (errnoCode eBADF)) . errnoOf
-    notFound :: Spawn -> Assertion
-    notFound s = spawn s >>= (@?= errnoCode eNOENT) . either (.errno) (const 0)
+    notFound :: Launch -> Assertion
+    notFound s = spawn s size >>= (@?= errnoCode eNOENT) . either (.errno) (const 0)
 
 -- | A child of the program with the arguments, in canopy's environment and
--- directory, 80 by 24, with no side channel.
-child :: FilePath -> [Text] -> Spawn
+-- directory, with no side channel.
+child :: FilePath -> [Text] -> Launch
 child = childIn "/"
 
 -- | The same, in a directory.
-childIn :: FilePath -> FilePath -> [Text] -> Spawn
+childIn :: FilePath -> FilePath -> [Text] -> Launch
 childIn dir prog args =
-  Spawn
+  Launch
     { program = prog,
       arguments = args,
       environment = [],
       directory = dir,
-      size = Size {columns = 80, rows = 24, width = 0, height = 0},
       sideChannel = False
     }
+
+-- | Every child's terminal: 80 by 24.
+size :: Size
+size = Size {columns = 80, rows = 24, width = 0, height = 0}
 
 withChild :: FilePath -> [Text] -> (Pty -> Assertion) -> Assertion
 withChild prog args = withSpawn (child prog args)
 
 -- | Run the test with the child, which gets @PATH@ from the test's
 -- environment on top of its own.
-withSpawn :: Spawn -> (Pty -> Assertion) -> Assertion
+withSpawn :: Launch -> (Pty -> Assertion) -> Assertion
 withSpawn s f = do
   path <- maybe [] (\v -> [("PATH", toText v)]) <$> lookupEnv "PATH"
-  r <- withPty s {environment = path <> s.environment} f
+  r <- withPty s {environment = path <> s.environment} size f
   either (assertFailure . show) pure r
 
 -- | Start the child, without closing it after: the test does.
-spawnOrFail :: Spawn -> IO Pty
-spawnOrFail = spawn >=> either (assertFailure . show) pure
+spawnOrFail :: Launch -> IO Pty
+spawnOrFail = flip spawn size >=> either (assertFailure . show) pure
 
 -- | What the child wrote until the text appears in it, within five seconds.
 readUntil :: Pty -> ByteString -> IO ByteString
@@ -286,7 +289,7 @@ readUntil p needle = do
 
 -- | A shell that says it runs and waits for a line, opening nothing (GNU
 -- @cat@ opens a pipe of its own, for @splice@).
-waiting :: Spawn
+waiting :: Launch
 waiting = child "sh" ["-c", "echo running; read x"]
 
 -- | Wait until 'waiting' runs. Until then the dynamic loader may hold its

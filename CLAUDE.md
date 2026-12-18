@@ -2,7 +2,7 @@
 
 A language-agnostic REPL frontend for the terminal: a terminal emulator (libghostty-vt) with one pane,
 a line editor, tree-sitter and LSP. **M0 (infrastructure), M1 (the ghostty bindings) and M2 (tendril, with
-`tendril-demo`) are built; M3 (canopy itself) is under way (M3.1–M3.2)** (`PLAN.md`). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code. Where the
+`tendril-demo`) are built; M3 (canopy itself) is under way (M3.1–M3.3)** (`PLAN.md`). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code. Where the
 two disagree, the design is the intent and the code is behind. Conventions are cassini's
 (`../cassini`) on purpose (§2, D10).
 
@@ -81,5 +81,6 @@ root:
 - Haddock: `cabal haddock all 2>&1 | python3 scripts/check-haddock.py`
 - Benchmarks (§12.3): `cabal bench <pkg>-bench <CI's flags> --benchmark-options="--hide-progress --csv out.csv"`,
   then `python3 scripts/check-allocation.py --slack 4096 <pkg>/bench/baseline/ghc-9.12.4.csv out.csv`,
-  for `ghostty-effectful` and `tendril`. Name the suite: the root is no package's directory. A baseline is regenerated only on purpose,
+  for `ghostty-effectful` and `tendril`, and for `canopy` with `--only All.canopy.Child` (its
+  `Throughput` group is reported, not gated). Name the suite: the root is no package's directory. A baseline is regenerated only on purpose,
   in a commit that says why.

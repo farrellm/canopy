@@ -1,0 +1,5 @@
+Name,Mean (ps),2*Stdev (ps),Allocated,Copied,Peak Memory
+All.canopy.Child.life,283184960,25746684,24350,19,8388608
+All.canopy.Child.keys,27603137400,2095648274,4826322,9295,8388608
+All.canopy.Child.termios,1503082821,118557112,608234,399,8388608
+All.canopy.Throughput.output,18196355375,728372450,5880386,80646,8388608
