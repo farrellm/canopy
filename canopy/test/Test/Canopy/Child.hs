@@ -104,6 +104,16 @@ pty =
         send cid "loud\n"
         outs <- liftIO (outputWhile q cid (\o -> count "loud\r\n" o < 2 || count "quiet\r\n" o < 1))
         liftIO $ count "loud\r\n" (BS.concat outs) @?= 2,
+    -- Regression 97 (DESIGN.md §14.2): the restore put ECHO back though the
+    -- child had cleared it during the write. The write is larger than the
+    -- terminal holds, so it waits until the child, having read the first
+    -- line, has changed its settings and drains the rest.
+    testCase "regression 97: settings the child changes during an unechoed write stay" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk q (launch "sh" ["-c", "read x; stty -echo -isig; head -n 1000 >/dev/null; sleep 0.2; if stty -a | grep -qw -- -echo; then echo QUIET; else echo LOUD; fi"])
+        sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
+        out <- liftIO (BS.concat <$> outputWhile q cid (\o -> not ("QUIET" `BS.isInfixOf` o || "LOUD" `BS.isInfixOf` o)))
+        liftIO $ assertBool (show (BS.takeEnd 40 out)) ("QUIET" `BS.isInfixOf` out),
     testCase "a resize reaches the child" $
       withChildren 64 $ \q -> do
         cid <- spawnOk q (launch "sh" ["-c", "read x; stty size"])

@@ -273,9 +273,13 @@ writeAll p = writeFd "writeAll" p.fds p.master
 -- | Write all the bytes to the terminal with @ECHO@ cleared and @ECHONL@
 -- set, and put both back as they were after (§7.4): a cooked child reads
 -- the text unechoed, and its newlines echoed, so its output starts on a
--- row of its own. Nothing else of the settings is put back, so a change
--- the child makes meanwhile stays. Whether the line discipline decides the
--- echo at this write or at the child's read is M3.8's check (§14.2).
+-- row of its own. They are put back only if @ICANON@, @ISIG@, @ECHO@ and
+-- @ECHONL@ are still as the write set them; otherwise the child changed its
+-- settings meanwhile (a password prompt, or a line editor going raw), and
+-- they are left as it made them, so its input is not echoed. A child that
+-- clears only @ECHO@ cannot be told apart, and gets it back (§14.2).
+-- Whether the line discipline decides the echo at this write or at the
+-- child's read is M3.8's check (§14.2).
 -- Throws @EBADF@ once 'close' has begun.
 writeUnechoed :: Pty -> ByteString -> IO ()
 writeUnechoed p bytes = usingOpen "writeUnechoed" p.fds $ do
@@ -284,10 +288,13 @@ writeUnechoed p bytes = usingOpen "writeUnechoed" p.fds $ do
       quiet = (before `withoutMode` EnableEcho) `withMode` EchoLF
       restore = do
         now <- getTerminalAttributes p.master
-        set (as EnableEcho before (as EchoLF before now))
+        when (all (\m -> terminalMode m now == terminalMode m quiet) watched) $
+          set (as EnableEcho before (as EchoLF before now))
   bracket_ (set quiet) restore (writeAll p bytes)
   where
     as m from to = if terminalMode m from then to `withMode` m else to `withoutMode` m
+    -- What a child that takes its terminal over changes.
+    watched = [ProcessInput, KeyboardInterrupts, EnableEcho, EchoLF]
 
 -- | Set the terminal's size. The kernel sends @SIGWINCH@ to the child's
 -- foreground process group. Throws @EBADF@ once 'close' has begun.

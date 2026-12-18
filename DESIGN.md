@@ -2409,7 +2409,8 @@ own editor, so the echo is noise. `EchoPolicy`:
   touches the child's termios. Python's bootstrap (§7.2).
 - `CookedChild`: the child reads cooked lines from its terminal, so the echo comes from the line
   discipline, which echoes as it receives. `SendUnechoed` (§6.3) clears `ECHO` and sets `ECHONL`,
-  writes the submission, and restores both. The text is not echoed and its newlines are, so output
+  writes the submission, and restores both, unless the child changed `ICANON`, `ISIG`, `ECHO` or
+  `ECHONL` meanwhile: then they are the child's, and stay. The text is not echoed and its newlines are, so output
   starts on a fresh row; and the change does not outlast the write, which matters twice. A program
   that reads its terminal later gets its echo, and an `ECHO` that is off at any other time was
   turned off by the child, which is how canopy knows a password prompt (§6.4). To be checked in
@@ -3334,7 +3335,14 @@ Still open, each to be checked when its milestone starts: the node and julia set
 spawn, by running it, with a replacement for glibc's `addclosefrom_np` (§6.2); clearing `ECHO` and setting `ECHONL` on a cooked child from the master side
 around a submission's write, and that the echo is decided at the write (§7.4): M3.3's test saw
 it fail under load, the text echoed, since the line discipline reads a write after it returns
-and the restore had come first, so M3.8 needs a way to know the text was read; python's bootstrap
+and the restore had come first, so M3.8 needs a way to know the text was read. M3.3's review: the
+restore copied `ECHO` back even when the child had cleared it during the write (getpass, or
+readline going raw), which showed what it read next, a password included. It now restores only if
+`ICANON`, `ISIG`, `ECHO` and `ECHONL` are still as the write set them, which catches a raw line
+editor and glibc's `getpass` (which clears `ISIG` too) but not a child that clears only `ECHO`, as
+python's `getpass` does: its settings are then the write's own. A read and a set are not one step,
+so a change between them is also undone. Restoring once the child has read the text, which M3.8's
+check needs anyway, would close both; python's bootstrap
 reading its submissions from fd 3 (§7.2); that a block's `UNWRAP` capture, fed to a fresh terminal,
 gives back its cells, and that a feed slice cannot outrun the scrollback (§7.3, §12.2); Helix's
 query collection loading under canopy's `inherits` and predicate support (§9.1); HLS type-checking

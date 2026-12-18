@@ -74,6 +74,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
   and its writer stopped, so a write queued in between was taken, and its failure (`NoChannel`, or
   a write cut off by the hang-up) came after the child's last event. The reader now stops the
   writer before it says `Ended` (regression 96).
+- Fixed in M3.3's review (DESIGN.md §7.4, §14.2): `writeUnechoed` put `ECHO` back after its write
+  even when the child had cleared it meanwhile, so a password typed next was shown. It now leaves
+  the settings alone when `ICANON`, `ISIG`, `ECHO` or `ECHONL` is not as the write set it
+  (regression 97). A child that clears only `ECHO`, as python's `getpass` does, is not told apart;
+  that stays open for M3.8.
 
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
