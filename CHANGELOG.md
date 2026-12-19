@@ -67,6 +67,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
   the PTY keeps and gets the errno as a value: 4.8 KB a key, 26–33 µs from 48, and 1 MiB of output
   5.5 MB from 11 MB, 17 ms from 27. A settings read is 1.5 µs and 600 bytes, so it stays once a
   read. The output benchmark allocates by the kernel's reads, and is reported, not gated.
+- `Termios`'s fields are strict (DESIGN.md §12.3), so settings kept or queued do not hold the
+  `termios` they were read from: 2.5% less allocated a key. The baseline is regenerated, since the
+  `termios` benchmark, which looks at one field, now pays for all six (800 bytes from 600).
 - DESIGN.md §14.2: under load, text sent with `sendUnechoed` was echoed, since the line discipline
   reads a write after it returns and the restore came first; M3.8 must wait for the read. No
   regression number: M3.8 owns the fix, and M3.3's test checks only what follows.

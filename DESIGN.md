@@ -3239,6 +3239,10 @@ nothing (the first of every key's, before the wait) threw an `IOException`, its 
 600 bytes, which unix's `getTerminalAttributes` and its six field reads cost; once a read, as
 §6.2 asks, that is small beside §12.1's 4 ms a keystroke, so it stays once a read rather than
 once a line. `close`'s second of grace makes one test take a second (M3.2), which is left as it is.
+`Termios`'s fields are strict (2026-12-18), so settings the reader keeps or the sink queues do not
+hold the `termios` they were read from. A key allocates 2.5% less (4.73 KB from 4.85), since the
+reader's comparison reads every field anyway. `termios` rose to 800 bytes a read from 600: it
+looks only at `echo`, so it had left the other five fields unread, and now counts all six.
 
 `output`'s allocation follows how many reads the kernel's buffering gives the 1 MiB, nearly all of
 it per read, and moved by up to 10% between runs (5.47–6.0 MB), which a gate of 10% would fail on

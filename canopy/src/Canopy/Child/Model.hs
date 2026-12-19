@@ -89,19 +89,20 @@ data ChildFailure
     ReadFailed Text
   deriving stock (Eq, Show)
 
--- | The child's terminal settings that canopy reads (§6.2, §7.4).
+-- | The child's terminal settings that canopy reads (§6.2, §7.4). Strict, so
+-- that settings kept or queued do not hold the @termios@ they were read from.
 data Termios = Termios
   { -- | @ICANON@: the line discipline reads lines (a cooked child)
-    canonical :: Bool,
+    canonical :: !Bool,
     -- | @ECHO@: the line discipline echoes what it receives
-    echo :: Bool,
+    echo :: !Bool,
     -- | @ECHONL@: it echoes a newline even without 'echo'
-    echoNewline :: Bool,
+    echoNewline :: !Bool,
     -- | @ISIG@: 'interrupt' sends @SIGINT@
-    signals :: Bool,
+    signals :: !Bool,
     -- | @VINTR@, unless disabled
-    interrupt :: Maybe Word8,
+    interrupt :: !(Maybe Word8),
     -- | @VEOF@, unless disabled
-    endOfFile :: Maybe Word8
+    endOfFile :: !(Maybe Word8)
   }
   deriving stock (Eq, Show)
