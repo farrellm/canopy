@@ -1,7 +1,15 @@
 -- | The child's pseudo-terminal (DESIGN.md §6.2), against real children:
 -- @sh@, @cat@, @stty@ and @sleep@. What the kernel holds about a child is
 -- read from @/proc@, so this suite is Linux's, as the spawn is (D-deferred-5).
-module Test.Canopy.Child.Pty (tests) where
+module Test.Canopy.Child.Pty
+  ( tests,
+
+    -- * For "Test.Canopy.Child"
+    child,
+    size,
+    withTestPath,
+  )
+where
 
 import Canopy.Child.Pty
   ( Launch (..),
@@ -266,9 +274,15 @@ withChild prog args = withSpawn (child prog args)
 -- environment on top of its own.
 withSpawn :: Launch -> (Pty -> Assertion) -> Assertion
 withSpawn s f = do
+  s' <- withTestPath s
+  withPty s' size f >>= either (assertFailure . show) pure
+
+-- | The launch with the test's @PATH@ on top of its own environment
+-- (which holds @canopy-fake-repl@ while cabal runs the suite).
+withTestPath :: Launch -> IO Launch
+withTestPath s = do
   path <- maybe [] (\v -> [("PATH", toText v)]) <$> lookupEnv "PATH"
-  r <- withPty s {environment = path <> s.environment} size f
-  either (assertFailure . show) pure r
+  pure s {environment = path <> s.environment}
 
 -- | Start the child, without closing it after: the test does.
 spawnOrFail :: Launch -> IO Pty

@@ -72,8 +72,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
   regression number: M3.8 owns the fix, and M3.3's test checks only what follows.
 - Fixed in M3.3's review (DESIGN.md §6.3): the reader said `Ended` before the child was forgotten
   and its writer stopped, so a write queued in between was taken, and its failure (`NoChannel`, or
-  a write cut off by the hang-up) came after the child's last event. The reader now stops the
-  writer before it says `Ended` (regression 96).
+  a write cut off by the hang-up) came after the child's last event. The reader now forgets the
+  child and stops its writer before it closes the terminal, so the writer no longer drops
+  `EBADF` as the sign of a closing terminal (regression 96).
 - Fixed in M3.3's review (DESIGN.md §7.4, §14.2): `writeUnechoed` put `ECHO` back after its write
   even when the child had cleared it meanwhile, so a password typed next was shown. It now leaves
   the settings alone when `ICANON`, `ISIG`, `ECHO` or `ECHONL` is not as the write set it

@@ -2216,9 +2216,10 @@ and that holds back the child, never the owner, which may be the one draining th
 child has a reader, which reports the terminal's settings once and then each read with the
 settings after it when they changed (§6.2), and a writer, which takes `Send`, `SendUnechoed` and
 `Submit` from its queue in order (`Submit` frames the bytes, `channelFrame`). `Resize` is one
-`ioctl`, made on the caller's thread. A write that fails because the terminal is closing is
-dropped; any other failure is `Failed`. When the terminal hangs up the reader closes it and sends
-`Ended`, and what is sent after is dropped. A child's background process that keeps the slave
+`ioctl`, made on the caller's thread. A write that fails is `Failed`. When the terminal hangs up
+the reader forgets the child and stops its writer, then closes the terminal and sends `Ended`: a
+child's threads stop before its terminal closes, so no write meets a closing terminal, and what is
+sent after is dropped. A child's background process that keeps the slave
 open holds the hang-up, and with it `Ended`, back after the child exits; M3.11 decides whether
 the child's exit closes the terminal. When the interpreter's scope ends, its children's threads
 stop first, so the sink is not called after, and the children are closed together.

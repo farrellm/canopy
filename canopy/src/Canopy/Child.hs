@@ -64,8 +64,6 @@ import Effectful.Error.Static (Error, throwError)
 import Effectful.Exception (bracket)
 import Effectful.State.Static.Local (evalState, get, put)
 import Effectful.TH (makeEffect)
-import Foreign.C.Error (Errno (..), eBADF)
-import GHC.IO.Exception (IOException (..))
 import System.Posix.Process (ProcessStatus)
 import Tendril.Term.Input (Size)
 
@@ -96,7 +94,7 @@ makeEffect ''Child
 -- >>> channelFrame "1 + 1"
 -- "5\n1 + 1"
 channelFrame :: ByteString -> ByteString
-channelFrame bs = show (BS.length bs) <> "\n" <> bs
+channelFrame bs = BS.concat [show (BS.length bs), "\n", bs]
 
 -- * On a pseudo-terminal
 
@@ -155,11 +153,15 @@ start sink cs l sz = mask_ $ do
     queue <- newTQueueIO
     go <- newEmptyMVar
     writerThread <- forkIOWithUnmask $ \unmask -> unmask (writeLoop sink cid pty queue)
-    -- The loop closes the terminal when it ends; an exception (a sink
-    -- that threw, or the interpreter stopping) closes it here.
-    readerThread <- forkIOWithUnmask $ \unmask ->
-      (unmask (readMVar go >> readLoop sink cid pty (killThread writerThread)) `onException` try @IOException (Pty.close pty))
-        `finally` forget cs cid
+    -- However the reader ends (the hang-up, a sink that threw, or the
+    -- interpreter stopping), the child is forgotten and its writer stopped
+    -- before its terminal closes, so no write meets a closing terminal, and
+    -- what is sent after is dropped.
+    let finish = forget cs cid >> try @IOException (Pty.close pty)
+    readerThread <- forkIOWithUnmask $ \unmask -> do
+      unmask (readMVar go >> readLoop sink cid pty) `onException` finish
+      st <- finish
+      unmask (sink (Ended cid (rightToMaybe st)))
     atomically (modifyTVar' cs.running (Map.insert cid Running {pty, queue, readerThread, writerThread}))
     putMVar go ()
     pure cid
@@ -178,20 +180,14 @@ enqueue :: Children -> ChildId -> Write -> IO ()
 enqueue cs cid w = lookupChild cs cid >>= traverse_ (\r -> atomically (writeTQueue r.queue w))
 
 -- | The reader: the terminal's settings at the start, then each read and
--- the settings after it when they changed, until the terminal hangs up;
--- then the child's end, once its terminal is closed and its writer is
--- stopped (the action given), so that no write's failure comes after it.
-readLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> IO () -> IO ()
-readLoop sink cid pty stopWriter = do
+-- the settings after it when they changed, until the terminal hangs up.
+-- The child's end is 'start''s to say, once its writer is stopped and its
+-- terminal closed, so that no write's failure comes after it.
+readLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> IO ()
+readLoop sink cid pty = do
   t0 <- settings
   for_ t0 (sink . TermiosChanged cid)
-  failure <- loop t0
-  for_ failure (sink . Failed cid . ReadFailed)
-  st <- try @IOException (Pty.close pty)
-  -- Until the child is forgotten, a write may still be queued for it: the
-  -- writer is gone, so it is dropped, and 'Ended' stays the child's last.
-  stopWriter
-  sink (Ended cid (rightToMaybe st))
+  loop t0 >>= traverse_ (sink . Failed cid . ReadFailed)
   where
     -- Fails only once close has begun, when the next read ends the loop.
     settings :: IO (Maybe Termios)
@@ -202,14 +198,12 @@ readLoop sink cid pty stopWriter = do
         Right Nothing -> pure Nothing
         Right (Just bs) -> do
           sink (Output cid bs)
-          t <- settings
-          if isJust t && t /= prev
-            then for_ t (sink . TermiosChanged cid) >> loop t
-            else loop prev
+          settings >>= \case
+            Just t | Just t /= prev -> sink (TermiosChanged cid t) >> loop (Just t)
+            _ -> loop prev
 
--- | The writer: each write in turn. One that fails because the terminal is
--- closing is dropped, since the child's end is the reader's to say; any
--- other failure is the child's event.
+-- | The writer: each write in turn, until it is stopped, which is before
+-- its terminal closes. A failure is the child's event.
 writeLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> TQueue Write -> IO ()
 writeLoop sink cid pty queue = forever $ do
   w <- atomically (readTQueue queue)
@@ -219,12 +213,7 @@ writeLoop sink cid pty queue = forever $ do
     ToChannel bs -> case Pty.channel pty of
       Nothing -> sink (Failed cid NoChannel)
       Just c -> Pty.writeChannel c (channelFrame bs)
-  case r of
-    Left e | not (isBadDescriptor e) -> sink (Failed cid (WriteFailed (describe e)))
-    _ -> pass
-  where
-    isBadDescriptor e = e.ioe_errno == Just badDescriptor
-    Errno badDescriptor = eBADF
+  whenLeft_ r (sink . Failed cid . WriteFailed . describe)
 
 -- | Stop every child's threads, then close every child at once, each
 -- waiting its own grace.
@@ -293,16 +282,17 @@ runChildScripted ::
   [Script] ->
   Eff (Child : es) a ->
   Eff es a
-runChildScripted sink scripts = reinterpret (evalState (scripts, 0 :: Int, Map.empty)) $ \_ -> \case
+runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \_ -> \case
   Spawn l _ -> do
-    (ss, n, live) <- get
+    (ss, live) <- get
     case ss of
       [] -> raise (throwError (NoScriptFor l))
-      Fails e : rest -> Left e <$ put (rest, n, live)
+      Fails e : rest -> Left e <$ put (rest, live)
       Runs steps : rest -> do
-        let cid = ChildId n
+        -- An exited child stays in the map, so its size names the next.
+        let cid = ChildId (Map.size live)
         left <- raise (play cid steps)
-        put (rest, n + 1, Map.insert cid left live)
+        put (rest, Map.insert cid left live)
         pure (Right cid)
   Send c bs -> received c (Sent bs)
   SendUnechoed c bs -> received c (SentUnechoed bs)
@@ -310,14 +300,14 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, 0 :: Int, Map.e
   Resize c sz -> received c (Resized sz)
   where
     received cid s = do
-      (ss, n, live) <- get
+      (ss, live) <- get
       case Map.lookup cid live of
         Nothing -> pass
         Just Nothing -> pass
         Just (Just (Expect e : rest))
           | e == s -> do
               left <- raise (play cid rest)
-              put (ss, n, Map.insert cid left live)
+              put (ss, Map.insert cid left live)
         Just (Just steps) -> raise (throwError (Unexpected cid s (viaNonEmpty head steps)))
     -- Play up to the next Expect: the steps left, or Nothing once exited.
     play cid = \case

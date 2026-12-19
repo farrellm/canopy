@@ -55,10 +55,12 @@ run input = case BS8.words input of
   ["flood", n] | Just k <- readInt n -> out (BS.concat ["line " <> show i <> "\n" | i <- [1 .. k]])
   ["exit", n] | Just k <- readInt n -> exitWith (if k == 0 then ExitSuccess else ExitFailure k)
   _ -> out (BS.concat ["=> " <> l <> "\n" | l <- BS8.lines input])
-  where
-    readInt bs = case BS8.readInt bs of
-      Just (k, rest) | BS.null rest -> Just k
-      _ -> Nothing
+
+-- | The whole of the bytes as a decimal number.
+readInt :: ByteString -> Maybe Int
+readInt bs = case BS8.readInt bs of
+  Just (k, rest) | BS.null rest -> Just k
+  _ -> Nothing
 
 -- | A line from the terminal, without its line feed (or carriage return).
 line :: Handle -> IO (Maybe ByteString)
@@ -74,10 +76,8 @@ frame h =
     True -> pure Nothing
     False -> do
       len <- BS8.hGetLine h
-      case BS8.readInt len of
-        Just (n, rest)
-          | BS.null rest,
-            n >= 0 -> do
-              bs <- BS.hGet h n
-              pure (if BS.length bs == n then Just bs else Nothing)
+      case readInt len of
+        Just n | n >= 0 -> do
+          bs <- BS.hGet h n
+          pure (if BS.length bs == n then Just bs else Nothing)
         _ -> pure Nothing

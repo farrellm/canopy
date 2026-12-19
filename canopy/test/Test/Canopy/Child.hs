@@ -35,6 +35,7 @@ import System.Exit (ExitCode (..))
 import System.Posix.Process (ProcessStatus (..))
 import System.Timeout (timeout)
 import Tendril.Term.Input (Size (..))
+import Test.Canopy.Child.Pty (child, size, withTestPath)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 
@@ -50,7 +51,7 @@ pty :: [TestTree]
 pty =
   [ testCase "the fake REPL's prompt, its echoed input and its output come through, framed" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk q (fakeRepl [])
+        cid <- spawnOk (fakeRepl [])
         e0 <- liftIO (event q)
         liftIO $ case e0 of
           TermiosChanged c t -> do
@@ -65,14 +66,14 @@ pty =
         liftIO (endOf q cid) >>= liftIO . (@?= Just (Exited (ExitFailure 3))),
     testCase "a submission travels on the side channel, as one frame, unechoed" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk q (fakeRepl ["--channel"]) {sideChannel = True}
+        cid <- spawnOk (fakeRepl ["--channel"]) {sideChannel = True}
         _ <- liftIO (outputUntil q cid (mark "B"))
         submit cid "a\nb"
         out <- liftIO (outputUntil q cid (mark "D;0"))
         liftIO $ out `startsWith` (mark "C" <> "=> a\r\n=> b\r\n" <> mark "D;0"),
     testCase "a submission to a child with no side channel fails" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk q (fakeRepl [])
+        cid <- spawnOk (fakeRepl [])
         submit cid "x"
         liftIO (failureOf q cid) >>= liftIO . (@?= NoChannel),
     -- D28: with the writes on the caller's thread, this deadlocks. The
@@ -83,7 +84,7 @@ pty =
     -- its replies are not counted.
     testCase "a submission larger than the terminal's buffer, sent while the child writes, does not deadlock" $
       withChildren 1 $ \q -> do
-        cid <- spawnOk q (fakeRepl [])
+        cid <- spawnOk (fakeRepl [])
         let big = BS.concat (replicate 2000 (BS.replicate 500 0x78 <> "\r"))
         sent <- withEffTimeout 2_000_000 $ do
           send cid "flood 20000\r"
@@ -99,7 +100,7 @@ pty =
     -- which it then echoed. What follows it is always echoed.
     testCase "unechoed text reaches the child, and the echo is put back after" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk q (launch "cat" [])
+        cid <- spawnOk (child "cat" [])
         sendUnechoed cid "quiet\n"
         send cid "loud\n"
         outs <- liftIO (outputWhile q cid (\o -> count "loud\r\n" o < 2 || count "quiet\r\n" o < 1))
@@ -110,20 +111,20 @@ pty =
     -- line, has changed its settings and drains the rest.
     testCase "regression 97: settings the child changes during an unechoed write stay" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk q (launch "sh" ["-c", "read x; stty -echo -isig; head -n 1000 >/dev/null; sleep 0.2; if stty -a | grep -qw -- -echo; then echo QUIET; else echo LOUD; fi"])
+        cid <- spawnOk (child "sh" ["-c", "read x; stty -echo -isig; head -n 1000 >/dev/null; sleep 0.2; if stty -a | grep -qw -- -echo; then echo QUIET; else echo LOUD; fi"])
         sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
         out <- liftIO (BS.concat <$> outputWhile q cid (\o -> not ("QUIET" `BS.isInfixOf` o || "LOUD" `BS.isInfixOf` o)))
         liftIO $ assertBool (show (BS.takeEnd 40 out)) ("QUIET" `BS.isInfixOf` out),
     testCase "a resize reaches the child" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk q (launch "sh" ["-c", "read x; stty size"])
+        cid <- spawnOk (child "sh" ["-c", "read x; stty size"])
         resize cid Size {columns = 100, rows = 30, width = 0, height = 0}
         send cid "go\n"
         _ <- liftIO (outputUntil q cid "30 100")
         pass,
     testCase "what is sent to a child that has ended is dropped" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk q (launch "sh" ["-c", "exit 0"])
+        cid <- spawnOk (child "sh" ["-c", "exit 0"])
         liftIO (endOf q cid) >>= liftIO . (@?= Just (Exited ExitSuccess))
         send cid "late\n"
         submit cid "late"
@@ -140,7 +141,7 @@ pty =
             atomically (writeTBQueue q e)
             when (isEnded e) (putMVar atEnd () >> readMVar release)
       r <- timeout 30_000_000 . runEff . runChildPty sink $ do
-        cid <- spawnOk q (launch "sh" ["-c", "exit 0"])
+        cid <- spawnOk (child "sh" ["-c", "exit 0"])
         liftIO (takeMVar atEnd)
         submit cid "late"
         send cid "late\n"
@@ -150,12 +151,12 @@ pty =
       drop 1 (dropWhile (not . isEnded) es) @?= [],
     testCase "a child that cannot start is an error, and no child" $
       withChildren 64 $ \_ -> do
-        r <- spawn (launch "canopy-no-such-program" []) size
+        r <- spawn (child "canopy-no-such-program" []) size
         liftIO $ either (.program) (const "") r @?= "canopy-no-such-program",
     testCase "children are numbered in the order they start" $
-      withChildren 64 $ \q -> do
-        a <- spawnOk q (launch "cat" [])
-        b <- spawnOk q (launch "cat" [])
+      withChildren 64 $ \_ -> do
+        a <- spawnOk (child "cat" [])
+        b <- spawnOk (child "cat" [])
         liftIO $ (a, b) @?= (ChildId 0, ChildId 1)
   ]
 
@@ -164,22 +165,22 @@ scripted =
   [ testCase "a script plays its output, and replies to what it expects" $
       runScripted
         [Runs [Write "p> ", Expect (Sent "x\r"), Write "x\r\n", Exit (Exited ExitSuccess)]]
-        ( spawn (launch "repl" []) size
+        ( spawn (child "repl" []) size
             >>= traverse (\cid -> send cid "x\r" >> send cid "dropped, since it exited" >> pure cid)
         )
         @?= ( Right (Right (ChildId 0)),
               [Output (ChildId 0) "p> ", Output (ChildId 0) "x\r\n", Ended (ChildId 0) (Just (Exited ExitSuccess))]
             ),
     testCase "what the script did not expect fails it" $
-      fst (runScripted [Runs [Expect (Submitted "a"), Write "never"]] (spawn (launch "repl" []) size >>= traverse_ (`send` "b")))
+      fst (runScripted [Runs [Expect (Submitted "a"), Write "never"]] (spawn (child "repl" []) size >>= traverse_ (`send` "b")))
         @?= Left (Unexpected (ChildId 0) (Sent "b") (Just (Expect (Submitted "a")))),
     testCase "a child whose steps ran out fails on what it is sent" $
-      fst (runScripted [Runs [Write "x"]] (spawn (launch "repl" []) size >>= traverse_ (`resize` size)))
+      fst (runScripted [Runs [Write "x"]] (spawn (child "repl" []) size >>= traverse_ (`resize` size)))
         @?= Left (Unexpected (ChildId 0) (Resized size) Nothing),
     testCase "a spawn with no script left fails, and a script may fail to start" $ do
       let e = SpawnError {program = "repl", directory = "/", errno = 2, reason = "No such file or directory"}
-      fst (runScripted [Fails e] (spawn (launch "repl" []) size)) @?= Right (Left e)
-      fst (runScripted [] (spawn (launch "repl" []) size)) @?= Left (NoScriptFor (launch "repl" [])),
+      fst (runScripted [Fails e] (spawn (child "repl" []) size)) @?= Right (Left e)
+      fst (runScripted [] (spawn (child "repl" []) size)) @?= Left (NoScriptFor (child "repl" [])),
     testCase "the side channel's frame is its length, a newline and the bytes" $
       channelFrame (encodeUtf8 ("é" :: Text)) @?= "2\n\xC3\xA9"
   ]
@@ -200,23 +201,14 @@ withChildren n f = do
   r <- timeout 30_000_000 . runEff . runChildPty (atomically . writeTBQueue q) $ f q
   r @?= Just ()
 
--- | The launch of a program, with the test's @PATH@ (which holds the fake
--- REPL while cabal runs the suite).
-launch :: FilePath -> [Text] -> Launch
-launch prog args =
-  Launch {program = prog, arguments = args, environment = [], directory = "/", sideChannel = False}
-
 fakeRepl :: [Text] -> Launch
-fakeRepl = launch "canopy-fake-repl"
-
-size :: Size
-size = Size {columns = 80, rows = 24, width = 0, height = 0}
+fakeRepl = child "canopy-fake-repl"
 
 -- | Start the child, with the test's @PATH@, or fail.
-spawnOk :: (Child :> es, IOE :> es) => TBQueue ChildEvent -> Launch -> Eff es ChildId
-spawnOk _ l = do
-  path <- liftIO (maybe [] (\v -> [("PATH", toText v)]) <$> lookupEnv "PATH")
-  spawn l {environment = path <> l.environment} size >>= either (liftIO . assertFailure . show) pure
+spawnOk :: (Child :> es, IOE :> es) => Launch -> Eff es ChildId
+spawnOk l = do
+  l' <- liftIO (withTestPath l)
+  spawn l' size >>= either (liftIO . assertFailure . show) pure
 
 -- | The next event, within five seconds.
 event :: TBQueue ChildEvent -> IO ChildEvent

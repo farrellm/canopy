@@ -252,9 +252,7 @@ readSome p = join <$> using p.fds loop
     -- shim returns the errno, so an EAGAIN builds no exception.
     loop =
       withMVar p.buffer (`Ffi.readInto` p.master) >>= \case
-        Right bs
-          | BS.null bs -> pure Nothing
-          | otherwise -> pure (Just bs)
+        Right bs -> pure (guarded (not . BS.null) bs)
         Left e
           | e == eIO -> pure Nothing
           | e == eAGAIN -> ready p.fds threadWaitReadSTM p.master >>= bool (pure Nothing) loop
