@@ -1,7 +1,7 @@
 -- | What an interrupt owes a paste it cut short (DESIGN.md §6.2).
 module Test.Canopy.Child.Paste (tests) where
 
-import Canopy.Child.Paste (owedAfter)
+import Canopy.Child.Paste (Paste (..), afterWrite, noPaste, owedAfter)
 import Data.ByteString qualified as BS
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
@@ -28,7 +28,20 @@ tests =
         owedAfter "" (paste <> paste) (BS.length paste + 8) @?= "\ESC[201~",
       testCase "a key that begins as a marker does owes nothing" $ do
         owedAfter "" "\ESC" 1 @?= ""
-        owedAfter "" "\ESC[2~" 4 @?= ""
+        owedAfter "" "\ESC[2~" 4 @?= "",
+      -- Regression 106 (DESIGN.md §6.2): each write was looked at alone, so a
+      -- marker split between two was missed.
+      testCase "regression 106: a marker split between writes is seen" $ do
+        let writes = foldl' (\p bs -> afterWrite p bs (BS.length bs)) noPaste
+            whole = "a\ESC[200~bc"
+        for_ [0 .. BS.length whole] $ \n -> do
+          let (a, b) = BS.splitAt n whole
+          (n, (writes [a, b]).owed) @?= (n, "\ESC[201~")
+        for_ [0 .. BS.length paste] $ \n -> do
+          let (a, b) = BS.splitAt n paste
+          (n, writes [a, b]) @?= (n, noPaste)
+        writes (map BS.singleton (BS.unpack paste)) @?= noPaste
+        (afterWrite (writes ["\ESC[20"]) "0~abc" 0).owed @?= "0~\ESC[201~"
     ]
   where
     paste = "a\ESC[200~bc\ESC[201~d"

@@ -113,6 +113,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - Fixed in M3.3's review (DESIGN.md §6.2): `interrupt` could cut a bracketed paste short and leave a
   child that reads keys itself inside it, where the interrupt's byte, and every later one, was text.
   The paste is now closed before the byte (`Canopy.Child.Paste`, regression 105).
+- Fixed in M3.3's review (DESIGN.md §6.2): a bracketed paste's marker split between two writes to the
+  terminal was missed, so an interrupt did not close a paste so begun, or closed one that had ended
+  (regression 106).
 
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with

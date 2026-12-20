@@ -61,7 +61,7 @@ module Canopy.Child.Pty
 where
 
 import Canopy.Child.Model (Launch (..), SpawnError (..), Termios (..))
-import Canopy.Child.Paste (owedAfter)
+import Canopy.Child.Paste (Paste (..), afterWrite, noPaste)
 import Canopy.Ffi.Pty qualified as Ffi
 import Control.Concurrent (forkIO, modifyMVar_, threadWaitRead, withMVar)
 import Control.Exception (bracket, bracket_, finally, mask, mask_, onException, throwIO, try, uninterruptibleMask_)
@@ -103,9 +103,8 @@ data Pty = Pty
     buffer :: MVar Ffi.ReadBuffer,
     -- | the 'writeUnechoed' under way, if one is
     unechoed :: IORef Unechoed,
-    -- | what would close the bracketed paste the terminal's writes have left
-    -- open; empty if none is
-    owed :: IORef ByteString,
+    -- | the bracketed paste the terminal's writes have left open, if one is
+    paste :: IORef Paste,
     -- | filled once, by the thread that reaps the child
     exit :: MVar (Either IOException ProcessStatus),
     -- | the master's and the side channel's
@@ -190,7 +189,7 @@ spawn s sz = mask_ $ do
       fds <- Guard <$> newTVarIO 0 <*> newTVarIO False
       buffer <- newMVar =<< Ffi.newReadBuffer readSize
       unechoed <- newIORef (Unechoed 0 Nothing)
-      owed <- newIORef ""
+      paste <- newIORef noPaste
       pure . Right $
         Pty
           { master = sp.master,
@@ -199,7 +198,7 @@ spawn s sz = mask_ $ do
             side = Channel fds <$> sp.channel,
             buffer,
             unechoed,
-            owed,
+            paste,
             exit,
             fds
           }
@@ -303,7 +302,7 @@ writeAll p = writeUntil p retry
 writeUntil :: Pty -> STM () -> ByteString -> IO ()
 writeUntil p stop bytes = do
   n <- writeFd "writeUntil" p.fds p.master stop bytes
-  modifyIORef' p.owed (\o -> owedAfter o bytes n)
+  modifyIORef' p.paste (\o -> afterWrite o bytes n)
 
 -- | Interrupt the child, as Ctrl-C does (§6.2). Where the terminal makes a
 -- signal of its interrupt character, the input the child has not read is
@@ -318,11 +317,11 @@ sendInterrupt p stop =
   usingOpen "sendInterrupt" p.fds (Ffi.interrupt p.master) >>= \case
     -- What closes a paste may be among the input discarded, and the signal
     -- ends the child's reading of it.
-    Right True -> writeIORef p.owed ""
+    Right True -> writeIORef p.paste noPaste
     Right False -> do
-      owed <- readIORef p.owed
+      owed <- (.owed) <$> readIORef p.paste
       n <- writeFd "sendInterrupt" p.fds p.master stop (owed <> "\x03")
-      writeIORef p.owed (BS.drop n owed)
+      writeIORef p.paste noPaste {owed = BS.drop n owed}
     Left e -> throwIO (errnoToIOError "Canopy.Child.Pty.sendInterrupt" e Nothing Nothing)
 
 -- | Write all the bytes to the terminal with @ECHO@ cleared and @ECHONL@
