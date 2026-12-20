@@ -113,9 +113,11 @@ data Write
   | ToTerminalUnechoed ByteString
   | ToChannel ByteString
 
--- | The children an interpreter runs, and the next one's number.
+-- | The children an interpreter runs, those whose terminal has hung up but
+-- whose 'Ended' is not yet said, and the next one's number.
 data Children = Children
   { running :: TVar (Map ChildId Running),
+    ending :: TVar (Map ChildId Running),
     next :: TVar Int
   }
 
@@ -124,11 +126,11 @@ data Children = Children
 -- threads, never the caller's. A child whose terminal hangs up is closed
 -- and gives 'Ended'; what is sent to it after is dropped. When the action
 -- ends, every child still running is closed, which hangs it up, and is
--- killed if it outlives a second (§6.2); their threads are stopped first,
--- so the sink is not called after.
+-- killed if it outlives a second (§6.2); their threads are stopped too, so
+-- the sink is not called after.
 runChildPty :: (IOE :> es) => (ChildEvent -> IO ()) -> Eff (Child : es) a -> Eff es a
 runChildPty sink act =
-  bracket (liftIO (Children <$> newTVarIO mempty <*> newTVarIO 0)) (liftIO . stopAll) $ \cs ->
+  bracket (liftIO (Children <$> newTVarIO mempty <*> newTVarIO mempty <*> newTVarIO 0)) (liftIO . stopAll) $ \cs ->
     interpret
       ( \_ -> \case
           Spawn l sz -> liftIO (start sink cs l sz)
@@ -158,7 +160,8 @@ start sink cs l sz = mask_ $ do
     -- before its terminal closes, so no write meets a closing terminal, and
     -- what is sent after is dropped.
     let finish = forget cs cid >> try @IOException (Pty.close pty)
-    readerThread <- forkIOWithUnmask $ \unmask -> do
+        done = atomically (modifyTVar' cs.ending (Map.delete cid))
+    readerThread <- forkIOWithUnmask $ \unmask -> flip finally done $ do
       unmask (readMVar go >> readLoop sink cid pty) `onException` finish
       st <- finish
       unmask (sink (Ended cid (rightToMaybe st)))
@@ -166,10 +169,15 @@ start sink cs l sz = mask_ $ do
     putMVar go ()
     pure cid
 
--- | Take a child that has ended out of the map, and stop its writer.
+-- | Move a child whose terminal hung up from the running to the ending, so
+-- that it is sent nothing more but 'stopAll' still finds it, and stop its
+-- writer.
 forget :: Children -> ChildId -> IO ()
 forget cs cid = do
-  r <- atomically (stateTVar cs.running (\m -> (Map.lookup cid m, Map.delete cid m)))
+  r <- atomically $ do
+    r <- stateTVar cs.running (\m -> (Map.lookup cid m, Map.delete cid m))
+    for_ r (modifyTVar' cs.ending . Map.insert cid)
+    pure r
   for_ r (killThread . (.writerThread))
 
 lookupChild :: Children -> ChildId -> IO (Maybe Running)
@@ -216,15 +224,22 @@ writeLoop sink cid pty queue = forever $ do
   whenLeft_ r (sink . Failed cid . WriteFailed . describe)
 
 -- | Stop every child's threads, then close every child at once, each
--- waiting its own grace.
+-- waiting its own grace. The reader of a child that is ending may be in that
+-- grace already, and an exception there would cut it short, so it is stopped
+-- only once the child has exited.
 stopAll :: Children -> IO ()
 stopAll cs = do
-  rs <- Map.elems <$> readTVarIO cs.running
-  for_ rs $ \r -> killThread r.readerThread >> killThread r.writerThread
+  (live, dying) <- atomically $ do
+    live <- readTVar cs.running
+    dying <- readTVar cs.ending
+    pure (Map.elems live, Map.elems dying)
+  for_ live (killThread . (.readerThread))
+  let rs = live <> dying
+  for_ rs (killThread . (.writerThread))
   dones <- forM rs $ \r -> do
     done <- newEmptyMVar
     _ <- forkIOWithUnmask $ \unmask ->
-      unmask (void (try @IOException (Pty.close r.pty))) `finally` putMVar done ()
+      unmask (void (try @IOException (Pty.close r.pty)) >> killThread r.readerThread) `finally` putMVar done ()
     pure done
   traverse_ takeMVar dones
 

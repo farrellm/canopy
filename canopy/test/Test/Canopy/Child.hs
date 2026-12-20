@@ -115,6 +115,16 @@ pty =
         sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
         out <- liftIO (BS.concat <$> outputWhile q cid (\o -> not ("QUIET" `BS.isInfixOf` o || "LOUD" `BS.isInfixOf` o)))
         liftIO $ assertBool (show (BS.takeEnd 40 out)) ("QUIET" `BS.isInfixOf` out),
+    -- Regression 98 (DESIGN.md §6.3): the reader reported the settings an
+    -- unechoed write makes as the child's, so a submission looked like a
+    -- password prompt until the child's next output. The write is larger than
+    -- the terminal holds, and its first newline is echoed while it waits.
+    testCase "regression 98: an unechoed write's own settings are not reported as the child's" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "read x; echo busy; sleep 0.3; head -n 1000 >/dev/null; echo over"])
+        sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
+        es <- liftIO (eventsUntilEnd q)
+        liftIO $ [(t.echo, t.echoNewline) | TermiosChanged _ t <- es] @?= [(True, False)],
     testCase "a resize reaches the child" $
       withChildren 64 $ \q -> do
         cid <- spawnOk (child "sh" ["-c", "read x; stty size"])
@@ -149,6 +159,27 @@ pty =
       r @?= Just ()
       es <- atomically (flushTBQueue q)
       drop 1 (dropWhile (not . isEnded) es) @?= [],
+    -- Regression 99 (DESIGN.md §6.3): a child whose terminal had hung up was
+    -- forgotten before it was closed, so the interpreter did not wait for it:
+    -- its 'Ended' came after the interpreter had returned. The child closes
+    -- its terminal and lives on, past the interpreter's scope.
+    testCase "regression 99: the sink is not called after the interpreter ends" $ do
+      over <- newTVarIO False
+      late <- newTVarIO []
+      heard <- newEmptyMVar
+      let sink e = do
+            o <- readTVarIO over
+            when o $ atomically (modifyTVar' late (e :))
+            case e of
+              Output _ _ -> void (tryPutMVar heard ())
+              _ -> pass
+      r <- timeout 30_000_000 . runEff . runChildPty sink $ do
+        _ <- spawnOk (child "sh" ["-c", "trap '' HUP; echo up; exec sleep 0.6 </dev/null >/dev/null 2>&1"])
+        liftIO (takeMVar heard >> threadDelay 200_000)
+      r @?= Just ()
+      atomically (writeTVar over True)
+      threadDelay 1_000_000
+      readTVarIO late >>= (@?= []),
     testCase "a child that cannot start is an error, and no child" $
       withChildren 64 $ \_ -> do
         r <- spawn (child "canopy-no-such-program" []) size
@@ -252,6 +283,10 @@ drainUntilEnd q cid = go []
         Ended c st | c == cid -> pure (reverse acc, st)
         Output c bs | c == cid -> go (bs : acc)
         _ -> go acc
+
+-- | Every event until a child ends, in order.
+eventsUntilEnd :: TBQueue ChildEvent -> IO [ChildEvent]
+eventsUntilEnd q = event q >>= \e -> if isEnded e then pure [e] else (e :) <$> eventsUntilEnd q
 
 -- | Whether the event is a child's end.
 isEnded :: ChildEvent -> Bool

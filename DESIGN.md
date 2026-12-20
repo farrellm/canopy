@@ -2222,7 +2222,10 @@ child's threads stop before its terminal closes, so no write meets a closing ter
 sent after is dropped. A child's background process that keeps the slave
 open holds the hang-up, and with it `Ended`, back after the child exits; M3.11 decides whether
 the child's exit closes the terminal. When the interpreter's scope ends, its children's threads
-stop first, so the sink is not called after, and the children are closed together.
+stop, so the sink is not called after, and the children are closed together. That includes a child
+whose terminal has hung up but whose `Ended` is not yet said, which is given the rest of its grace.
+A settings read during a `SendUnechoed` gives the child's own echo, not the write's, unless the
+child has changed its settings since: otherwise the write would look like a password prompt (§6.4).
 
 **`runChildScripted`** has no thread and no terminal. Each spawn takes the next `Script`: one
 that fails to start (`Fails SpawnError`), or one that plays `Step`s: `Write` bytes, `Change` the

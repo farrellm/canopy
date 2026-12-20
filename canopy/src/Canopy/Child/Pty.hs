@@ -74,6 +74,7 @@ import System.Posix.Process (ProcessStatus, getProcessStatus)
 import System.Posix.Signals (sigKILL)
 import System.Posix.Terminal
   ( ControlCharacter (..),
+    TerminalAttributes,
     TerminalMode (..),
     TerminalState (..),
     controlChar,
@@ -97,11 +98,19 @@ data Pty = Pty
     side :: Maybe Channel,
     -- | what 'readSome' reads into, one read at a time
     buffer :: MVar Ffi.ReadBuffer,
+    -- | the 'writeUnechoed' under way, if one is
+    unechoed :: IORef Unechoed,
     -- | filled once, by the thread that reaps the child
     exit :: MVar (Either IOException ProcessStatus),
     -- | the master's and the side channel's
     fds :: Guard
   }
+
+-- | The settings from before the 'writeUnechoed' under way, if one is, and a
+-- number that changes as each begins and ends. 'termios' reads it on both
+-- sides of the settings, and again if it changed, so it needs no lock, which
+-- would allocate at every read (§12.3).
+data Unechoed = Unechoed !Int !(Maybe TerminalAttributes)
 
 -- | The write end of a child's side channel (§7.5), under its 'Pty''s
 -- guard.
@@ -167,6 +176,7 @@ spawn s sz = mask_ $ do
       _ <- forkIO (reap sp.pid sp.pidfd pidfd >>= putMVar exit)
       fds <- Guard <$> newTVarIO 0 <*> newTVarIO False
       buffer <- newMVar =<< Ffi.newReadBuffer readSize
+      unechoed <- newIORef (Unechoed 0 Nothing)
       pure . Right $
         Pty
           { master = sp.master,
@@ -174,6 +184,7 @@ spawn s sz = mask_ $ do
             pidfd,
             side = Channel fds <$> sp.channel,
             buffer,
+            unechoed,
             exit,
             fds
           }
@@ -283,14 +294,26 @@ writeUnechoed :: Pty -> ByteString -> IO ()
 writeUnechoed p bytes = usingOpen "writeUnechoed" p.fds $ do
   before <- getTerminalAttributes p.master
   let set a = setTerminalAttributes p.master a Immediately
-      quiet = (before `withoutMode` EnableEcho) `withMode` EchoLF
-      restore = do
-        now <- getTerminalAttributes p.master
-        when (all (\m -> terminalMode m now == terminalMode m quiet) watched) $
-          set (as EnableEcho before (as EchoLF before now))
-  bracket_ (set quiet) restore (writeAll p bytes)
+      -- Said before the settings change, and unsaid once they are back.
+      say b = atomicModifyIORef' p.unechoed (\(Unechoed n _) -> (Unechoed (n + 1) b, ()))
+      restore = getTerminalAttributes p.master >>= traverse_ set . echoingAgain before
+  bracket_ (say (Just before)) (say Nothing)
+    . bracket_ (set (unechoing before)) restore
+    $ writeAll p bytes
+
+-- | The settings an unechoed write makes of the ones before it.
+unechoing :: TerminalAttributes -> TerminalAttributes
+unechoing before = (before `withoutMode` EnableEcho) `withMode` EchoLF
+
+-- | The settings now, with the echo as it was before an unechoed write, or
+-- 'Nothing' if the child has changed them since the write set them.
+echoingAgain :: TerminalAttributes -> TerminalAttributes -> Maybe TerminalAttributes
+echoingAgain before now
+  | all (\m -> terminalMode m now == terminalMode m (unechoing before)) watched =
+      Just (as EnableEcho (as EchoLF now))
+  | otherwise = Nothing
   where
-    as m from to = if terminalMode m from then to `withMode` m else to `withoutMode` m
+    as m to = if terminalMode m before then to `withMode` m else to `withoutMode` m
     -- What a child that takes its terminal over changes.
     watched = [ProcessInput, KeyboardInterrupts, EnableEcho, EchoLF]
 
@@ -303,11 +326,12 @@ resize p sz =
 
 -- | The child's terminal settings, read from the master (@tcgetattr@; on
 -- Linux a master reports its slave's), so a change the child made is seen
--- at the next read, with no packet mode (§6.2). Throws @EBADF@ once 'close'
--- has begun.
+-- at the next read, with no packet mode (§6.2). While a 'writeUnechoed' is
+-- under way, the echo is the child's, not the write's. Throws @EBADF@ once
+-- 'close' has begun.
 termios :: Pty -> IO Termios
 termios p = do
-  a <- usingOpen "termios" p.fds (getTerminalAttributes p.master)
+  a <- usingOpen "termios" p.fds settled
   pure
     Termios
       { canonical = terminalMode ProcessInput a,
@@ -319,6 +343,16 @@ termios p = do
       }
   where
     byte = fromIntegral . ord
+    settled = do
+      Unechoed n before <- readIORef p.unechoed
+      now <- getTerminalAttributes p.master
+      Unechoed n' _ <- readIORef p.unechoed
+      if n /= n'
+        then settled
+        else
+          pure $! case before of
+            Nothing -> now
+            Just b -> fromMaybe now (echoingAgain b now)
 
 -- | The child's side channel, if it was started with one.
 channel :: Pty -> Maybe Channel

@@ -83,6 +83,12 @@ Written as changes land, not at release (DESIGN.md §2.9).
   the settings alone when `ICANON`, `ISIG`, `ECHO` or `ECHONL` is not as the write set it
   (regression 97). A child that clears only `ECHO`, as python's `getpass` does, is not told apart;
   that stays open for M3.8.
+- Fixed in M3.3's review (DESIGN.md §6.3): the settings an unechoed write makes were reported as the
+  child's when it wrote meanwhile, and not corrected until its next output, so a submission looked
+  like a password prompt. `termios` now gives the child's own echo during the write (regression 98).
+- Fixed in M3.3's review (DESIGN.md §6.3): a child whose terminal had hung up was forgotten before
+  it was closed, so `runChildPty` could return with it still running, and call the sink with its
+  `Ended` after. It now waits for such a child too (regression 99).
 
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
