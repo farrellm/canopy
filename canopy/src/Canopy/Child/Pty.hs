@@ -10,8 +10,8 @@
 -- ignores @SIGINT@, which would make the child deaf to Ctrl-C). Its fds 0, 1
 -- and 2 are the slave, and nothing else is open in it but, for a profile
 -- that submits on a side channel (§7.5), the read end of a pipe as fd 3,
--- whose write end canopy holds with the master. Canopy never opens the
--- slave. The child is reaped once its pidfd is readable, which a thread
+-- whose write end canopy holds with the master. Canopy never holds
+-- the slave open. The child is reaped once its pidfd is readable, which a thread
 -- waits for through GHC's IO manager, holding no OS thread; the spawn sets
 -- @SIGCHLD@ to its default if canopy was started with it ignored, which
 -- would let the kernel reap the child, and its status, first.
@@ -27,11 +27,11 @@
 -- lines, and whether it turned echo off (§6.4, §7.4).
 --
 -- This is the engine: plain 'IO', no thread of its own but the one that
--- reaps the child. "Canopy.Child" (M3.3) puts a reader and a writer thread
--- on it (D28).
+-- reaps the child. "Canopy.Child" puts a reader and two writer threads on
+-- it (D28).
 module Canopy.Child.Pty
   ( -- * Starting
-    Spawn (..),
+    Launch (..),
     SpawnError (..),
     Pty,
     spawn,
@@ -46,6 +46,9 @@ module Canopy.Child.Pty
     -- * The terminal
     readSome,
     writeAll,
+    writeUntil,
+    writeUnechoed,
+    sendInterrupt,
     resize,
     Termios (..),
     termios,
@@ -57,62 +60,36 @@ module Canopy.Child.Pty
   )
 where
 
+import Canopy.Child.Model (Launch (..), SpawnError (..), Termios (..))
+import Canopy.Child.Paste (Paste (..), afterWrite, noPaste)
 import Canopy.Ffi.Pty qualified as Ffi
 import Control.Concurrent (forkIO, modifyMVar_, threadWaitRead, withMVar)
-import Control.Exception (bracket, finally, mask, mask_, onException, throwIO, try, uninterruptibleMask_)
+import Control.Exception (bracket, bracket_, finally, mask, mask_, onException, throwIO, try, uninterruptibleMask_)
 import Data.ByteString qualified as BS
 import Data.Ord (clamp)
 import Foreign.C.Error (Errno (..), eAGAIN, eBADF, eINTR, eIO, errnoToIOError)
 import Foreign.C.Types (CInt)
 import GHC.Conc (closeFdWith, orElse, retry, threadWaitReadSTM, threadWaitWriteSTM)
 import GHC.IO.Exception (IOException (..))
-import System.IO.Error (isEOFError)
 import System.Posix.IO (closeFd)
-import System.Posix.IO.ByteString (fdRead, fdWrite)
+import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Process (ProcessStatus, getProcessStatus)
 import System.Posix.Signals (sigKILL)
 import System.Posix.Terminal
   ( ControlCharacter (..),
+    TerminalAttributes,
     TerminalMode (..),
+    TerminalState (..),
     controlChar,
     getTerminalAttributes,
+    setTerminalAttributes,
     terminalMode,
+    withMode,
+    withoutMode,
   )
 import System.Posix.Types (Fd (..), ProcessID)
 import System.Timeout (timeout)
 import Tendril.Term.Input (Size (..))
-
--- | What to start, and how.
-data Spawn = Spawn
-  { -- | the program, searched for in canopy's @PATH@ when it has no slash
-    program :: FilePath,
-    -- | its arguments, after its name (which is the program)
-    arguments :: [Text],
-    -- | its whole environment: nothing is inherited that is not here
-    environment :: [(Text, Text)],
-    -- | its working directory
-    directory :: FilePath,
-    -- | the terminal's size
-    size :: Size,
-    -- | whether it gets a side channel as fd 3 (§7.5)
-    sideChannel :: Bool
-  }
-  deriving stock (Eq, Show)
-
--- | Why a child could not be started: the errno of what failed, from opening
--- the terminal to the @exec@. A program that is not found and a directory
--- that does not exist are both @ENOENT@, which is why both are named.
-data SpawnError = SpawnError
-  { -- | the program
-    program :: FilePath,
-    -- | the directory it was to start in
-    directory :: FilePath,
-    -- | the errno
-    errno :: CInt,
-    -- | the errno's description (@strerror@)
-    reason :: Text
-  }
-  deriving stock (Eq, Show)
 
 -- | A child on a pseudo-terminal.
 data Pty = Pty
@@ -122,11 +99,23 @@ data Pty = Pty
     -- through; 'Nothing' once the reaper has closed it, after the reap
     pidfd :: MVar (Maybe Fd),
     side :: Maybe Channel,
+    -- | what 'readSome' reads into, one read at a time
+    buffer :: MVar Ffi.ReadBuffer,
+    -- | the 'writeUnechoed' under way, if one is
+    unechoed :: IORef Unechoed,
+    -- | the bracketed paste the terminal's writes have left open, if one is
+    paste :: IORef Paste,
     -- | filled once, by the thread that reaps the child
     exit :: MVar (Either IOException ProcessStatus),
     -- | the master's and the side channel's
     fds :: Guard
   }
+
+-- | The settings from before the 'writeUnechoed' under way, if one is, and a
+-- number that changes as each begins and ends. 'termios' reads it on both
+-- sides of the settings, and again if it changed, so it needs no lock, which
+-- would allocate at every read (§12.3).
+data Unechoed = Unechoed !Int !(Maybe TerminalAttributes)
 
 -- | The write end of a child's side channel (§7.5), under its 'Pty''s
 -- guard.
@@ -156,31 +145,38 @@ using g act = mask $ \restore -> do
 usingOpen :: String -> Guard -> IO a -> IO a
 usingOpen name g act = using g act >>= maybe (throwIO (closed name)) pure
 
--- | Wait, while 'using' the descriptor, until it is ready ('True') or
--- 'close' has begun ('False', first).
-ready :: Guard -> (Fd -> IO (STM (), IO ())) -> Fd -> IO Bool
-ready g register fd =
+-- | What ended a wait for a descriptor.
+data Wait = Closing | Stopped | Ready
+
+-- | Wait, while 'using' the descriptor, until 'close' has begun, the
+-- transaction succeeds or the descriptor is ready, the first of these that
+-- holds.
+ready :: Guard -> STM () -> (Fd -> IO (STM (), IO ())) -> Fd -> IO Wait
+ready g stop register fd =
   bracket (register fd) snd $ \(isReady, _) ->
-    atomically $ (False <$ (readTVar g.closing >>= \c -> unless c retry)) `orElse` (True <$ isReady)
+    atomically $
+      (Closing <$ (readTVar g.closing >>= \c -> unless c retry))
+        `orElse` (Stopped <$ stop)
+        `orElse` (Ready <$ isReady)
 
 -- | What a use of a closed 'Pty' throws: @EBADF@.
 closed :: String -> IOException
 closed name = errnoToIOError ("Canopy.Child.Pty." <> name) eBADF Nothing Nothing
 
--- | Start a child on a new pseudo-terminal of the size it names, with @IUTF8@
+-- | Start a child on a new pseudo-terminal of the size given, with @IUTF8@
 -- set (a cooked child's line discipline erases a whole UTF-8 character only
 -- with it). A thread waits for its exit ('awaitExit'). The caller must
 -- 'close' it; 'withPty' does. Masked, so an asynchronous exception cannot
 -- come between the child's start and the 'Pty' that holds it.
-spawn :: Spawn -> IO (Either SpawnError Pty)
-spawn s = mask_ $ do
+spawn :: Launch -> Size -> IO (Either SpawnError Pty)
+spawn s sz = mask_ $ do
   r <-
     Ffi.spawn
       s.program
       (map encodeUtf8 s.arguments)
       [encodeUtf8 (k <> "=" <> v) | (k, v) <- s.environment]
       s.directory
-      (winsize s.size)
+      (winsize sz)
       s.sideChannel
   case r of
     Left e@(Errno c) ->
@@ -191,20 +187,26 @@ spawn s = mask_ $ do
       pidfd <- newMVar (Just sp.pidfd)
       _ <- forkIO (reap sp.pid sp.pidfd pidfd >>= putMVar exit)
       fds <- Guard <$> newTVarIO 0 <*> newTVarIO False
+      buffer <- newMVar =<< Ffi.newReadBuffer readSize
+      unechoed <- newIORef (Unechoed 0 Nothing)
+      paste <- newIORef noPaste
       pure . Right $
         Pty
           { master = sp.master,
             pid = sp.pid,
             pidfd,
             side = Channel fds <$> sp.channel,
+            buffer,
+            unechoed,
+            paste,
             exit,
             fds
           }
 
 -- | Start a child, run the action with it, and 'close' it after, however
 -- the action ends.
-withPty :: Spawn -> (Pty -> IO a) -> IO (Either SpawnError a)
-withPty s f = bracket (spawn s) (traverse_ close) (traverse f)
+withPty :: Launch -> Size -> (Pty -> IO a) -> IO (Either SpawnError a)
+withPty s sz f = bracket (spawn s sz) (traverse_ close) (traverse f)
 
 -- | Close the master and the side channel, and wait for the child to exit.
 -- Closing the master hangs the terminal up, which sends @SIGHUP@ to the
@@ -271,18 +273,18 @@ reap pid fd lock = try loop `finally` modifyMVar_ lock (\m -> Nothing <$ travers
 readSome :: Pty -> IO (Maybe ByteString)
 readSome p = join <$> using p.fds loop
   where
-    -- The read first, and a wait only when there is nothing to read.
-    loop = do
-      -- unix's fdRead throws EOF on a read of nothing, rather than
-      -- returning an empty string.
-      r <- try @IOException (fdRead p.master readSize)
-      case r of
-        Right bs -> pure (Just bs)
+    -- The read first, and a wait only when there is nothing to read. The
+    -- shim returns the errno, so an EAGAIN builds no exception.
+    loop =
+      withMVar p.buffer (`Ffi.readInto` p.master) >>= \case
+        Right bs -> pure (guarded (not . BS.null) bs)
         Left e
-          | isEOFError e || errnoIs eIO e -> pure Nothing
-          | errnoIs eAGAIN e -> ready p.fds threadWaitReadSTM p.master >>= bool (pure Nothing) loop
-          | errnoIs eINTR e -> loop
-          | otherwise -> throwIO e
+          | e == eIO -> pure Nothing
+          | e == eAGAIN ->
+              ready p.fds retry threadWaitReadSTM p.master >>= \case
+                Ready -> loop
+                _ -> pure Nothing
+          | otherwise -> throwIO (errnoToIOError "Canopy.Child.Pty.readSome" e Nothing Nothing)
 
 -- | How much 'readSome' reads at once: the line discipline's buffer.
 readSize :: (Num a) => a
@@ -292,7 +294,79 @@ readSize = 4096
 -- while its buffer is full without blocking the capability. Throws
 -- @EBADF@ once 'close' has begun.
 writeAll :: Pty -> ByteString -> IO ()
-writeAll p = writeFd "writeAll" p.fds p.master
+writeAll p = writeUntil p retry
+
+-- | 'writeAll', cut short once the transaction succeeds, which it may while
+-- the write waits or between its parts: the rest is then not written, and
+-- what was is the child's to read. It is run many times, so it only looks.
+writeUntil :: Pty -> STM () -> ByteString -> IO ()
+writeUntil p stop bytes = do
+  n <- writeFd "writeUntil" p.fds p.master stop bytes
+  modifyIORef' p.paste (\o -> afterWrite o bytes n)
+
+-- | Interrupt the child, as Ctrl-C does (§6.2). Where the terminal makes a
+-- signal of its interrupt character, the input the child has not read is
+-- discarded and its foreground process group sent @SIGINT@, at once: the
+-- character itself would wait behind that input. Otherwise the child reads
+-- keys itself (a line editor), and is sent the byte Ctrl-C types, cut short
+-- as 'writeUntil' is. If the writes before it left a bracketed paste open,
+-- the paste is closed first, or the byte would be more of its text; it is
+-- closed after a signal too, if the terminal kept the input (@NOFLSH@).
+-- Throws @EBADF@ once 'close' has begun.
+sendInterrupt :: Pty -> STM () -> IO ()
+sendInterrupt p stop =
+  usingOpen "sendInterrupt" p.fds (Ffi.interrupt p.master) >>= \case
+    -- What closes a paste may be among the input discarded, and the signal
+    -- ends the child's reading of it.
+    Right Ffi.Discarded -> writeIORef p.paste noPaste
+    -- The child has the cut paste still to read.
+    Right Ffi.Kept -> closePasteThen ""
+    Right Ffi.NoSignal -> closePasteThen "\x03"
+    Left e -> throwIO (errnoToIOError "Canopy.Child.Pty.sendInterrupt" e Nothing Nothing)
+  where
+    closePasteThen key = do
+      owed <- (.owed) <$> readIORef p.paste
+      n <- writeFd "sendInterrupt" p.fds p.master stop (owed <> key)
+      writeIORef p.paste noPaste {owed = BS.drop n owed}
+
+-- | Write all the bytes to the terminal with @ECHO@ cleared and @ECHONL@
+-- set, and put both back as they were after (§7.4): a cooked child reads
+-- the text unechoed, and its newlines echoed, so its output starts on a
+-- row of its own. They are put back only if @ICANON@, @ISIG@, @ECHO@ and
+-- @ECHONL@ are still as the write set them; otherwise the child changed its
+-- settings meanwhile (a password prompt, or a line editor going raw), and
+-- they are left as it made them, so its input is not echoed. A child that
+-- clears only @ECHO@ cannot be told apart, and gets it back (§14.2).
+-- Whether the line discipline decides the echo at this write or at the
+-- child's read is M3.8's check (§14.2).
+-- Cut short as 'writeUntil' is, and the settings are put back then too.
+-- Throws @EBADF@ once 'close' has begun.
+writeUnechoed :: Pty -> STM () -> ByteString -> IO ()
+writeUnechoed p stop bytes = usingOpen "writeUnechoed" p.fds $ do
+  before <- getTerminalAttributes p.master
+  let set a = setTerminalAttributes p.master a Immediately
+      -- Said before the settings change, and unsaid once they are back.
+      say b = atomicModifyIORef' p.unechoed (\(Unechoed n _) -> (Unechoed (n + 1) b, ()))
+      restore = getTerminalAttributes p.master >>= traverse_ set . echoingAgain before
+  bracket_ (say (Just before)) (say Nothing)
+    . bracket_ (set (unechoing before)) restore
+    $ writeUntil p stop bytes
+
+-- | The settings an unechoed write makes of the ones before it.
+unechoing :: TerminalAttributes -> TerminalAttributes
+unechoing before = (before `withoutMode` EnableEcho) `withMode` EchoLF
+
+-- | The settings now, with the echo as it was before an unechoed write, or
+-- 'Nothing' if the child has changed them since the write set them.
+echoingAgain :: TerminalAttributes -> TerminalAttributes -> Maybe TerminalAttributes
+echoingAgain before now
+  | all (\m -> terminalMode m now == terminalMode m (unechoing before)) watched =
+      Just (as EnableEcho (as EchoLF now))
+  | otherwise = Nothing
+  where
+    as m to = if terminalMode m before then to `withMode` m else to `withoutMode` m
+    -- What a child that takes its terminal over changes.
+    watched = [ProcessInput, KeyboardInterrupts, EnableEcho, EchoLF]
 
 -- | Set the terminal's size. The kernel sends @SIGWINCH@ to the child's
 -- foreground process group. Throws @EBADF@ once 'close' has begun.
@@ -301,30 +375,14 @@ resize p sz =
   usingOpen "resize" p.fds (Ffi.setSize p.master (winsize sz))
     >>= traverse_ (\e -> throwIO (errnoToIOError "Canopy.Child.Pty.resize" e Nothing Nothing))
 
--- | The child's terminal settings that canopy reads (§6.2, §7.4).
-data Termios = Termios
-  { -- | @ICANON@: the line discipline reads lines (a cooked child)
-    canonical :: Bool,
-    -- | @ECHO@: the line discipline echoes what it receives
-    echo :: Bool,
-    -- | @ECHONL@: it echoes a newline even without 'echo'
-    echoNewline :: Bool,
-    -- | @ISIG@: 'interrupt' sends @SIGINT@
-    signals :: Bool,
-    -- | @VINTR@, unless disabled
-    interrupt :: Maybe Word8,
-    -- | @VEOF@, unless disabled
-    endOfFile :: Maybe Word8
-  }
-  deriving stock (Eq, Show)
-
 -- | The child's terminal settings, read from the master (@tcgetattr@; on
 -- Linux a master reports its slave's), so a change the child made is seen
--- at the next read, with no packet mode (§6.2). Throws @EBADF@ once 'close'
--- has begun.
+-- at the next read, with no packet mode (§6.2). While a 'writeUnechoed' is
+-- under way, the echo is the child's, not the write's. Throws @EBADF@ once
+-- 'close' has begun.
 termios :: Pty -> IO Termios
 termios p = do
-  a <- usingOpen "termios" p.fds (getTerminalAttributes p.master)
+  a <- usingOpen "termios" p.fds settled
   pure
     Termios
       { canonical = terminalMode ProcessInput a,
@@ -336,6 +394,16 @@ termios p = do
       }
   where
     byte = fromIntegral . ord
+    settled = do
+      Unechoed n before <- readIORef p.unechoed
+      now <- getTerminalAttributes p.master
+      Unechoed n' _ <- readIORef p.unechoed
+      if n /= n'
+        then settled
+        else
+          pure $! case before of
+            Nothing -> now
+            Just b -> fromMaybe now (echoingAgain b now)
 
 -- | The child's side channel, if it was started with one.
 channel :: Pty -> Maybe Channel
@@ -345,23 +413,35 @@ channel p = p.side
 -- full. Throws @EPIPE@ once the child has closed its end, and @EBADF@ once
 -- its 'Pty''s 'close' has begun.
 writeChannel :: Channel -> ByteString -> IO ()
-writeChannel (Channel g fd) = writeFd "writeChannel" g fd
+writeChannel (Channel g fd) = void . writeFd "writeChannel" g fd retry
 
 -- | Write all of the bytes to a nonblocking descriptor under the guard, as
--- the function named.
-writeFd :: String -> Guard -> Fd -> ByteString -> IO ()
-writeFd name g fd bytes = usingOpen name g (loop bytes)
+-- the function named, or those written before the transaction succeeded:
+-- how many were.
+writeFd :: String -> Guard -> Fd -> STM () -> ByteString -> IO Int
+writeFd name g fd stop bytes = (\left -> BS.length bytes - left) <$> usingOpen name g (loop bytes)
   where
-    -- The write first, and a wait only when the buffer is full.
-    loop bs = unless (BS.null bs) $ do
-      r <- try @IOException (fdWrite fd bs)
-      case r of
-        Right n -> loop (BS.drop (fromIntegral n) bs)
-        Left e
-          | errnoIs eAGAIN e ->
-              ready g threadWaitWriteSTM fd >>= bool (throwIO (closed name)) (loop bs)
-          | errnoIs eINTR e -> loop bs
-          | otherwise -> throwIO e
+    -- How many bytes are left. The write first, and a wait only when the
+    -- buffer is full.
+    loop bs =
+      if BS.null bs
+        then pure 0
+        else do
+          r <- try @IOException (fdWrite fd bs)
+          case r of
+            Right n -> do
+              let rest = BS.drop (fromIntegral n) bs
+              if BS.null rest
+                then pure 0
+                else atomically ((True <$ stop) `orElse` pure False) >>= bool (loop rest) (pure (BS.length rest))
+            Left e
+              | errnoIs eAGAIN e ->
+                  ready g stop threadWaitWriteSTM fd >>= \case
+                    Ready -> loop bs
+                    Stopped -> pure (BS.length bs)
+                    Closing -> throwIO (closed name)
+              | errnoIs eINTR e -> loop bs
+              | otherwise -> throwIO e
 
 -- | Whether the exception is the errno's.
 errnoIs :: Errno -> IOException -> Bool

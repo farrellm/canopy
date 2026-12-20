@@ -68,6 +68,53 @@ int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, u
   return ioctl(fd, TIOCSWINSZ, &ws) == 0 ? 0 : errno;
 }
 
+int canopy_pty_interrupt(int fd) {
+  struct termios t;
+  if (tcgetattr(fd, &t) != 0) {
+    return -errno;
+  }
+  if (!(t.c_lflag & ISIG) || t.c_cc[VINTR] == _POSIX_VDISABLE) {
+    return 0;
+  }
+  int discarded = 0;
+  if (!(t.c_lflag & NOFLSH)) {
+    /* What is on its way to the line discipline, then what it holds. Only a
+     * flush of the slave reaches the latter, so it is opened for that alone.
+     * Not tcsetattr's TCSAFLUSH on the master, which waits for a child that
+     * is blocked writing. A flush that fails does not stop the signal. */
+    tcflush(fd, TCOFLUSH);
+    int slave = ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (slave != -1) {
+      discarded = tcflush(slave, TCIFLUSH) == 0;
+      close(slave);
+    }
+  }
+  if ((t.c_iflag & IXON) && t.c_cc[VSTART] != _POSIX_VDISABLE) {
+    /* The interrupt character also restarts output that Ctrl-S stopped, and
+     * TIOCSIG does not. Nothing else does from here (TCOON undoes only a
+     * TCOOFF), so the start character is typed; the line discipline consumes
+     * it. A write that fails does not stop the signal either. */
+    ssize_t n = write(fd, &t.c_cc[VSTART], 1);
+    (void)n;
+  }
+  if (ioctl(fd, TIOCSIG, SIGINT) != 0) {
+    return -errno;
+  }
+  return discarded ? 1 : 2;
+}
+
+long canopy_pty_read(int fd, uint8_t *buf, size_t len) {
+  for (;;) {
+    ssize_t n = read(fd, buf, len);
+    if (n >= 0) {
+      return (long)n;
+    }
+    if (errno != EINTR) {
+      return -(long)errno;
+    }
+  }
+}
+
 /* Open the master, unlocked, sized, with IUTF8 set (canopy sends UTF-8, and
  * a cooked child's line discipline erases a whole character only with it),
  * and write the slave's path into slave. */

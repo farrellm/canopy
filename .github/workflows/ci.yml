@@ -161,6 +161,10 @@ jobs:
           python3 scripts/check-allocation.py --slack 4096 ghostty-effectful/bench/baseline/ghc-9.12.4.csv "$RUNNER_TEMP/ghostty-effectful-bench.csv"
           cabal bench tendril-bench $CABAL_FLAGS --benchmark-options="--hide-progress --csv $RUNNER_TEMP/tendril-bench.csv"
           python3 scripts/check-allocation.py --slack 4096 tendril/bench/baseline/ghc-9.12.4.csv "$RUNNER_TEMP/tendril-bench.csv"
+          # Throughput's allocation follows the kernel's reads, so it is
+          # reported, not gated (DESIGN.md §12.3).
+          cabal bench canopy-bench $CABAL_FLAGS --benchmark-options="--hide-progress --csv $RUNNER_TEMP/canopy-bench.csv"
+          python3 scripts/check-allocation.py --slack 4096 --only All.canopy.Child canopy/bench/baseline/ghc-9.12.4.csv "$RUNNER_TEMP/canopy-bench.csv"
 
   lint:
     name: Lint and format

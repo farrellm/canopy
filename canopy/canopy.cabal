@@ -33,6 +33,9 @@ library
   import:           warnings, extensions
   exposed-modules:
     Canopy
+    Canopy.Child
+    Canopy.Child.Model
+    Canopy.Child.Paste
     Canopy.Child.Pty
     Canopy.Ffi.Pty
     Canopy.Optics
@@ -53,10 +56,13 @@ library
     , base ^>=4.21.2.0
     , bytestring ^>=0.12
     , canopy-prelude
+    , containers ^>=0.7
     , effectful-core ^>=2.7.1
     , effectful-plugin ^>=2.2
+    , effectful-th ^>=1.0.0.4
     , ghostty-effectful
     , optics ^>=0.4.2
+    , stm ^>=2.5
     , tendril
     , tree-sitter-effectful
     , text ^>=2.1
@@ -97,8 +103,13 @@ test-suite canopy-test
   -- D48, as the library. Threaded as the executable is (D42), and for the
   -- bound thread the spawn's signal test sets its mask on.
   ghc-options:      -fplugin=Effectful.Plugin -threaded
+
+  -- On the suite's PATH while cabal runs it (DESIGN.md §11.4).
+  build-tool-depends: canopy:canopy-fake-repl
   other-modules:
     Test.Canopy
+    Test.Canopy.Child
+    Test.Canopy.Child.Paste
     Test.Canopy.Child.Pty
     Test.Canopy.Optics
     Test.Canopy.Units
@@ -112,10 +123,55 @@ test-suite canopy-test
     , effectful-core ^>=2.7.1
     , effectful-plugin ^>=2.2
     , optics ^>=0.4.2
+    , stm ^>=2.5
     , tasty ^>=1.5
     , tasty-hunit ^>=0.10.2
     , tendril
     , text ^>=2.1
+    , unix ^>=2.8
+
+  mixins:
+    base hiding (Prelude),
+    canopy-prelude (Canopy.Prelude as Prelude)
+
+  default-language: GHC2024
+
+-- §12.3: the child's reader and writer threads, on real terminals; CI gates
+-- their allocation against bench/baseline/ghc-9.12.4.csv. Threaded, as the
+-- executable is.
+benchmark canopy-bench
+  import:           warnings, extensions
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   bench
+  main-is:          Main.hs
+  other-modules:    Bench.Canopy.Child
+  ghc-options:      -O2 -threaded -with-rtsopts=-T
+  build-depends:
+    , base ^>=4.21.2.0
+    , bytestring ^>=0.12
+    , canopy
+    , canopy-prelude
+    , effectful-core ^>=2.7.1
+    , stm ^>=2.5
+    , tasty-bench ^>=0.5.1
+    , tendril
+
+  mixins:
+    base hiding (Prelude),
+    canopy-prelude (Canopy.Prelude as Prelude)
+
+  default-language: GHC2024
+
+-- §11.4: an echo REPL framed by OSC 133, for the real PTY path in tests and
+-- benchmarks, with no language installed.
+executable canopy-fake-repl
+  import:           warnings, extensions
+  main-is:          Main.hs
+  hs-source-dirs:   fake-repl
+  build-depends:
+    , base ^>=4.21.2.0
+    , bytestring ^>=0.12
+    , canopy-prelude
     , unix ^>=2.8
 
   mixins:

@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.2). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.3). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -519,7 +519,8 @@ budgets met, or each miss recorded (§13).
 ### M3.3 Child effect and fake REPL
 
 - `Child` effect (`Send`, `SendUnechoed`, `Submit`); `runChildPty`, `runChildScripted` (§6.3). A
-  reader and a writer thread for each child: no write on the owner's thread (D28).
+  reader and two writer threads (terminal, side channel) for each child: no write on the owner's
+  thread (D28).
 - `canopy-fake-repl` test executable: echo REPL emitting OSC 133, reading its inputs from the
   terminal or, with a flag, from fd 3 (§11.4).
 - Tests: real PTY path against the fake REPL; a submission larger than the PTY's buffer, sent
@@ -536,6 +537,24 @@ budgets met, or each miss recorded (§13).
   - `close`'s second of grace makes the test that kills a child ignoring the hang-up take a
     second. Leave it unless `canopy-test` grows slow; a shorter grace would need an export the
     tests alone use.
+- `Canopy.Child` holds the effect and both interpreters; its plain values are `Canopy.Child.Model`,
+  the one module of the child the core may import (a lint rule with fixtures, D49). `Spawn`
+  returns `Either SpawnError ChildId` and takes a `Launch` (which `Canopy.Child.Pty`'s `spawn`
+  now takes too, with the size, in place of M3.2's `Spawn`). `runChildPty` hands `ChildEvent`s
+  (`Output`, `TermiosChanged`, `Failed`, `Ended`) to a sink called only from each child's reader
+  and writer; `runChildScripted` plays `Script`s of `Step`s and fails with a `ScriptError` on
+  anything it did not expect. `Signal` waits for a use (M3.11). The fake REPL reads lines, or
+  frames with `--channel`; `flood N` and `exit N` drive the tests. The deadlock test sends 1 MB
+  while the child floods 20,000 lines into a queue of one event, and the sends must return
+  within two seconds.
+- The measurements: a key's echo cost 16 KB, most of it `fdRead`'s pinned 4 KiB and the
+  `IOException` built for the `EAGAIN` before each wait. Reads now go through a shim
+  (`canopy_pty_read`, unsafe) into a buffer the PTY keeps: 4.8 KB a key, and 1 MiB of output
+  5.5 MB from 11 MB. A settings read is 1.5 µs and 600 bytes, so it stays once a read. The
+  output benchmark's allocation follows the kernel's reads and moved by up to 10%, so it is
+  reported and not gated (DESIGN.md §12.3).
+- Found on the way, for M3.8: under load, text sent with `SendUnechoed` was echoed. The line
+  discipline reads a write after it returns, and the restore came first (§14.2). **Done.**
 
 ### M3.4 App core and shell
 
@@ -588,7 +607,9 @@ budgets met, or each miss recorded (§13).
   a one-time notice.
 - A `CookedChild` submission with a line over 4095 bytes is refused with a notice; a test shows the
   line discipline cutting one that is sent anyway (§7.4).
-- Resolves §14.2's open check on changing the echo from the master around the write.
+- Resolves §14.2's open check on changing the echo from the master around the write. M3.3 saw
+  the restore beat the line discipline under load, so the write must wait until the text is read
+  before the echo is put back, or the echo must stay off by another means.
 
 ### M3.9 Setup, python and ghci profiles
 
@@ -609,8 +630,11 @@ budgets met, or each miss recorded (§13).
 
 ### M3.11 Interrupts, exit, resize
 
-- Ctrl-C → `VINTR` when busy / clear input when editing; Ctrl-D → `VEOF` on empty input (§6.2).
+- Ctrl-C → `Interrupt` when busy (M3.3) / clear input when editing; Ctrl-D → `VEOF` on empty input (§6.2).
 - `Exited` with restart offered, transcript kept. Host resize propagated to child and child terminal.
+- Decide whether a child's exit closes its terminal: a background process holding the slave
+  delays the hang-up, and with it M3.3's `Ended`. A restart or a stop needs an operation that
+  closes a child (M3.3 left `Signal` out). `Interrupt` echoes no `^C`: decide whether to show one.
 
 ### M3.12 Passthrough
 

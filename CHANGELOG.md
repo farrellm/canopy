@@ -48,6 +48,78 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- The child as an effect (M3.3, DESIGN.md §6.3, D28, D49): `Canopy.Child`'s `Child` (`spawn`,
+  `send`, `sendUnechoed`, `submit`, `resize`), its plain values in `Canopy.Child.Model`
+  (`Launch`, `ChildId`, `SpawnError`, `ChildEvent`, `Termios`). `runChildPty` gives each child a
+  reader, which hands each read to a sink with the terminal's settings when they changed, and a
+  writer, which takes the writes from a queue in order, so no write is on the caller's thread and
+  `sendUnechoed` is never interleaved with another; the sink is called only from those threads.
+  `runChildScripted` plays scripts of output in reply to what it expects, and fails on anything
+  else. `canopy-fake-repl`, an echo REPL framed by OSC 133 that reads lines or, with `--channel`,
+  frames from fd 3, drives the real PTY path in `canopy-test`; a 1 MB send while the child floods
+  a queue of one event does not deadlock. `Canopy.Child.Pty`'s `spawn` and `withPty` take a
+  `Launch` and a size in place of `Spawn`, and gain `writeUnechoed`. A lint rule grants the pure
+  core `Canopy.Child.Model` (fixtures `ChildModelFromEvent`, allowed, and `ChildEffectFromUpdate`,
+  reported). The library gains `containers`, `effectful-th` and `stm`.
+- `canopy-bench` (M3.3, DESIGN.md §12.3), gated in CI's step 8 for its `Child` group: a key's echo
+  cost 16 KB, most of it unix's `fdRead`, a fresh pinned 4 KiB a read and an `IOException` for the
+  `EAGAIN` before each wait. `readSome` now reads through a shim (`canopy_pty_read`) into a buffer
+  the PTY keeps and gets the errno as a value: 4.8 KB a key, 26–33 µs from 48, and 1 MiB of output
+  5.5 MB from 11 MB, 17 ms from 27. A settings read is 1.5 µs and 600 bytes, so it stays once a
+  read. The output benchmark allocates by the kernel's reads, and is reported, not gated.
+- `Termios`'s fields are strict (DESIGN.md §12.3), so settings kept or queued do not hold the
+  `termios` they were read from: 2.5% less allocated a key. The baseline is regenerated, since the
+  `termios` benchmark, which looks at one field, now pays for all six (800 bytes from 600).
+- DESIGN.md §14.2: under load, text sent with `sendUnechoed` was echoed, since the line discipline
+  reads a write after it returns and the restore came first; M3.8 must wait for the read. No
+  regression number: M3.8 owns the fix, and M3.3's test checks only what follows.
+- Fixed in M3.3's review (DESIGN.md §6.3): the reader said `Ended` before the child was forgotten
+  and its writer stopped, so a write queued in between was taken, and its failure (`NoChannel`, or
+  a write cut off by the hang-up) came after the child's last event. The reader now forgets the
+  child and stops its writer before it closes the terminal, so the writer no longer drops
+  `EBADF` as the sign of a closing terminal (regression 96).
+- Fixed in M3.3's review (DESIGN.md §7.4, §14.2): `writeUnechoed` put `ECHO` back after its write
+  even when the child had cleared it meanwhile, so a password typed next was shown. It now leaves
+  the settings alone when `ICANON`, `ISIG`, `ECHO` or `ECHONL` is not as the write set it
+  (regression 97). A child that clears only `ECHO`, as python's `getpass` does, is not told apart;
+  that stays open for M3.8.
+- Fixed in M3.3's review (DESIGN.md §6.3): the settings an unechoed write makes were reported as the
+  child's when it wrote meanwhile, and not corrected until its next output, so a submission looked
+  like a password prompt. `termios` now gives the child's own echo during the write (regression 98).
+- Fixed in M3.3's review (DESIGN.md §6.3): a child whose terminal had hung up was forgotten before
+  it was closed, so `runChildPty` could return with it still running, and call the sink with its
+  `Ended` after. It now waits for such a child too (regression 99).
+- Fixed in M3.3's review (DESIGN.md §6.3, D28): one writer thread served a child's terminal and its
+  side channel in order, so Ctrl-C waited behind a submission larger than the pipe holds and never
+  reached a child that was not reading it. Each now has a writer and a queue of its own; order holds
+  within each, not between them (regression 100).
+- Fixed in M3.3's review (DESIGN.md §6.3): a second exception while `runChildPty` waited for its
+  children to exit ended the wait, leaving a child that ignores the hang-up running. The wait is now
+  uninterruptible; the grace and the kill bound it (regression 101). A child whose terminal hung up
+  just as the interpreter stopped could also have its grace cut short, since its reader was stopped
+  first; the reader is now stopped only once the child has exited. That race has no test.
+- Fixed in M3.3's review (DESIGN.md §6.2, §6.3, D28): Ctrl-C was a byte at the end of what was sent to
+  the terminal, so it never reached a child with more than about 4 KB it was not reading.
+  `Canopy.Child` gains `interrupt`, which drops what the child has not read and sends `SIGINT` to the
+  foreground process group through the master (`TIOCSIG`), or the byte to a child that reads keys
+  itself (regression 102). `Canopy.Child.Pty` gains `sendInterrupt` and `writeUntil`, and
+  `writeUnechoed` takes what cuts it short. No `^C` is echoed.
+- Fixed in M3.3's review (DESIGN.md §6.3): a sink that threw on a writer's event ended that writer
+  alone, and what was sent to it after was lost, with no event to say so. The child is now closed, as
+  it is when the sink throws in the reader (regression 103).
+- Fixed in M3.3's review (DESIGN.md §6.2): `interrupt` left output that Ctrl-S had stopped stopped,
+  which the interrupt character restarts, so the child was signalled and then blocked on its next
+  write. The shim now types the start character first when `IXON` is on (regression 104).
+- Fixed in M3.3's review (DESIGN.md §6.2): `interrupt` could cut a bracketed paste short and leave a
+  child that reads keys itself inside it, where the interrupt's byte, and every later one, was text.
+  The paste is now closed before the byte (`Canopy.Child.Paste`, regression 105).
+- Fixed in M3.3's review (DESIGN.md §6.2): a bracketed paste's marker split between two writes to the
+  terminal was missed, so an interrupt did not close a paste so begun, or closed one that had ended
+  (regression 106).
+- Fixed in M3.3's review (DESIGN.md §6.2): an interrupt of a terminal with `NOFLSH`, which keeps its
+  input over the signal, left the paste it cut short open, so what was sent after was more of its
+  text. The shim says whether the input was kept, and the paste is then closed (regression 107).
+
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
   `SETSID` (the child leads a session whose controlling terminal is the slave), every signal at
