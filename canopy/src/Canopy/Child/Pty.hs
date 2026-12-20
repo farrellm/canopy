@@ -310,19 +310,24 @@ writeUntil p stop bytes = do
 -- character itself would wait behind that input. Otherwise the child reads
 -- keys itself (a line editor), and is sent the byte Ctrl-C types, cut short
 -- as 'writeUntil' is. If the writes before it left a bracketed paste open,
--- the paste is closed first, or the byte would be more of its text. Throws
--- @EBADF@ once 'close' has begun.
+-- the paste is closed first, or the byte would be more of its text; it is
+-- closed after a signal too, if the terminal kept the input (@NOFLSH@).
+-- Throws @EBADF@ once 'close' has begun.
 sendInterrupt :: Pty -> STM () -> IO ()
 sendInterrupt p stop =
   usingOpen "sendInterrupt" p.fds (Ffi.interrupt p.master) >>= \case
     -- What closes a paste may be among the input discarded, and the signal
     -- ends the child's reading of it.
-    Right True -> writeIORef p.paste noPaste
-    Right False -> do
-      owed <- (.owed) <$> readIORef p.paste
-      n <- writeFd "sendInterrupt" p.fds p.master stop (owed <> "\x03")
-      writeIORef p.paste noPaste {owed = BS.drop n owed}
+    Right Ffi.Discarded -> writeIORef p.paste noPaste
+    -- The child has the cut paste still to read.
+    Right Ffi.Kept -> closePasteThen ""
+    Right Ffi.NoSignal -> closePasteThen "\x03"
     Left e -> throwIO (errnoToIOError "Canopy.Child.Pty.sendInterrupt" e Nothing Nothing)
+  where
+    closePasteThen key = do
+      owed <- (.owed) <$> readIORef p.paste
+      n <- writeFd "sendInterrupt" p.fds p.master stop (owed <> key)
+      writeIORef p.paste noPaste {owed = BS.drop n owed}
 
 -- | Write all the bytes to the terminal with @ECHO@ cleared and @ECHONL@
 -- set, and put both back as they were after (§7.4): a cooked child reads

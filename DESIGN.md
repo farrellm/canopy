@@ -2201,7 +2201,8 @@ if so types the rest of a marker cut in two, then `ESC[201~`, before the `0x03` 
 A marker may be split between two writes, which are one stream to the child (regression 106).
 Keeping the paste whole instead would put the interrupt back behind input the child is not reading.
 Where the interrupt is a signal nothing is typed: the signal ends the child's reading, and the paste
-was discarded with the rest of its input.
+was discarded with the rest of its input. Where that input was kept (`NOFLSH`, or a flush that
+failed), the paste is closed after the signal (regression 107).
 
 Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`.
 

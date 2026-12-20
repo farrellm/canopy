@@ -9,6 +9,7 @@ module Canopy.Ffi.Pty
     spawn,
     setSize,
     kill,
+    Interrupted (..),
     interrupt,
     ReadBuffer,
     newReadBuffer,
@@ -131,14 +132,26 @@ setSize (Fd fd) (rows, cols, xpixel, ypixel) = toErrno <$> c_set_size fd rows co
 kill :: Fd -> CInt -> IO (Maybe Errno)
 kill (Fd fd) sig = toErrno <$> c_kill fd sig
 
--- | Discard the input the child has not read and send @SIGINT@ to the
--- terminal's foreground process group, through its master. 'False', with
--- nothing done, if the terminal makes no signal of its interrupt character;
--- the errno when that fails.
-interrupt :: Fd -> IO (Either Errno Bool)
+-- | What an 'interrupt' did.
+data Interrupted
+  = -- | nothing: the terminal makes no signal of its interrupt character
+    NoSignal
+  | -- | sent the signal, and discarded the input the child had not read
+    Discarded
+  | -- | sent the signal, and kept that input (@NOFLSH@, or a failed flush)
+    Kept
+
+-- | Discard the input the child has not read, unless the terminal keeps it,
+-- and send @SIGINT@ to the terminal's foreground process group, through its
+-- master. The errno when that fails.
+interrupt :: Fd -> IO (Either Errno Interrupted)
 interrupt (Fd fd) = do
   r <- c_interrupt fd
-  pure $ if r < 0 then Left (Errno (negate r)) else Right (r /= 0)
+  pure $ case r of
+    0 -> Right NoSignal
+    1 -> Right Discarded
+    _ | r < 0 -> Left (Errno (negate r))
+    _ -> Right Kept
 
 -- | Memory a read goes into before its bytes are copied out, kept for many
 -- reads: a fresh buffer of the most a read may get would be a large pinned

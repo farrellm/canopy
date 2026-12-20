@@ -76,6 +76,7 @@ int canopy_pty_interrupt(int fd) {
   if (!(t.c_lflag & ISIG) || t.c_cc[VINTR] == _POSIX_VDISABLE) {
     return 0;
   }
+  int discarded = 0;
   if (!(t.c_lflag & NOFLSH)) {
     /* What is on its way to the line discipline, then what it holds. Only a
      * flush of the slave reaches the latter, so it is opened for that alone.
@@ -84,7 +85,7 @@ int canopy_pty_interrupt(int fd) {
     tcflush(fd, TCOFLUSH);
     int slave = ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (slave != -1) {
-      tcflush(slave, TCIFLUSH);
+      discarded = tcflush(slave, TCIFLUSH) == 0;
       close(slave);
     }
   }
@@ -96,7 +97,10 @@ int canopy_pty_interrupt(int fd) {
     ssize_t n = write(fd, &t.c_cc[VSTART], 1);
     (void)n;
   }
-  return ioctl(fd, TIOCSIG, SIGINT) == 0 ? 1 : -errno;
+  if (ioctl(fd, TIOCSIG, SIGINT) != 0) {
+    return -errno;
+  }
+  return discarded ? 1 : 2;
 }
 
 long canopy_pty_read(int fd, uint8_t *buf, size_t len) {

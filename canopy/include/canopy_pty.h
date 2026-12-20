@@ -49,7 +49,8 @@ int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, u
  * behind input the child is not reading, once that holds its 4 KiB. The
  * output is kept, and nothing is echoed.
  *
- * 1 when done; 0, with nothing done, when the terminal makes no signal of
+ * 1 when done; 2 when the signal was sent but the input kept (NOFLSH set,
+ * or the flush failed); 0, with nothing done, when the terminal makes no signal of
  * the character (ISIG off, or VINTR disabled); or minus the errno. Never
  * waits for the child, whatever it has left unread or unwritten. */
 int canopy_pty_interrupt(int fd);

@@ -275,6 +275,19 @@ pty =
         liftIO $ do
           assertBool "the paste is closed before the interrupt" ("x^[[201~^C" `BS.isSuffixOf` out)
           assertBool "the paste was cut short" (BS.count 0x78 out < 1_000_000),
+    -- Regression 107 (DESIGN.md §6.2): a terminal with NOFLSH keeps its input
+    -- over the signal, so the paste cut short stayed open, and what was sent
+    -- after was more of its text.
+    testCase "regression 107: an interrupt that keeps the input closes the paste it cut short" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "stty -icanon -echo noflsh; trap 'echo caught' INT; echo up; sleep 20; exec cat -v"])
+        _ <- liftIO (outputUntil q cid "up\r\n")
+        send cid ("\ESC[200~" <> BS.replicate 1_000_000 0x78 <> "\ESC[201~")
+        liftIO (threadDelay 200_000)
+        interrupt cid
+        send cid "after"
+        out <- liftIO (outputUntil q cid "after")
+        liftIO $ assertBool (show (BS.takeEnd 40 out)) ("x^[[201~after" `BS.isSuffixOf` out),
     -- Regression 103 (DESIGN.md §6.3): a sink that threw on a writer's event
     -- ended the writer alone, and what was sent to it after was lost with no
     -- event to say so.
