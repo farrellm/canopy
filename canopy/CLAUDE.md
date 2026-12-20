@@ -3,12 +3,22 @@
 The application (`DESIGN.md` §6–§9): the library `Canopy.*`, the `canopy` executable, `canopy-test`,
 and `canopy-e2e`, which runs nightly against real REPLs and is empty until M3. The pure core
 (`Canopy.App.{Model,Update,Event,Command,View}`) may not import the IO subsystems (§2.6 rule 4), and
-of `Ghostty.Effectful.**` it sees only the plain-value modules (rule 2, D25). `canopy` still prints
-each component's version, M0's check that every package edge is wired. The C0 vocabulary is in:
-`Canopy.Units` (spaces and positions) and `Canopy.Optics`. The library and `canopy-test` compile
-with `effectful-plugin`, so `use #count` needs no type. `zoomMaybe`'s action sees only its target,
-so it names nothing; `zoomMaybe'`'s may change the whole state, so it takes the state's type as a
-required argument and names each operation's state (D48).
+of `Ghostty.Effectful.**` it sees only the plain-value modules (rule 2, D25). `canopy --version`
+still prints each component's version, M0's check that every package edge is wired. The C0
+vocabulary is in: `Canopy.Units` (spaces and positions) and `Canopy.Optics`. The library and
+`canopy-test` compile with `effectful-plugin`, so `use #count` needs no type. `zoomMaybe`'s action
+sees only its target, so it names nothing (D48).
+
+- **The app core is `update :: Event -> Model -> (Model, [Command])`** (§1.4, §6.4, M3.4), total
+  over every event, terminal event and editor request: `Canopy.App.Update` has no `_ ->` or bare
+  variable alternative, which `lint/check-wildcards.py` checks. Name every constructor. It steps
+  tendril's `step` and turns each `Request` into a `Command`. The model holds no handle; the
+  child's terminal emulator is `Canopy.App.Interpret`'s (D25).
+- **The loop is `Canopy.App.Run.eventLoop`**, whose row has neither `IOE` nor `Concurrent` (§4.6):
+  keep it so. It reads and draws through `Canopy.App.Host`'s `Host` (D50); a command reports what
+  it found by returning events, never by writing to the queue the loop drains, which could block
+  the owner. `runHostScripted` with `runChildScripted` runs a whole session in a test
+  (`Test.Canopy.App.Run`).
 
 - **The child's PTY is `Canopy.Child.Pty`** (§6.2, M3.2), over the C shim in `cbits/canopy_pty.c`
   and `include/canopy_pty.h`; `Canopy.Ffi.Pty` is the only module that marshals its pointers

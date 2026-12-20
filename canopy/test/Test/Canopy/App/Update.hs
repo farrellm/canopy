@@ -1,0 +1,158 @@
+-- | The core as a pure function (DESIGN.md §11.4): 'update' on hand-written
+-- event sequences, with no terminal and no thread.
+module Test.Canopy.App.Update
+  ( tests,
+    testSettings,
+    testLaunch,
+    testSize,
+    promptStart,
+    keys,
+    enter,
+  )
+where
+
+import Canopy.App.Command (Command (..))
+import Canopy.App.Event (Event (..))
+import Canopy.App.Model
+import Canopy.App.Update (update)
+import Canopy.App.View (live)
+import Canopy.Child.Model (ChildEvent (..), ChildId (..), Launch (..), SpawnError (..), Termios (..))
+import Ghostty.Effectful.Event (PromptKind (..), PromptMark (..), PromptStep (..), TerminalEvent (..))
+import Ghostty.Effectful.Point (Point (..))
+import System.Exit (ExitCode (..))
+import System.Posix.Process qualified as Process
+import Tendril.Editor (HistoryQuery (..), defaultPlugins, millis)
+import Tendril.Editor.View (defaultTheme)
+import Tendril.Keymap (Key (..), key, withCtrl)
+import Tendril.Term.Input (InputEvent (..), Size (..), keyEvent)
+import Tendril.Text.Width (WidthMode (..))
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
+
+tests :: TestTree
+tests =
+  testGroup
+    "Canopy.App.Update"
+    [ testCase "the session starts by spawning the child at the host's size" $
+        snd (initialModel testSettings testSize) @?= [SpawnChild testLaunch testSize],
+      testCase "a started child is ready at its first prompt" $ do
+        let (m, cs) = run [Spawned (Right c0), FromChild (Output c0 "\ESC]133;A\a> ")]
+        cs @?= [FeedTerminal c0 "\ESC]133;A\a> "]
+        m.child @?= Starting (Started c0)
+        let (m', _) = continue m [Fed c0 [promptStart]]
+        m'.child @?= Ready (PromptInfo c0),
+      testCase "Enter at a prompt sends the input and the child is busy" $ do
+        let (m, cs) = run (atPrompt <> keys "1+1" <> [enter])
+        filter isSend cs @?= [SendChild c0 "1+1\n"]
+        assertBool "the input is committed" (any isCommit cs)
+        m.child @?= Busy (Submission c0 "1+1") TypeAhead
+        let (m', _) = continue m [Fed c0 [promptStart]]
+        m'.child @?= Ready (PromptInfo c0),
+      testCase "an input submitted while the child is busy waits for its prompt" $ do
+        let (m, cs) = run (atPrompt <> keys "a" <> [enter] <> keys "b" <> [enter])
+        filter isSend cs @?= [SendChild c0 "a\n"]
+        m.queued @?= fromList ["b"]
+        let (m', cs') = continue m [Fed c0 [promptStart]]
+        cs' @?= [SendChild c0 "b\n"]
+        m'.child @?= Busy (Submission c0 "b") TypeAhead
+        m'.queued @?= mempty,
+      testCase "an input submitted before the first prompt waits for it" $ do
+        let (m, cs) = run ([Spawned (Right c0)] <> keys "x" <> [enter])
+        filter isSend cs @?= []
+        let (_, cs') = continue m [Fed c0 [promptStart]]
+        cs' @?= [SendChild c0 "x\n"],
+      testCase "the child's terminal's replies go back to it" $ do
+        let (_, cs) = run (atPrompt <> [Fed c0 [WritePty "\ESC[?62c", Bell]])
+        cs @?= [SendChild c0 "\ESC[?62c"],
+      testCase "a prompt's other marks change nothing" $ do
+        let (m, cs) = run (atPrompt <> keys "y" <> [enter, Fed c0 [mark InputStart, mark (OutputStart ""), mark (CommandEnd (Just 0) "")]])
+        filter isSend cs @?= [SendChild c0 "y\n"]
+        m.child @?= Busy (Submission c0 "y") TypeAhead,
+      testCase "C-c interrupts a busy child and drops what was queued" $ do
+        let (m, cs) = run (atPrompt <> keys "a" <> [enter] <> keys "b" <> [enter, ctrl 'c'])
+        assertBool "interrupted" (InterruptChild c0 `elem` cs)
+        m.queued @?= mempty,
+      testCase "C-c at a prompt clears the input and leaves the child alone" $ do
+        let (m, cs) = run (atPrompt <> keys "abc" <> [ctrl 'c'])
+        assertBool "not interrupted" (InterruptChild c0 `notElem` cs)
+        m.child @?= Ready (PromptInfo c0),
+      testCase "C-d on an empty input sends the child's end-of-file character" $ do
+        let (_, cs) = run (atPrompt <> [FromChild (TermiosChanged c0 cooked), ctrl 'd'])
+        cs @?= [SendChild c0 "\EOT"],
+      testCase "a host resize resizes the child" $ do
+        let sz = Size 100 30 0 0
+            (m, cs) = run (atPrompt <> [HostResized sz])
+        cs @?= [ResizeChild c0 sz]
+        m.hostSize @?= sz
+        snd (continue m [HostInput (millis 9) (Resize sz)]) @?= [],
+      testCase "Up on an empty input asks the history" $ do
+        let (_, cs) = run (atPrompt <> [HostInput (millis 9) (Key (keyEvent (key ArrowUp)))])
+        case cs of
+          [AskHistory q] -> q.skip @?= 0
+          other -> assertFailure ("asked " <> show other),
+      testCase "a child's exit ends the session" $ do
+        let st = Just (Process.Exited (ExitFailure 3))
+            (m, _) = run (atPrompt <> [FromChild (Ended c0 st)])
+        m.child @?= Exited (ExitedWith st)
+        assertBool "done" m.done
+        live m @?= Nothing,
+      testCase "a child that cannot start ends the session, saying why" $ do
+        let e = SpawnError {program = "nope", directory = "/", errno = 2, reason = "No such file or directory"}
+            (m, cs) = run [Spawned (Left e)]
+        m.child @?= Exited (NeverStarted e)
+        assertBool "done" m.done
+        assertBool "said why" (any isCommit cs),
+      testCase "an old child's events are dropped" $ do
+        let (m, cs) = run (atPrompt <> [FromChild (Output (ChildId 7) "x"), FromChild (Ended (ChildId 7) Nothing)])
+        cs @?= []
+        m.child @?= Ready (PromptInfo c0),
+      testCase "the host going away ends the session" $
+        assertDone (fst (run [HostGone]))
+    ]
+  where
+    c0 = ChildId 0
+    atPrompt = [Spawned (Right c0), Fed c0 [promptStart]]
+    isSend = \case
+      SendChild _ _ -> True
+      _ -> False
+    isCommit = \case
+      CommitDocs _ -> True
+      _ -> False
+    mark s = SemanticPrompt (PromptMark s (Point 0 0))
+    ctrl ch = HostInput (millis 9) (Key (keyEvent (withCtrl (key (Char ch)))))
+    cooked = Termios {canonical = True, echo = True, echoNewline = False, signals = True, interrupt = Just 3, endOfFile = Just 4}
+
+assertDone :: Model -> Assertion
+assertDone m = assertBool "done" m.done
+
+-- | The model after events from the start, and the commands they made.
+run :: [Event] -> (Model, [Command])
+run = continue (fst (initialModel testSettings testSize))
+
+-- | The model after more events, and the commands they made.
+continue :: Model -> [Event] -> (Model, [Command])
+continue m0 = foldl' (\(m, cs) e -> second (cs <>) (update e m)) (m0, [])
+
+-- | A session's settings, for tests.
+testSettings :: Settings
+testSettings = Settings {launch = testLaunch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Clusters}
+
+-- | The child a test session runs.
+testLaunch :: Launch
+testLaunch = Launch {program = "canopy-fake-repl", arguments = [], environment = [], directory = "/", sideChannel = False}
+
+-- | The host's size in a test session.
+testSize :: Size
+testSize = Size 80 24 0 0
+
+-- | A primary prompt's start, as the child's terminal reports it.
+promptStart :: TerminalEvent
+promptStart = SemanticPrompt (PromptMark (PromptStart PrimaryPrompt) (Point 0 0))
+
+-- | A text typed a character at a time.
+keys :: Text -> [Event]
+keys = map (HostInput (millis 1) . Key . keyEvent . key . Char) . toString
+
+-- | Enter pressed.
+enter :: Event
+enter = HostInput (millis 2) (Key (keyEvent (key Enter)))

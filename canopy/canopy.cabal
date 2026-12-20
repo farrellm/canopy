@@ -33,10 +33,19 @@ library
   import:           warnings, extensions
   exposed-modules:
     Canopy
+    Canopy.App.Command
+    Canopy.App.Event
+    Canopy.App.Host
+    Canopy.App.Interpret
+    Canopy.App.Model
+    Canopy.App.Run
+    Canopy.App.Update
+    Canopy.App.View
     Canopy.Child
     Canopy.Child.Model
     Canopy.Child.Paste
     Canopy.Child.Pty
+    Canopy.Cli
     Canopy.Ffi.Pty
     Canopy.Optics
     Canopy.Units
@@ -57,6 +66,7 @@ library
     , bytestring ^>=0.12
     , canopy-prelude
     , containers ^>=0.7
+    , directory ^>=1.3
     , effectful-core ^>=2.7.1
     , effectful-plugin ^>=2.2
     , effectful-th ^>=1.0.0.4
@@ -86,7 +96,6 @@ executable canopy
     , base ^>=4.21.2.0
     , canopy
     , canopy-prelude
-    , effectful-core ^>=2.7.1
 
   mixins:
     base hiding (Prelude),
@@ -108,6 +117,8 @@ test-suite canopy-test
   build-tool-depends: canopy:canopy-fake-repl
   other-modules:
     Test.Canopy
+    Test.Canopy.App.Run
+    Test.Canopy.App.Update
     Test.Canopy.Child
     Test.Canopy.Child.Paste
     Test.Canopy.Child.Pty
@@ -122,6 +133,7 @@ test-suite canopy-test
     , directory ^>=1.3
     , effectful-core ^>=2.7.1
     , effectful-plugin ^>=2.2
+    , ghostty-effectful
     , optics ^>=0.4.2
     , stm ^>=2.5
     , tasty ^>=1.5

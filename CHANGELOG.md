@@ -48,6 +48,17 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- The app core and shell (M3.4, DESIGN.md §1.4, §6.4, D50): `Canopy.App.Event`, `.Command`,
+  `.Model` (`ChildState` with `InputFocus`), `.Update` and a first `.View` (the editor's live
+  region); `Canopy.App.Host`, the loop's host terminal as an effect, on a terminal or scripted;
+  `Canopy.App.Interpret`, which carries out commands against the child's terminal emulator;
+  `Canopy.App.Run`, the event loop (no `IOE`, no `Concurrent`) and the session's feeders on one
+  bounded queue; and `Canopy.Cli`, so `canopy PROGRAM ARGS…` runs a REPL and exits as it did
+  (`--version` keeps M0's line). A child is at a prompt at OSC 133's `A` until M3.5's framing;
+  inputs submitted meanwhile are queued. `lint/check-wildcards.py` rejects a catch-all alternative
+  in `Canopy.App.Update` (§10.4), with fixtures, and CI runs it; `Canopy.App.Host` joins §2.6 rule
+  4 (fixtures `HostFromUpdate`, `HostFromInterpret`). `Canopy.Optics` loses `zoomMaybe'`, which
+  nothing needed (D48).
 - The child as an effect (M3.3, DESIGN.md §6.3, D28, D49): `Canopy.Child`'s `Child` (`spawn`,
   `send`, `sendUnechoed`, `submit`, `resize`), its plain values in `Canopy.Child.Model`
   (`Launch`, `ChildId`, `SpawnError`, `ChildEvent`, `Termios`). `runChildPty` gives each child a

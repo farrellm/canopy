@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.3). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.4). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -565,6 +565,25 @@ budgets met, or each miss recorded (§13).
 - hlint rule: no wildcard `_ ->` in `Canopy.App.Update` (§10.4), with fixtures. (§2.6's rules 2 and
   4 for the core and the view, and their fixtures, landed with D25.)
 - Test: `update` on hand-written event sequences.
+- `update` is total over `Event`, the terminal's events and the editor's requests: it steps
+  tendril's `step` (answering `WantValidity` itself) and turns each request into a `Command`
+  (`AskHistory`, `AskCompletions`, `AskHint`, `Remember`, `CommitDocs` of the submitted input).
+  `ChildState` has `Starting` (spawning, or started), `Ready`, `Busy` with its `InputFocus` (always
+  `TypeAhead` until M3.7) and `Exited`; `Querying` and `Paging` come with M5.5 and M3.12. Until
+  M3.5's framing a child is at a prompt at OSC 133's primary `A`, an input is its text and a line
+  feed on the terminal, and one submitted while the child is not at a prompt is queued and sent at
+  the next. The terminal's replies (`WritePty`) go back to the child; C-c interrupts a busy child
+  and drops the queue; C-d on an empty input sends the child's `VEOF`; the child's exit ends the
+  session, and canopy exits as the child did (127 if it never started).
+- The loop reads and draws through a `Host` effect (`Canopy.App.Host`, D50), real over the bounded
+  queue and tendril's `Output`, scripted for tests; a command reports what it found as events,
+  which the loop steps before the next it read. `Test.Canopy.App.Run` runs a whole session through
+  the loop with a scripted host and child and a real libghostty terminal. The live region is the
+  editor alone until M3.6's view; the child's output is fed to its terminal and not yet drawn.
+- The wildcard rule is `lint/check-wildcards.py`, not hlint, which cannot match any alternative of
+  any case (§10.4). `zoomMaybe'` went: `update` is a pure function, and nothing zooms (D48).
+  Checked by hand on a pseudo-terminal against the fake REPL: an input, the next prompt, C-d and
+  the exit status; and a program that does not exist. **Done.**
 
 ### M3.5 Profiles and OSC 133 framing
 

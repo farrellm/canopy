@@ -1,10 +1,8 @@
--- | The @canopy@ executable. Until M3 it prints its components' versions.
+-- | The @canopy@ executable: "Canopy.Cli" alone, since lint trusts no
+-- @Main@ with anything (DESIGN.md §2.6).
 module Main (main) where
 
-import Canopy (components)
-import Effectful (runEff)
+import Canopy.Cli qualified
 
 main :: IO ()
-main = do
-  cs <- runEff components
-  for_ cs $ \(name, v) -> putTextLn (name <> " " <> v)
+main = Canopy.Cli.main

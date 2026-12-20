@@ -44,9 +44,10 @@
     #    so "everywhere else" is spelled out; a new top-level Canopy.* subtree
     #    that needs one of them is added here. The core may import
     #    TreeSitter.Tree, .Node and .Query, which are pure (§5B.2), and
-    #    Canopy.Child.Model, below.
+    #    Canopy.Child.Model, below. Canopy.App.Host is the loop's host
+    #    terminal, an effect the shell's modules use.
     - name: [Canopy.Child.**, Canopy.Lsp.Transport, Canopy.Syntax.GrammarStore,
-             TreeSitter.Parse, Effectful.Concurrent.**]
+             TreeSitter.Parse, Effectful.Concurrent.**, Canopy.App.Host]
       within: [Canopy, Canopy.App.Run, Canopy.App.Interpret,
                Canopy.Child.**, Canopy.Cli, Canopy.Config.**, Canopy.Intel.**,
                Canopy.Lsp.**, Canopy.Optics, Canopy.Profile.**, Canopy.Serve,

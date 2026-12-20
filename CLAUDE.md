@@ -2,7 +2,7 @@
 
 A language-agnostic REPL frontend for the terminal: a terminal emulator (libghostty-vt) with one pane,
 a line editor, tree-sitter and LSP. **M0 (infrastructure), M1 (the ghostty bindings) and M2 (tendril, with
-`tendril-demo`) are built; M3 (canopy itself) is under way (M3.1–M3.3)** (`PLAN.md`). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code. Where the
+`tendril-demo`) are built; M3 (canopy itself) is under way (M3.1–M3.4)** (`PLAN.md`). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code. Where the
 two disagree, the design is the intent and the code is behind. Conventions are cassini's
 (`../cassini`) on purpose (§2, D10).
 
@@ -20,7 +20,7 @@ two disagree, the design is the intent and the code is behind. Conventions are c
 | :--- | :--- |
 | `cabal.project` | Lists the seven packages. |
 | `.ormolu` | ormolu's fixities and re-exports (§2.5). Copied from cassini. Not style config. |
-| `.hlint.yaml`, `lint/` | §2.6's layering rules, their fixtures, and `lint/check-layering.sh`. |
+| `.hlint.yaml`, `lint/` | §2.6's layering rules, their fixtures, and `lint/check-layering.sh`; `lint/check-wildcards.py`, no catch-all alternative in `Canopy.App.Update` (§10.4). |
 | `scripts/` | `build-libghostty.sh`, `vendor-tree-sitter.sh`, `gen-ts-shims.py`, `gen-unicode-tables.py`, `gen-ghostty-ffi.py`, `check-ghostty-coverage.py`, `check-ghostty-signatures.py`, `check-ghostty-safety.py`, `check-common-stanzas.sh`, `check-haddock.py`, `check-layout-rows.py`, `check-allocation.py`. |
 | `_deps/` | Gitignored output of `build-libghostty.sh` (the Zig, the release tarballs unpacked, and the built library) and of `gen-unicode-tables.py` (the pinned UCD files). |
 | `.github/workflows/ci.yml` | CI, §2.8 steps 1–8. |
@@ -75,7 +75,7 @@ root:
   `python3 scripts/check-ghostty-signatures.py` and `python3 scripts/check-ghostty-safety.py`
 - Doctest: `cabal repl --with-repl=doctest --repl-options=-Wno-missing-export-lists lib:<pkg>`, for
   `tendril`, `ghostty-effectful` and `tree-sitter-effectful`
-- Lint: `hlint --ignore-glob='lint/fixtures/**' .`, `lint/check-layering.sh`,
+- Lint: `hlint --ignore-glob='lint/fixtures/**' .`, `lint/check-layering.sh`, `python3 lint/check-wildcards.py`,
   `scripts/check-common-stanzas.sh` and `python3 scripts/check-layout-rows.py`
 - Format: `ormolu --mode check $(git ls-files '*.hs')`
 - Haddock: `cabal haddock all 2>&1 | python3 scripts/check-haddock.py`
