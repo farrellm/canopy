@@ -57,7 +57,7 @@ import Canopy.Child.Pty (Pty)
 import Canopy.Child.Pty qualified as Pty
 import Control.Concurrent (ThreadId, forkIOWithUnmask, killThread)
 import Control.Concurrent.STM (TQueue, newTQueueIO, readTQueue, stateTVar, writeTQueue)
-import Control.Exception (IOException, finally, mask_, onException, try)
+import Control.Exception (IOException, finally, mask_, onException, try, uninterruptibleMask_)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
 import Effectful (Dispatch (..), DispatchOf, Eff, Effect, IOE, raise, (:>))
@@ -237,18 +237,15 @@ writeSubmission sink cid pty bs = case Pty.channel pty of
   Nothing -> sink (Failed cid NoChannel)
   Just c -> Pty.writeChannel c (channelFrame bs)
 
--- | Stop every child's threads, then close every child at once, each
--- waiting its own grace. The reader of a child that is ending may be in that
--- grace already, and an exception there would cut it short, so it is stopped
--- only once the child has exited.
+-- | Stop every child's writers, then close every child at once, each waiting
+-- its own grace, and stop its reader once it has exited. Never before: a
+-- reader whose terminal has hung up may be in that grace already, or enter it
+-- at any moment, and an exception there would cut it short. Uninterruptible,
+-- so a second exception cannot leave a child running or its reader calling
+-- the sink; a child that outlives its grace is killed, so the wait is short.
 stopAll :: Children -> IO ()
-stopAll cs = do
-  (live, dying) <- atomically $ do
-    live <- readTVar cs.running
-    dying <- readTVar cs.ending
-    pure (Map.elems live, Map.elems dying)
-  for_ live (killThread . (.readerThread))
-  let rs = live <> dying
+stopAll cs = uninterruptibleMask_ $ do
+  rs <- atomically $ foldMap (fmap Map.elems . readTVar) [cs.running, cs.ending]
   for_ rs (traverse_ killThread . (.writerThreads))
   dones <- forM rs $ \r -> do
     done <- newEmptyMVar

@@ -2228,6 +2228,9 @@ open holds the hang-up, and with it `Ended`, back after the child exits; M3.11 d
 the child's exit closes the terminal. When the interpreter's scope ends, its children's threads
 stop, so the sink is not called after, and the children are closed together. That includes a child
 whose terminal has hung up but whose `Ended` is not yet said, which is given the rest of its grace.
+A reader is stopped only once its child has exited, since stopping it may cut that grace short; and
+the wait for the children is uninterruptible, so a second exception leaves none running (regression
+101). The grace and the kill after it bound the wait.
 A settings read during a `SendUnechoed` gives the child's own echo, not the write's, unless the
 child has changed its settings since: otherwise the write would look like a password prompt (§6.4).
 

@@ -25,12 +25,14 @@ import Canopy.Child.Model
     SpawnError (..),
     Termios (..),
   )
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, forkIOWithUnmask, killThread, threadDelay)
 import Control.Concurrent.STM (TBQueue, flushTBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
+import Control.Exception (finally)
 import Data.ByteString qualified as BS
 import Effectful (Eff, IOE, UnliftStrategy (..), runEff, runPureEff, withEffToIO, (:>))
 import Effectful.Error.Static (runErrorNoCallStack)
 import Effectful.State.Static.Local (modify, runState)
+import System.Directory (doesDirectoryExist)
 import System.Exit (ExitCode (..))
 import System.Posix.Process (ProcessStatus (..))
 import System.Posix.Signals (sigINT)
@@ -192,6 +194,28 @@ pty =
         submit cid (BS.replicate 200_000 0x78)
         send cid "\x03"
         liftIO (endOf q cid) >>= liftIO . (@?= Just (Terminated sigINT False)),
+    -- Regression 101 (DESIGN.md §6.3): a second exception, while the
+    -- interpreter waited for its children to exit, ended the wait, so
+    -- 'runChildPty' returned with a child that ignores the hang-up running.
+    testCase "regression 101: a second exception does not leave a child running" $ do
+      q <- newTBQueueIO 64
+      ended <- newEmptyMVar
+      runner <- forkIOWithUnmask $ \unmask ->
+        unmask
+          ( runEff . runChildPty (atomically . writeTBQueue q) $ do
+              _ <- spawnOk (child "sh" ["-c", "trap '' HUP; echo $$; exec sleep 20"])
+              liftIO (forever (threadDelay 1_000_000))
+          )
+          `finally` putMVar ended ()
+      out <- BS.concat <$> outputWhile q (ChildId 0) (not . BS.isInfixOf "\n")
+      let pid = decodeUtf8 (BS.takeWhile (/= 0x0D) out) :: String
+      -- killThread returns once the exception is raised, so the second, sent
+      -- from another thread, arrives in the grace.
+      killThread runner
+      threadDelay 200_000
+      _ <- forkIO (killThread runner)
+      timeout 10_000_000 (takeMVar ended) >>= (@?= Just ())
+      doesDirectoryExist ("/proc/" <> pid) >>= (@?= False),
     testCase "a child that cannot start is an error, and no child" $
       withChildren 64 $ \_ -> do
         r <- spawn (child "canopy-no-such-program" []) size

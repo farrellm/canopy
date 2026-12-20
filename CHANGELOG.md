@@ -93,6 +93,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
   side channel in order, so Ctrl-C waited behind a submission larger than the pipe holds and never
   reached a child that was not reading it. Each now has a writer and a queue of its own; order holds
   within each, not between them (regression 100).
+- Fixed in M3.3's review (DESIGN.md §6.3): a second exception while `runChildPty` waited for its
+  children to exit ended the wait, leaving a child that ignores the hang-up running. The wait is now
+  uninterruptible; the grace and the kill bound it (regression 101). A child whose terminal hung up
+  just as the interpreter stopped could also have its grace cut short, since its reader was stopped
+  first; the reader is now stopped only once the child has exited. That race has no test.
 
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
