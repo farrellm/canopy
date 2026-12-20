@@ -25,7 +25,7 @@ required argument and names each operation's state (D48).
   owner must be able to drain the queue the sink fills while a write waits. The terminal and the side
   channel have a writer each, and `interrupt` cuts the terminal's short and signals through the master
   (`TIOCSIG`), so Ctrl-C never waits behind what the child is not reading: never send it as a byte
-  with `send`. Its plain values are
+  with `send`. A sink that throws closes the child. Its plain values are
   in `Canopy.Child.Model`, the only module of `Canopy.Child.**` the pure core may import.
   `runChildScripted` is pure and fails on anything its script did not expect.
 - `canopy-fake-repl` (`fake-repl/`) is an echo REPL framed by OSC 133, on `canopy-test`'s `PATH`

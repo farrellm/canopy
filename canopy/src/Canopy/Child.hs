@@ -139,7 +139,9 @@ data Children = Children
 -- | Run children on pseudo-terminals, each with a reader and two writer
 -- threads, handing their events to the sink, which is called from those
 -- threads, never the caller's. A child whose terminal hangs up is closed
--- and gives 'Ended'; what is sent to it after is dropped. When the action
+-- and gives 'Ended'; what is sent to it after is dropped. A sink that throws
+-- ends the thread that called it, and the child is closed: no thread is left
+-- to report on it, or to take what it is sent. When the action
 -- ends, every child still running is closed, which hangs it up, and is
 -- killed if it outlives a second (§6.2); their threads are stopped too, so
 -- the sink is not called after.
@@ -172,7 +174,11 @@ start sink cs l sz = mask_ $ do
     toChannel <- newTQueueIO
     interrupted <- newTVarIO False
     go <- newEmptyMVar
-    let report = sink . Failed cid
+    -- A writer whose sink threw has its child closed, by another thread, so
+    -- that stopping the writer does not cut the grace short. The reader sees
+    -- the hang-up and ends as it always does.
+    let hangUp = forget cs cid >> void (try @IOException (Pty.close pty))
+        report f = sink (Failed cid f) `onException` forkIOWithUnmask (\unmask -> unmask hangUp)
     terminalWriter <- forkIOWithUnmask $ \unmask -> unmask (writeLoop report (nextTerminal interrupted toTerminal) (writeTerminal pty interrupted))
     channelWriter <- forkIOWithUnmask $ \unmask -> unmask (writeLoop report (readTQueue toChannel) (writeSubmission pty))
     -- However the reader ends (the hang-up, a sink that threw, or the
@@ -192,13 +198,14 @@ start sink cs l sz = mask_ $ do
 
 -- | Move a child whose terminal hung up from the running to the ending, so
 -- that it is sent nothing more but 'stopAll' still finds it, and stop its
--- writers.
+-- writers. Its reader and a writer's hang-up may both do so; each returns
+-- only once the writers have stopped.
 forget :: Children -> ChildId -> IO ()
 forget cs cid = do
   r <- atomically $ do
     r <- stateTVar cs.running (\m -> (Map.lookup cid m, Map.delete cid m))
     for_ r (modifyTVar' cs.ending . Map.insert cid)
-    pure r
+    maybe (Map.lookup cid <$> readTVar cs.ending) (pure . Just) r
   for_ r (traverse_ killThread . (.writerThreads))
 
 lookupChild :: Children -> ChildId -> IO (Maybe Running)

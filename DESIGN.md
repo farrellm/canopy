@@ -2237,7 +2237,10 @@ write sent after it. Submissions stay, since a frame cut short would break the n
 `ioctl`, made on the caller's thread. A write that fails is `Failed`. When the terminal hangs up
 the reader forgets the child and stops its writers, then closes the terminal and sends `Ended`: a
 child's threads stop before its terminal closes, so no write meets a closing terminal, and what is
-sent after is dropped. A child's background process that keeps the slave
+sent after is dropped. A sink that throws ends the thread that called it, and the child is closed,
+since no thread is left to report on it or to take what it is sent. When the thread is a writer, a
+thread made for it does the closing and the reader ends as at any hang-up, saying `Ended`
+(regression 103). A child's background process that keeps the slave
 open holds the hang-up, and with it `Ended`, back after the child exits; M3.11 decides whether
 the child's exit closes the terminal. When the interpreter's scope ends, its children's threads
 stop, so the sink is not called after, and the children are closed together. That includes a child

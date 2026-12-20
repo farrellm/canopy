@@ -104,6 +104,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
   foreground process group through the master (`TIOCSIG`), or the byte to a child that reads keys
   itself (regression 102). `Canopy.Child.Pty` gains `sendInterrupt` and `writeUntil`, and
   `writeUnechoed` takes what cuts it short. No `^C` is echoed.
+- Fixed in M3.3's review (DESIGN.md §6.3): a sink that threw on a writer's event ended that writer
+  alone, and what was sent to it after was lost, with no event to say so. The child is now closed, as
+  it is when the sink throws in the reader (regression 103).
 
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with

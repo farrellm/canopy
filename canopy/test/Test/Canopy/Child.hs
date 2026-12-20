@@ -28,15 +28,16 @@ import Canopy.Child.Model
   )
 import Control.Concurrent (forkIO, forkIOWithUnmask, killThread, threadDelay)
 import Control.Concurrent.STM (TBQueue, flushTBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
-import Control.Exception (finally)
+import Control.Exception (finally, throwIO)
 import Data.ByteString qualified as BS
 import Effectful (Eff, IOE, UnliftStrategy (..), runEff, runPureEff, withEffToIO, (:>))
 import Effectful.Error.Static (runErrorNoCallStack)
 import Effectful.State.Static.Local (modify, runState)
 import System.Directory (doesDirectoryExist)
 import System.Exit (ExitCode (..))
+import System.IO.Error (userError)
 import System.Posix.Process (ProcessStatus (..))
-import System.Posix.Signals (sigINT)
+import System.Posix.Signals (sigHUP, sigINT)
 import System.Timeout (timeout)
 import Tendril.Term.Input (Size (..))
 import Test.Canopy.Child.Pty (child, size, withTestPath)
@@ -248,6 +249,19 @@ pty =
         interrupt cid
         _ <- liftIO (outputUntil q cid " 03")
         pass,
+    -- Regression 103 (DESIGN.md §6.3): a sink that threw on a writer's event
+    -- ended the writer alone, and what was sent to it after was lost with no
+    -- event to say so.
+    testCase "regression 103: a sink that throws in a writer closes the child" $ do
+      q <- newTBQueueIO 64
+      let sink = \case
+            Failed _ _ -> throwIO (userError "regression 103's sink, which throws")
+            e -> atomically (writeTBQueue q e)
+      r <- timeout 30_000_000 . runEff . runChildPty sink $ do
+        cid <- spawnOk (child "sleep" ["20"])
+        submit cid "x"
+        liftIO (endOf q cid) >>= liftIO . (@?= Just (Terminated sigHUP False))
+      r @?= Just (),
     testCase "a child that cannot start is an error, and no child" $
       withChildren 64 $ \_ -> do
         r <- spawn (child "canopy-no-such-program" []) size
