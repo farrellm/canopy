@@ -9,12 +9,14 @@
 -- Two interpreters:
 --
 -- * 'runChildPty' runs each child on a pseudo-terminal ("Canopy.Child.Pty")
---   with two threads of its own (D28). The reader reads its output, reads
+--   with threads of its own (D28). The reader reads its output, reads
 --   its terminal's settings after each read, and hands both to the sink,
---   which may block: that holds the child back, never the caller. The
---   writer takes what is sent from a queue and writes it, so no operation
---   writes on the caller's thread, and a 'sendUnechoed''s settings, write
---   and restore are never interleaved with another write. The caller,
+--   which may block: that holds the child back, never the caller. Two
+--   writers, one for its terminal and one for its side channel, each take
+--   what is sent from a queue and write it, so no operation writes on the
+--   caller's thread, a 'sendUnechoed''s settings, write and restore are
+--   never interleaved with another write, and an interrupt does not wait
+--   behind a submission the child is not reading. The caller,
 --   usually the owner of the event loop, may then drain the sink's queue
 --   while a write it asked for waits for the child to read.
 -- * 'runChildScripted' plays a script of what each child writes in reply to
@@ -79,7 +81,8 @@ data Child :: Effect where
   -- newlines echoed (§7.4).
   SendUnechoed :: ChildId -> ByteString -> Child m ()
   -- | Send one submission on its side channel, as a frame
-  -- ('channelFrame', §7.5).
+  -- ('channelFrame', §7.5). Submissions are in order among themselves, not
+  -- with what is sent to its terminal.
   Submit :: ChildId -> ByteString -> Child m ()
   -- | Set its terminal's size; the kernel tells it with @SIGWINCH@.
   Resize :: ChildId -> Size -> Child m ()
@@ -98,20 +101,21 @@ channelFrame bs = BS.concat [show (BS.length bs), "\n", bs]
 
 -- * On a pseudo-terminal
 
--- | A running child: its terminal, its writer's queue, and its two
--- threads.
+-- | A running child: its terminal, its writers' queues, and its threads.
 data Running = Running
   { pty :: Pty,
-    queue :: TQueue Write,
+    toTerminal :: TQueue TerminalWrite,
+    -- | submissions, not yet framed
+    toChannel :: TQueue ByteString,
     readerThread :: ThreadId,
-    writerThread :: ThreadId
+    -- | the terminal's and the side channel's
+    writerThreads :: [ThreadId]
   }
 
--- | What the writer is asked to write.
-data Write
-  = ToTerminal ByteString
-  | ToTerminalUnechoed ByteString
-  | ToChannel ByteString
+-- | What the terminal's writer is asked to write.
+data TerminalWrite
+  = Echoed ByteString
+  | Unechoed ByteString
 
 -- | The children an interpreter runs, those whose terminal has hung up but
 -- whose 'Ended' is not yet said, and the next one's number.
@@ -121,8 +125,8 @@ data Children = Children
     next :: TVar Int
   }
 
--- | Run children on pseudo-terminals, each with a reader and a writer
--- thread, handing their events to the sink, which is called from those
+-- | Run children on pseudo-terminals, each with a reader and two writer
+-- threads, handing their events to the sink, which is called from those
 -- threads, never the caller's. A child whose terminal hangs up is closed
 -- and gives 'Ended'; what is sent to it after is dropped. When the action
 -- ends, every child still running is closed, which hangs it up, and is
@@ -134,9 +138,9 @@ runChildPty sink act =
     interpret
       ( \_ -> \case
           Spawn l sz -> liftIO (start sink cs l sz)
-          Send c bs -> liftIO (enqueue cs c (ToTerminal bs))
-          SendUnechoed c bs -> liftIO (enqueue cs c (ToTerminalUnechoed bs))
-          Submit c bs -> liftIO (enqueue cs c (ToChannel bs))
+          Send c bs -> liftIO (enqueue cs c (.toTerminal) (Echoed bs))
+          SendUnechoed c bs -> liftIO (enqueue cs c (.toTerminal) (Unechoed bs))
+          Submit c bs -> liftIO (enqueue cs c (.toChannel) bs)
           Resize c sz ->
             liftIO $
               lookupChild cs c
@@ -152,11 +156,13 @@ start sink cs l sz = mask_ $ do
   r <- Pty.spawn l sz
   forM r $ \pty -> do
     cid <- atomically (stateTVar cs.next (\n -> (ChildId n, n + 1)))
-    queue <- newTQueueIO
+    toTerminal <- newTQueueIO
+    toChannel <- newTQueueIO
     go <- newEmptyMVar
-    writerThread <- forkIOWithUnmask $ \unmask -> unmask (writeLoop sink cid pty queue)
+    terminalWriter <- forkIOWithUnmask $ \unmask -> unmask (writeLoop sink cid toTerminal (writeTerminal pty))
+    channelWriter <- forkIOWithUnmask $ \unmask -> unmask (writeLoop sink cid toChannel (writeSubmission sink cid pty))
     -- However the reader ends (the hang-up, a sink that threw, or the
-    -- interpreter stopping), the child is forgotten and its writer stopped
+    -- interpreter stopping), the child is forgotten and its writers stopped
     -- before its terminal closes, so no write meets a closing terminal, and
     -- what is sent after is dropped.
     let finish = forget cs cid >> try @IOException (Pty.close pty)
@@ -165,31 +171,33 @@ start sink cs l sz = mask_ $ do
       unmask (readMVar go >> readLoop sink cid pty) `onException` finish
       st <- finish
       unmask (sink (Ended cid (rightToMaybe st)))
-    atomically (modifyTVar' cs.running (Map.insert cid Running {pty, queue, readerThread, writerThread}))
+    let running = Running {pty, toTerminal, toChannel, readerThread, writerThreads = [terminalWriter, channelWriter]}
+    atomically (modifyTVar' cs.running (Map.insert cid running))
     putMVar go ()
     pure cid
 
 -- | Move a child whose terminal hung up from the running to the ending, so
 -- that it is sent nothing more but 'stopAll' still finds it, and stop its
--- writer.
+-- writers.
 forget :: Children -> ChildId -> IO ()
 forget cs cid = do
   r <- atomically $ do
     r <- stateTVar cs.running (\m -> (Map.lookup cid m, Map.delete cid m))
     for_ r (modifyTVar' cs.ending . Map.insert cid)
     pure r
-  for_ r (killThread . (.writerThread))
+  for_ r (traverse_ killThread . (.writerThreads))
 
 lookupChild :: Children -> ChildId -> IO (Maybe Running)
 lookupChild cs cid = Map.lookup cid <$> readTVarIO cs.running
 
--- | Queue a write for a running child; drop it for one that has ended.
-enqueue :: Children -> ChildId -> Write -> IO ()
-enqueue cs cid w = lookupChild cs cid >>= traverse_ (\r -> atomically (writeTQueue r.queue w))
+-- | Queue a write for one of a running child's writers; drop it for a child
+-- that has ended.
+enqueue :: Children -> ChildId -> (Running -> TQueue w) -> w -> IO ()
+enqueue cs cid queue w = lookupChild cs cid >>= traverse_ (\r -> atomically (writeTQueue (queue r) w))
 
 -- | The reader: the terminal's settings at the start, then each read and
 -- the settings after it when they changed, until the terminal hangs up.
--- The child's end is 'start''s to say, once its writer is stopped and its
+-- The child's end is 'start''s to say, once its writers are stopped and its
 -- terminal closed, so that no write's failure comes after it.
 readLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> IO ()
 readLoop sink cid pty = do
@@ -210,18 +218,24 @@ readLoop sink cid pty = do
             Just t | Just t /= prev -> sink (TermiosChanged cid t) >> loop (Just t)
             _ -> loop prev
 
--- | The writer: each write in turn, until it is stopped, which is before
--- its terminal closes. A failure is the child's event.
-writeLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> TQueue Write -> IO ()
-writeLoop sink cid pty queue = forever $ do
+-- | A writer: each write in its queue in turn, until it is stopped, which
+-- is before the child's terminal closes. A failure is the child's event.
+writeLoop :: (ChildEvent -> IO ()) -> ChildId -> TQueue w -> (w -> IO ()) -> IO ()
+writeLoop sink cid queue write = forever $ do
   w <- atomically (readTQueue queue)
-  r <- try @IOException $ case w of
-    ToTerminal bs -> Pty.writeAll pty bs
-    ToTerminalUnechoed bs -> Pty.writeUnechoed pty bs
-    ToChannel bs -> case Pty.channel pty of
-      Nothing -> sink (Failed cid NoChannel)
-      Just c -> Pty.writeChannel c (channelFrame bs)
+  r <- try @IOException (write w)
   whenLeft_ r (sink . Failed cid . WriteFailed . describe)
+
+writeTerminal :: Pty -> TerminalWrite -> IO ()
+writeTerminal pty = \case
+  Echoed bs -> Pty.writeAll pty bs
+  Unechoed bs -> Pty.writeUnechoed pty bs
+
+-- | Write a submission's frame, or say that the child has no side channel.
+writeSubmission :: (ChildEvent -> IO ()) -> ChildId -> Pty -> ByteString -> IO ()
+writeSubmission sink cid pty bs = case Pty.channel pty of
+  Nothing -> sink (Failed cid NoChannel)
+  Just c -> Pty.writeChannel c (channelFrame bs)
 
 -- | Stop every child's threads, then close every child at once, each
 -- waiting its own grace. The reader of a child that is ending may be in that
@@ -235,7 +249,7 @@ stopAll cs = do
     pure (Map.elems live, Map.elems dying)
   for_ live (killThread . (.readerThread))
   let rs = live <> dying
-  for_ rs (killThread . (.writerThread))
+  for_ rs (traverse_ killThread . (.writerThreads))
   dones <- forM rs $ \r -> do
     done <- newEmptyMVar
     _ <- forkIOWithUnmask $ \unmask ->

@@ -27,8 +27,8 @@
 -- lines, and whether it turned echo off (§6.4, §7.4).
 --
 -- This is the engine: plain 'IO', no thread of its own but the one that
--- reaps the child. "Canopy.Child" puts a reader and a writer thread on it
--- (D28).
+-- reaps the child. "Canopy.Child" puts a reader and two writer threads on
+-- it (D28).
 module Canopy.Child.Pty
   ( -- * Starting
     Launch (..),

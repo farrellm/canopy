@@ -33,6 +33,7 @@ import Effectful.Error.Static (runErrorNoCallStack)
 import Effectful.State.Static.Local (modify, runState)
 import System.Exit (ExitCode (..))
 import System.Posix.Process (ProcessStatus (..))
+import System.Posix.Signals (sigINT)
 import System.Timeout (timeout)
 import Tendril.Term.Input (Size (..))
 import Test.Canopy.Child.Pty (child, size, withTestPath)
@@ -180,6 +181,17 @@ pty =
       atomically (writeTVar over True)
       threadDelay 1_000_000
       readTVarIO late >>= (@?= []),
+    -- Regression 100 (DESIGN.md §6.3): one writer served the terminal and the
+    -- side channel in order, so an interrupt waited behind a submission the
+    -- child was not reading, and never reached it. The frame is larger than
+    -- the pipe holds, and the child never reads it.
+    testCase "regression 100: an interrupt reaches a child that is not reading its side channel" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "echo up; exec sleep 20"]) {sideChannel = True}
+        _ <- liftIO (outputUntil q cid "up\r\n")
+        submit cid (BS.replicate 200_000 0x78)
+        send cid "\x03"
+        liftIO (endOf q cid) >>= liftIO . (@?= Just (Terminated sigINT False)),
     testCase "a child that cannot start is an error, and no child" $
       withChildren 64 $ \_ -> do
         r <- spawn (child "canopy-no-such-program" []) size

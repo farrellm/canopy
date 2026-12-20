@@ -134,7 +134,7 @@ update :: Event -> Model -> (Model, [Command])
 Feeder threads — the child PTY reader, the host input reader, each language server's reader, timers,
 the file watcher — do nothing but turn bytes into `Event`s and push them onto one bounded STM queue.
 **No write blocks the owner either** (D28): bytes for the child or for a language server go to
-that process's writer thread, through a queue of its own. An owner blocked writing to a child that
+a writer thread of that process's, through a queue of its own. An owner blocked writing to a child that
 is itself blocked writing, while the reader waits on the full event queue, is a deadlock.
 `Command`s are interpreted by effect handlers. This is what makes the core testable as a pure
 function (§11.4), it serialises access to the libghostty handles, which are not thread-safe (§4.6),
@@ -2207,17 +2207,21 @@ fails is a value, as `SpawnError`, not an exception (§4.7).
 Two interpreters: `runChildPty` (real) and `runChildScripted`, which plays a recorded or hand-written
 script of output in response to input, for tests (§11.4). `SendUnechoed` is one operation because
 its termios change, write and restore must not interleave with another write. None of the three
-writes on the caller's thread: each is queued for the child's writer thread (§1.4, D28), which is
-also what keeps `SendUnechoed` whole.
+writes on the caller's thread: each is queued for one of the child's writer threads (§1.4, D28). The
+terminal has one writer, which is also what keeps `SendUnechoed` whole.
 
 **`runChildPty` takes a sink** (`ChildEvent -> IO ()`) and calls it only from a child's own
 threads, never the caller's (D49): the sink may block, as a write to M3.4's bounded queue does,
 and that holds back the child, never the owner, which may be the one draining the queue. Each
 child has a reader, which reports the terminal's settings once and then each read with the
-settings after it when they changed (§6.2), and a writer, which takes `Send`, `SendUnechoed` and
-`Submit` from its queue in order (`Submit` frames the bytes, `channelFrame`). `Resize` is one
+settings after it when they changed (§6.2), and two writers, each with its own queue: the
+terminal's takes `Send` and `SendUnechoed`, and the side channel's takes `Submit` (and frames the
+bytes, `channelFrame`). With one writer for both, an interrupt would wait behind a submission that
+fills the pipe of a child that is not reading it, and never reach the child (regression 100). So
+order holds within the terminal and within the side channel, not between them: an interrupt sent
+after a `Submit` may reach the child before it has read the whole frame. `Resize` is one
 `ioctl`, made on the caller's thread. A write that fails is `Failed`. When the terminal hangs up
-the reader forgets the child and stops its writer, then closes the terminal and sends `Ended`: a
+the reader forgets the child and stops its writers, then closes the terminal and sends `Ended`: a
 child's threads stop before its terminal closes, so no write meets a closing terminal, and what is
 sent after is dropped. A child's background process that keeps the slave
 open holds the hang-up, and with it `Ended`, back after the child exits; M3.11 decides whether
@@ -3413,7 +3417,7 @@ input; a per-session toggle hides them.
 | D25 | tendril's editor is one pure `step`: fast plug-ins are pure functions passed to it, slow ones are requests answered by revision-tagged inputs, and `runLineEditor` and the `Completer` and `History` effects are built over it. Nothing returns an `Async`; an LSP response is an event. Canopy's model holds no region-tagged value, and the view is a pure function of the model and a copied frame, seeing only ghostty's plain-value modules | §2.6, §5.5, §5.8, §8.3, §10.3 |
 | D26 | A profile with a bootstrap submits on a side channel (fd 3), which leaves the terminal to the running program. `Busy` carries an input focus: type-ahead, or to the program, masked when the child cleared `ECHO`. A cooked PTY-only child's echo is suppressed around the write alone, so canopy never leaves `ECHO` cleared | §6.4, §7.2, §7.4, §7.5 |
 | D27 | Built-in profiles' highlight, injection and local queries are their grammar repositories' own, fetched at the pinned commit; indent and text-object queries are canopy's. Helix's collection (MPL-2.0) is loadable, never vendored | §9.1 |
-| D28 | No write blocks the owner thread: each child and language server has a writer thread with its own queue, as it has a reader | §1.4, §6.3 |
+| D28 | No write blocks the owner thread: each child and language server has a writer thread with its own queue, as it has a reader. A child on a PTY has two, one for its terminal and one for its side channel, so an interrupt does not wait behind a submission the child is not reading (M3.3 review) | §1.4, §6.3 |
 | D29 | `tree-sitter-effectful`'s API closes four holes: each loaded grammar has a type of its own (`'Dynamic d`); an edited tree carries its edited source, which is what `parse` reads; the pure queries take no deadline and report an exceeded limit; reads that hold C memory use `unsafePerformIO` under `bracket`, not `unsafeDupablePerformIO` | §5B.2–§5B.5 |
 | D30 | Every type parameter that carries a guarantee has a nominal role, as regression 14 taught for ghostty's regions; this replaces the hlint ban on `coerce` | §10.1 |
 | D31 | `Paging Alternate` mirrors the child on the host's alternate screen; `Paging Primary` (raw mode on the primary screen) passes input through and keeps the inline display, and starts only after the quiet timer. The host's modes follow the child's while it pages | §8.6 |
@@ -3434,7 +3438,7 @@ input; a per-session toggle hides them.
 | D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. It is the caller's code, so it is evaluated whole before the editor's state moves and outside the lock: one that throws ends the read with the input kept, as any exception does (regression 89). `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
 | D47 | tendril's layers (§5.2) are a lint rule (§2.6, rule 8): each of T1–T6 is imported only by its own layer, those above it, and what is outside tendril's library (`Main` included, since a consumer may use any public module). The widgets (T3) use layout (T4), as they did from M2.12, and layout never uses a widget; the order is kept, and its one exception stated, so that the layer numbers cited elsewhere stay put (refactor review) | §2.6, §5.2 |
 | D48 | `canopy` compiles with `effectful-plugin`, so `use #count` finds its state in the row, as mtl's functional dependency would (effectful's `:>` has none, and a label cannot say). The plugin commits as soon as one candidate's other constraints can be met, and it runs before a label's type is solved: inside a zoom whose action's row held the outer state as well, a bare `get` was given the outer state, because the inner one's label was not yet solved and so did not "fit". So `zoomMaybe`'s action is rank-2, `forall es'. State a :> es' => Eff es' r`: it sees only its target, so the plugin has one candidate and nothing is named, and it cannot write the target through the whole state only to be overwritten. The price is that it can use no other effect and cannot change the whole state. `zoomMaybe'` keeps the action that can, with both `State`s in its row: it takes its state's type as a required argument, which makes the plugin's choices there either right or ambiguous, and in its action each operation names its state. It stays until M3.4's `update` shows whether a zoomed action needs the whole state (a transition, §6.4), and goes if none does. The plugin's cost is the `ghc` library in canopy's build plan; no package already in the plan moved (M3.1) | §2.4, §2.7 |
-| D49 | The child's events reach the application through a sink its interpreter is given, which `runChildPty` calls only from each child's reader and writer threads, so it may block on a bounded queue without blocking the owner; a spawn's failure is a value. The plain values are `Canopy.Child.Model`, the one module of the child the pure core may import | §2.6, §6.3 |
+| D49 | The child's events reach the application through a sink its interpreter is given, which `runChildPty` calls only from each child's own threads, so it may block on a bounded queue without blocking the owner; a spawn's failure is a value. The plain values are `Canopy.Child.Model`, the one module of the child the pure core may import | §2.6, §6.3 |
 
 ### 15.2 Deferred
 

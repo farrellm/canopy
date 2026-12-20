@@ -21,8 +21,9 @@ required argument and names each operation's state (D48).
   Reads go through `canopy_pty_read` into a buffer the PTY keeps, returning the errno, not
   through unix's `fdRead` (§12.3).
 - **The child as an effect is `Canopy.Child`** (§6.3, M3.3, D28, D49). `runChildPty` gives each
-  child a reader and a writer thread and calls its sink only from them, never the caller's: the
-  owner must be able to drain the queue the sink fills while a write waits. Its plain values are
+  child a reader and two writer threads and calls its sink only from them, never the caller's: the
+  owner must be able to drain the queue the sink fills while a write waits. The terminal and the side
+  channel have a writer each, so Ctrl-C never waits behind a submission. Its plain values are
   in `Canopy.Child.Model`, the only module of `Canopy.Child.**` the pure core may import.
   `runChildScripted` is pure and fails on anything its script did not expect.
 - `canopy-fake-repl` (`fake-repl/`) is an echo REPL framed by OSC 133, on `canopy-test`'s `PATH`

@@ -519,7 +519,8 @@ budgets met, or each miss recorded (§13).
 ### M3.3 Child effect and fake REPL
 
 - `Child` effect (`Send`, `SendUnechoed`, `Submit`); `runChildPty`, `runChildScripted` (§6.3). A
-  reader and a writer thread for each child: no write on the owner's thread (D28).
+  reader and two writer threads (terminal, side channel) for each child: no write on the owner's
+  thread (D28).
 - `canopy-fake-repl` test executable: echo REPL emitting OSC 133, reading its inputs from the
   terminal or, with a flag, from fd 3 (§11.4).
 - Tests: real PTY path against the fake REPL; a submission larger than the PTY's buffer, sent

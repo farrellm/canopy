@@ -89,6 +89,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - Fixed in M3.3's review (DESIGN.md §6.3): a child whose terminal had hung up was forgotten before
   it was closed, so `runChildPty` could return with it still running, and call the sink with its
   `Ended` after. It now waits for such a child too (regression 99).
+- Fixed in M3.3's review (DESIGN.md §6.3, D28): one writer thread served a child's terminal and its
+  side channel in order, so Ctrl-C waited behind a submission larger than the pipe holds and never
+  reached a child that was not reading it. Each now has a writer and a queue of its own; order holds
+  within each, not between them (regression 100).
 
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
