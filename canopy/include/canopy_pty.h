@@ -44,9 +44,10 @@ int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, u
 
 /* Interrupt the terminal whose master is fd, as its interrupt character
  * would if the child read it now: discard the input the child has not read,
- * and send SIGINT to the foreground process group (TIOCSIG). The character
- * itself waits in the line discipline behind input the child is not reading,
- * once that holds its 4 KiB. The output is kept, and nothing is echoed.
+ * restart output that Ctrl-S stopped, and send SIGINT to the foreground
+ * process group (TIOCSIG). The character itself waits in the line discipline
+ * behind input the child is not reading, once that holds its 4 KiB. The
+ * output is kept, and nothing is echoed.
  *
  * 1 when done; 0, with nothing done, when the terminal makes no signal of
  * the character (ISIG off, or VINTR disabled); or minus the errno. Never

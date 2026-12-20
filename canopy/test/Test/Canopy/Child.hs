@@ -242,6 +242,18 @@ pty =
         liftIO (threadDelay 200_000)
         interrupt cid
         liftIO (endOf q cid) >>= liftIO . (@?= Just (Terminated sigINT False)),
+    -- Regression 104 (DESIGN.md §6.2): the signal alone left output that
+    -- Ctrl-S had stopped stopped, which the interrupt character restarts, so
+    -- the child blocked writing its reply.
+    testCase "regression 104: an interrupt restarts output that Ctrl-S stopped" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "stty -echo ixon; trap 'echo caught' INT; echo up; sleep 20; read x"])
+        _ <- liftIO (outputUntil q cid "up\r\n")
+        send cid "\x13"
+        liftIO (threadDelay 200_000)
+        interrupt cid
+        _ <- liftIO (outputUntil q cid "caught\r\n")
+        pass,
     testCase "an interrupt is the byte to a child that reads keys itself" $
       withChildren 64 $ \q -> do
         cid <- spawnOk (child "sh" ["-c", "stty raw -echo; echo up; head -c 1 | od -An -tx1"])

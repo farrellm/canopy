@@ -88,6 +88,14 @@ int canopy_pty_interrupt(int fd) {
       close(slave);
     }
   }
+  if ((t.c_iflag & IXON) && t.c_cc[VSTART] != _POSIX_VDISABLE) {
+    /* The interrupt character also restarts output that Ctrl-S stopped, and
+     * TIOCSIG does not. Nothing else does from here (TCOON undoes only a
+     * TCOOFF), so the start character is typed; the line discipline consumes
+     * it. A write that fails does not stop the signal either. */
+    ssize_t n = write(fd, &t.c_cc[VSTART], 1);
+    (void)n;
+  }
   return ioctl(fd, TIOCSIG, SIGINT) == 0 ? 1 : -errno;
 }
 

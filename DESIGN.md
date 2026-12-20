@@ -2189,7 +2189,10 @@ on the slave for what it holds, without which the rest of an interrupted submiss
 flush of the master reaches the latter but `tcsetattr`'s `TCSAFLUSH`, which waits for a child that is
 blocked writing, so canopy opens the slave for that one call (`TIOCGPTPEER`, Linux 4.13) and closes
 it. Unlike the character's, this keeps the child's output, which may hold the marks that frame it
-(§7.3), and echoes no `^C`. Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`.
+(§7.3), and echoes no `^C`. The character also restarts output that Ctrl-S stopped (`IXON`), which
+`TIOCSIG` does not, so the sender first types the start character (`VSTART`), which the line
+discipline consumes; without it the child is signalled but stays blocked on its next write
+(regression 104). Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`.
 
 ### 6.3 The child as an effect
 
