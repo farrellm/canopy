@@ -630,11 +630,11 @@ budgets met, or each miss recorded (§13).
 
 ### M3.11 Interrupts, exit, resize
 
-- Ctrl-C → `VINTR` when busy / clear input when editing; Ctrl-D → `VEOF` on empty input (§6.2).
+- Ctrl-C → `Interrupt` when busy (M3.3) / clear input when editing; Ctrl-D → `VEOF` on empty input (§6.2).
 - `Exited` with restart offered, transcript kept. Host resize propagated to child and child terminal.
 - Decide whether a child's exit closes its terminal: a background process holding the slave
   delays the hang-up, and with it M3.3's `Ended`. A restart or a stop needs an operation that
-  closes a child (M3.3 left `Signal` out).
+  closes a child (M3.3 left `Signal` out). `Interrupt` echoes no `^C`: decide whether to show one.
 
 ### M3.12 Passthrough
 

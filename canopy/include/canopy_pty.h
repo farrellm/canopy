@@ -27,7 +27,8 @@
  * On success *master is the master, open O_CLOEXEC and O_NONBLOCK, *pid the
  * child, *pidfd a pidfd for it (O_CLOEXEC; Linux 5.3), and *channel the
  * pipe's write end (O_CLOEXEC, O_NONBLOCK), or -1 without a side channel.
- * Canopy holds nothing else: the slave is never open in canopy. On failure nothing is left open and no child runs. */
+ * Canopy holds nothing else: the slave is not open in canopy. On failure
+ * nothing is left open and no child runs. */
 int canopy_pty_spawn(const char *file, char *const argv[], char *const envp[], const char *dir,
                      uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t ypixel,
                      int side_channel, int *master, pid_t *pid, int *pidfd, int *channel);
@@ -40,6 +41,17 @@ int canopy_pty_kill(int pidfd, int sig);
 /* Set the size of the terminal whose master is fd (TIOCSWINSZ). The kernel
  * sends SIGWINCH to the terminal's foreground process group. */
 int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, uint16_t ypixel);
+
+/* Interrupt the terminal whose master is fd, as its interrupt character
+ * would if the child read it now: discard the input the child has not read,
+ * and send SIGINT to the foreground process group (TIOCSIG). The character
+ * itself waits in the line discipline behind input the child is not reading,
+ * once that holds its 4 KiB. The output is kept, and nothing is echoed.
+ *
+ * 1 when done; 0, with nothing done, when the terminal makes no signal of
+ * the character (ISIG off, or VINTR disabled); or minus the errno. Never
+ * waits for the child, whatever it has left unread or unwritten. */
+int canopy_pty_interrupt(int fd);
 
 /* Read at most len bytes from fd into buf, retrying on EINTR: the count read
  * (0 at the end), or minus the errno. Returning the errno, rather than

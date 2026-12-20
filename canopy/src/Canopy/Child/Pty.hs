@@ -10,8 +10,8 @@
 -- ignores @SIGINT@, which would make the child deaf to Ctrl-C). Its fds 0, 1
 -- and 2 are the slave, and nothing else is open in it but, for a profile
 -- that submits on a side channel (§7.5), the read end of a pipe as fd 3,
--- whose write end canopy holds with the master. Canopy never opens the
--- slave. The child is reaped once its pidfd is readable, which a thread
+-- whose write end canopy holds with the master. Canopy never holds
+-- the slave open. The child is reaped once its pidfd is readable, which a thread
 -- waits for through GHC's IO manager, holding no OS thread; the spawn sets
 -- @SIGCHLD@ to its default if canopy was started with it ignored, which
 -- would let the kernel reap the child, and its status, first.
@@ -46,7 +46,9 @@ module Canopy.Child.Pty
     -- * The terminal
     readSome,
     writeAll,
+    writeUntil,
     writeUnechoed,
+    sendInterrupt,
     resize,
     Termios (..),
     termios,
@@ -140,12 +142,19 @@ using g act = mask $ \restore -> do
 usingOpen :: String -> Guard -> IO a -> IO a
 usingOpen name g act = using g act >>= maybe (throwIO (closed name)) pure
 
--- | Wait, while 'using' the descriptor, until it is ready ('True') or
--- 'close' has begun ('False', first).
-ready :: Guard -> (Fd -> IO (STM (), IO ())) -> Fd -> IO Bool
-ready g register fd =
+-- | What ended a wait for a descriptor.
+data Wait = Closing | Stopped | Ready
+
+-- | Wait, while 'using' the descriptor, until 'close' has begun, the
+-- transaction succeeds or the descriptor is ready, the first of these that
+-- holds.
+ready :: Guard -> STM () -> (Fd -> IO (STM (), IO ())) -> Fd -> IO Wait
+ready g stop register fd =
   bracket (register fd) snd $ \(isReady, _) ->
-    atomically $ (False <$ (readTVar g.closing >>= \c -> unless c retry)) `orElse` (True <$ isReady)
+    atomically $
+      (Closing <$ (readTVar g.closing >>= \c -> unless c retry))
+        `orElse` (Stopped <$ stop)
+        `orElse` (Ready <$ isReady)
 
 -- | What a use of a closed 'Pty' throws: @EBADF@.
 closed :: String -> IOException
@@ -266,7 +275,10 @@ readSome p = join <$> using p.fds loop
         Right bs -> pure (guarded (not . BS.null) bs)
         Left e
           | e == eIO -> pure Nothing
-          | e == eAGAIN -> ready p.fds threadWaitReadSTM p.master >>= bool (pure Nothing) loop
+          | e == eAGAIN ->
+              ready p.fds retry threadWaitReadSTM p.master >>= \case
+                Ready -> loop
+                _ -> pure Nothing
           | otherwise -> throwIO (errnoToIOError "Canopy.Child.Pty.readSome" e Nothing Nothing)
 
 -- | How much 'readSome' reads at once: the line discipline's buffer.
@@ -277,7 +289,26 @@ readSize = 4096
 -- while its buffer is full without blocking the capability. Throws
 -- @EBADF@ once 'close' has begun.
 writeAll :: Pty -> ByteString -> IO ()
-writeAll p = writeFd "writeAll" p.fds p.master
+writeAll p = writeUntil p retry
+
+-- | 'writeAll', cut short once the transaction succeeds, which it may while
+-- the write waits or between its parts: the rest is then not written, and
+-- what was is the child's to read. It is run many times, so it only looks.
+writeUntil :: Pty -> STM () -> ByteString -> IO ()
+writeUntil p = writeFd "writeUntil" p.fds p.master
+
+-- | Interrupt the child, as Ctrl-C does (§6.2). Where the terminal makes a
+-- signal of its interrupt character, the input the child has not read is
+-- discarded and its foreground process group sent @SIGINT@, at once: the
+-- character itself would wait behind that input. Otherwise the child reads
+-- keys itself (a line editor), and is sent the byte Ctrl-C types, cut short
+-- as 'writeUntil' is. Throws @EBADF@ once 'close' has begun.
+sendInterrupt :: Pty -> STM () -> IO ()
+sendInterrupt p stop =
+  usingOpen "sendInterrupt" p.fds (Ffi.interrupt p.master) >>= \case
+    Right True -> pass
+    Right False -> writeUntil p stop "\x03"
+    Left e -> throwIO (errnoToIOError "Canopy.Child.Pty.sendInterrupt" e Nothing Nothing)
 
 -- | Write all the bytes to the terminal with @ECHO@ cleared and @ECHONL@
 -- set, and put both back as they were after (§7.4): a cooked child reads
@@ -289,9 +320,10 @@ writeAll p = writeFd "writeAll" p.fds p.master
 -- clears only @ECHO@ cannot be told apart, and gets it back (§14.2).
 -- Whether the line discipline decides the echo at this write or at the
 -- child's read is M3.8's check (§14.2).
+-- Cut short as 'writeUntil' is, and the settings are put back then too.
 -- Throws @EBADF@ once 'close' has begun.
-writeUnechoed :: Pty -> ByteString -> IO ()
-writeUnechoed p bytes = usingOpen "writeUnechoed" p.fds $ do
+writeUnechoed :: Pty -> STM () -> ByteString -> IO ()
+writeUnechoed p stop bytes = usingOpen "writeUnechoed" p.fds $ do
   before <- getTerminalAttributes p.master
   let set a = setTerminalAttributes p.master a Immediately
       -- Said before the settings change, and unsaid once they are back.
@@ -299,7 +331,7 @@ writeUnechoed p bytes = usingOpen "writeUnechoed" p.fds $ do
       restore = getTerminalAttributes p.master >>= traverse_ set . echoingAgain before
   bracket_ (say (Just before)) (say Nothing)
     . bracket_ (set (unechoing before)) restore
-    $ writeAll p bytes
+    $ writeUntil p stop bytes
 
 -- | The settings an unechoed write makes of the ones before it.
 unechoing :: TerminalAttributes -> TerminalAttributes
@@ -362,21 +394,27 @@ channel p = p.side
 -- full. Throws @EPIPE@ once the child has closed its end, and @EBADF@ once
 -- its 'Pty''s 'close' has begun.
 writeChannel :: Channel -> ByteString -> IO ()
-writeChannel (Channel g fd) = writeFd "writeChannel" g fd
+writeChannel (Channel g fd) = writeFd "writeChannel" g fd retry
 
 -- | Write all of the bytes to a nonblocking descriptor under the guard, as
--- the function named.
-writeFd :: String -> Guard -> Fd -> ByteString -> IO ()
-writeFd name g fd bytes = usingOpen name g (loop bytes)
+-- the function named, or those written before the transaction succeeded.
+writeFd :: String -> Guard -> Fd -> STM () -> ByteString -> IO ()
+writeFd name g fd stop bytes = usingOpen name g (loop bytes)
   where
     -- The write first, and a wait only when the buffer is full.
     loop bs = unless (BS.null bs) $ do
       r <- try @IOException (fdWrite fd bs)
       case r of
-        Right n -> loop (BS.drop (fromIntegral n) bs)
+        Right n -> do
+          let rest = BS.drop (fromIntegral n) bs
+          unless (BS.null rest) $
+            atomically ((True <$ stop) `orElse` pure False) >>= bool (loop rest) pass
         Left e
           | errnoIs eAGAIN e ->
-              ready g threadWaitWriteSTM fd >>= bool (throwIO (closed name)) (loop bs)
+              ready g stop threadWaitWriteSTM fd >>= \case
+                Ready -> loop bs
+                Stopped -> pass
+                Closing -> throwIO (closed name)
           | errnoIs eINTR e -> loop bs
           | otherwise -> throwIO e
 

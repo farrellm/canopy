@@ -9,6 +9,7 @@ import Canopy.Child
     Sent (..),
     Step (..),
     channelFrame,
+    interrupt,
     resize,
     runChildPty,
     runChildScripted,
@@ -23,7 +24,7 @@ import Canopy.Child.Model
     ChildId (..),
     Launch (..),
     SpawnError (..),
-    Termios (..),
+    Termios (canonical, echo, echoNewline),
   )
 import Control.Concurrent (forkIO, forkIOWithUnmask, killThread, threadDelay)
 import Control.Concurrent.STM (TBQueue, flushTBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
@@ -216,6 +217,37 @@ pty =
       _ <- forkIO (killThread runner)
       timeout 10_000_000 (takeMVar ended) >>= (@?= Just ())
       doesDirectoryExist ("/proc/" <> pid) >>= (@?= False),
+    -- Regression 102 (DESIGN.md §6.2): the interrupt was a byte at the end of
+    -- what was sent to the terminal, so it never reached a child that was not
+    -- reading it. The child ignores its terminal until the interrupt ends its
+    -- sleep, and then reads: nothing from before it, all from after.
+    testCase "regression 102: an interrupt reaches a child that is not reading its terminal" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "stty -echo; trap 'echo caught' INT; echo up; sleep 20; while read x; do echo \"got:$x\"; done"])
+        _ <- liftIO (outputUntil q cid "up\r\n")
+        sendUnechoed cid (BS.concat (replicate 2000 (BS.replicate 99 0x78 <> "\n")))
+        send cid "queued\n"
+        liftIO (threadDelay 200_000)
+        interrupt cid
+        send cid "after\n"
+        out <- liftIO (outputUntil q cid "got:after\r\n")
+        liftIO $ snd (BS.breakSubstring "got:" out) @?= "got:after\r\n",
+    -- The flush must not wait for a child that is blocked writing, as one
+    -- that floods its output is while the sink holds the reader back.
+    testCase "an interrupt reaches a child that is blocked writing" $
+      withChildren 1 $ \q -> do
+        cid <- spawnOk (child "yes" [])
+        _ <- liftIO (outputUntil q cid "y\r\n")
+        liftIO (threadDelay 200_000)
+        interrupt cid
+        liftIO (endOf q cid) >>= liftIO . (@?= Just (Terminated sigINT False)),
+    testCase "an interrupt is the byte to a child that reads keys itself" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "stty raw -echo; echo up; head -c 1 | od -An -tx1"])
+        _ <- liftIO (outputUntil q cid "up\n")
+        interrupt cid
+        _ <- liftIO (outputUntil q cid " 03")
+        pass,
     testCase "a child that cannot start is an error, and no child" $
       withChildren 64 $ \_ -> do
         r <- spawn (child "canopy-no-such-program" []) size
@@ -241,6 +273,9 @@ scripted =
     testCase "what the script did not expect fails it" $
       fst (runScripted [Runs [Expect (Submitted "a"), Write "never"]] (spawn (child "repl" []) size >>= traverse_ (`send` "b")))
         @?= Left (Unexpected (ChildId 0) (Sent "b") (Just (Expect (Submitted "a")))),
+    testCase "a script expects an interrupt" $
+      runScripted [Runs [Expect Interrupted, Write "^C"]] (spawn (child "repl" []) size >>= traverse_ interrupt)
+        @?= (Right (), [Output (ChildId 0) "^C"]),
     testCase "a child whose steps ran out fails on what it is sent" $
       fst (runScripted [Runs [Write "x"]] (spawn (child "repl" []) size >>= traverse_ (`resize` size)))
         @?= Left (Unexpected (ChildId 0) (Resized size) Nothing),

@@ -15,8 +15,9 @@
 --   writers, one for its terminal and one for its side channel, each take
 --   what is sent from a queue and write it, so no operation writes on the
 --   caller's thread, a 'sendUnechoed''s settings, write and restore are
---   never interleaved with another write, and an interrupt does not wait
---   behind a submission the child is not reading. The caller,
+--   never interleaved with another write, and an interrupt waits behind
+--   nothing the child is not reading: it cuts the terminal's write short
+--   and drops those queued. The caller,
 --   usually the owner of the event loop, may then drain the sink's queue
 --   while a write it asked for waits for the child to read.
 -- * 'runChildScripted' plays a script of what each child writes in reply to
@@ -30,6 +31,7 @@ module Canopy.Child
     send,
     sendUnechoed,
     submit,
+    interrupt,
     resize,
 
     -- * On a pseudo-terminal
@@ -56,7 +58,7 @@ import Canopy.Child.Model
 import Canopy.Child.Pty (Pty)
 import Canopy.Child.Pty qualified as Pty
 import Control.Concurrent (ThreadId, forkIOWithUnmask, killThread)
-import Control.Concurrent.STM (TQueue, newTQueueIO, readTQueue, stateTVar, writeTQueue)
+import Control.Concurrent.STM (TQueue, check, flushTQueue, newTQueueIO, orElse, readTQueue, stateTVar, writeTQueue)
 import Control.Exception (IOException, finally, mask_, onException, try, uninterruptibleMask_)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
@@ -84,6 +86,11 @@ data Child :: Effect where
   -- ('channelFrame', §7.5). Submissions are in order among themselves, not
   -- with what is sent to its terminal.
   Submit :: ChildId -> ByteString -> Child m ()
+  -- | Interrupt it, as Ctrl-C does (§6.2): what was sent to its terminal
+  -- and not yet read is dropped, and its foreground process group gets
+  -- @SIGINT@, or, if it reads keys itself, it is sent the byte. Submissions
+  -- on its side channel stay: a frame cut short would break the next.
+  Interrupt :: ChildId -> Child m ()
   -- | Set its terminal's size; the kernel tells it with @SIGWINCH@.
   Resize :: ChildId -> Size -> Child m ()
 
@@ -105,6 +112,8 @@ channelFrame bs = BS.concat [show (BS.length bs), "\n", bs]
 data Running = Running
   { pty :: Pty,
     toTerminal :: TQueue TerminalWrite,
+    -- | whether an interrupt is waiting for the terminal's writer
+    interrupted :: TVar Bool,
     -- | submissions, not yet framed
     toChannel :: TQueue ByteString,
     readerThread :: ThreadId,
@@ -116,6 +125,8 @@ data Running = Running
 data TerminalWrite
   = Echoed ByteString
   | Unechoed ByteString
+  | -- | an interrupt, which is never queued: 'Running''s flag holds it
+    Interruption
 
 -- | The children an interpreter runs, those whose terminal has hung up but
 -- whose 'Ended' is not yet said, and the next one's number.
@@ -141,6 +152,7 @@ runChildPty sink act =
           Send c bs -> liftIO (enqueue cs c (.toTerminal) (Echoed bs))
           SendUnechoed c bs -> liftIO (enqueue cs c (.toTerminal) (Unechoed bs))
           Submit c bs -> liftIO (enqueue cs c (.toChannel) bs)
+          Interrupt c -> liftIO (lookupChild cs c >>= traverse_ requestInterrupt)
           Resize c sz ->
             liftIO $
               lookupChild cs c
@@ -158,9 +170,11 @@ start sink cs l sz = mask_ $ do
     cid <- atomically (stateTVar cs.next (\n -> (ChildId n, n + 1)))
     toTerminal <- newTQueueIO
     toChannel <- newTQueueIO
+    interrupted <- newTVarIO False
     go <- newEmptyMVar
-    terminalWriter <- forkIOWithUnmask $ \unmask -> unmask (writeLoop sink cid toTerminal (writeTerminal pty))
-    channelWriter <- forkIOWithUnmask $ \unmask -> unmask (writeLoop sink cid toChannel (writeSubmission sink cid pty))
+    let report = sink . Failed cid
+    terminalWriter <- forkIOWithUnmask $ \unmask -> unmask (writeLoop report (nextTerminal interrupted toTerminal) (writeTerminal pty interrupted))
+    channelWriter <- forkIOWithUnmask $ \unmask -> unmask (writeLoop report (readTQueue toChannel) (writeSubmission pty))
     -- However the reader ends (the hang-up, a sink that threw, or the
     -- interpreter stopping), the child is forgotten and its writers stopped
     -- before its terminal closes, so no write meets a closing terminal, and
@@ -171,7 +185,7 @@ start sink cs l sz = mask_ $ do
       unmask (readMVar go >> readLoop sink cid pty) `onException` finish
       st <- finish
       unmask (sink (Ended cid (rightToMaybe st)))
-    let running = Running {pty, toTerminal, toChannel, readerThread, writerThreads = [terminalWriter, channelWriter]}
+    let running = Running {pty, toTerminal, interrupted, toChannel, readerThread, writerThreads = [terminalWriter, channelWriter]}
     atomically (modifyTVar' cs.running (Map.insert cid running))
     putMVar go ()
     pure cid
@@ -194,6 +208,19 @@ lookupChild cs cid = Map.lookup cid <$> readTVarIO cs.running
 -- that has ended.
 enqueue :: Children -> ChildId -> (Running -> TQueue w) -> w -> IO ()
 enqueue cs cid queue w = lookupChild cs cid >>= traverse_ (\r -> atomically (writeTQueue (queue r) w))
+
+-- | Ask a child's terminal writer for an interrupt, and drop the writes
+-- queued before it. One already asked for is the same one, as a signal
+-- already pending is.
+requestInterrupt :: Running -> IO ()
+requestInterrupt r = atomically $ writeTVar r.interrupted True >> void (flushTQueue r.toTerminal)
+
+-- | What a terminal's writer does next: an interrupt, if one is asked for,
+-- before any write queued after it.
+nextTerminal :: TVar Bool -> TQueue TerminalWrite -> STM TerminalWrite
+nextTerminal interrupted queue =
+  (Interruption <$ (readTVar interrupted >>= check) <* writeTVar interrupted False)
+    `orElse` readTQueue queue
 
 -- | The reader: the terminal's settings at the start, then each read and
 -- the settings after it when they changed, until the terminal hangs up.
@@ -218,24 +245,31 @@ readLoop sink cid pty = do
             Just t | Just t /= prev -> sink (TermiosChanged cid t) >> loop (Just t)
             _ -> loop prev
 
--- | A writer: each write in its queue in turn, until it is stopped, which
--- is before the child's terminal closes. A failure is the child's event.
-writeLoop :: (ChildEvent -> IO ()) -> ChildId -> TQueue w -> (w -> IO ()) -> IO ()
-writeLoop sink cid queue write = forever $ do
-  w <- atomically (readTQueue queue)
+-- | A writer: each write in turn, until it is stopped, which is before the
+-- child's terminal closes. What the write says failed, or throws, is
+-- reported as the child's event.
+writeLoop :: (ChildFailure -> IO ()) -> STM w -> (w -> IO (Maybe ChildFailure)) -> IO ()
+writeLoop report next write = forever $ do
+  w <- atomically next
   r <- try @IOException (write w)
-  whenLeft_ r (sink . Failed cid . WriteFailed . describe)
+  traverse_ report (either (Just . WriteFailed . describe) id r)
 
-writeTerminal :: Pty -> TerminalWrite -> IO ()
-writeTerminal pty = \case
-  Echoed bs -> Pty.writeAll pty bs
-  Unechoed bs -> Pty.writeUnechoed pty bs
+-- | Write to the terminal, until an interrupt is asked for, which the writer
+-- then makes.
+writeTerminal :: Pty -> TVar Bool -> TerminalWrite -> IO (Maybe ChildFailure)
+writeTerminal pty interrupted w =
+  Nothing <$ case w of
+    Echoed bs -> Pty.writeUntil pty stop bs
+    Unechoed bs -> Pty.writeUnechoed pty stop bs
+    Interruption -> Pty.sendInterrupt pty stop
+  where
+    stop = readTVar interrupted >>= check
 
 -- | Write a submission's frame, or say that the child has no side channel.
-writeSubmission :: (ChildEvent -> IO ()) -> ChildId -> Pty -> ByteString -> IO ()
-writeSubmission sink cid pty bs = case Pty.channel pty of
-  Nothing -> sink (Failed cid NoChannel)
-  Just c -> Pty.writeChannel c (channelFrame bs)
+writeSubmission :: Pty -> ByteString -> IO (Maybe ChildFailure)
+writeSubmission pty bs = case Pty.channel pty of
+  Nothing -> pure (Just NoChannel)
+  Just c -> Nothing <$ Pty.writeChannel c (channelFrame bs)
 
 -- | Stop every child's writers, then close every child at once, each waiting
 -- its own grace, and stop its reader once it has exited. Never before: a
@@ -265,6 +299,7 @@ data Sent
   = Sent ByteString
   | SentUnechoed ByteString
   | Submitted ByteString
+  | Interrupted
   | Resized Size
   deriving stock (Eq, Show)
 
@@ -323,6 +358,7 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \
   Send c bs -> received c (Sent bs)
   SendUnechoed c bs -> received c (SentUnechoed bs)
   Submit c bs -> received c (Submitted bs)
+  Interrupt c -> received c Interrupted
   Resize c sz -> received c (Resized sz)
   where
     received cid s = do

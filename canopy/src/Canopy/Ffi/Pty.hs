@@ -9,6 +9,7 @@ module Canopy.Ffi.Pty
     spawn,
     setSize,
     kill,
+    interrupt,
     ReadBuffer,
     newReadBuffer,
     readInto,
@@ -56,6 +57,11 @@ foreign import capi unsafe "canopy_pty.h canopy_pty_kill"
 -- unsafe: one ioctl, which calls nothing back.
 foreign import capi unsafe "canopy_pty.h canopy_pty_set_size"
   c_set_size :: CInt -> Word16 -> Word16 -> Word16 -> Word16 -> IO CInt
+
+-- safe: it calls nothing back and never waits for the child, but opens and
+-- closes the slave, which take locks of the kernel's; and it is rare.
+foreign import capi safe "canopy_pty.h canopy_pty_interrupt"
+  c_interrupt :: CInt -> IO CInt
 
 -- unsafe: one read of a nonblocking descriptor, which never waits, and
 -- calls nothing back.
@@ -124,6 +130,15 @@ setSize (Fd fd) (rows, cols, xpixel, ypixel) = toErrno <$> c_set_size fd rows co
 -- fails: @ESRCH@ once it has been reaped, never another process's signal.
 kill :: Fd -> CInt -> IO (Maybe Errno)
 kill (Fd fd) sig = toErrno <$> c_kill fd sig
+
+-- | Discard the input the child has not read and send @SIGINT@ to the
+-- terminal's foreground process group, through its master. 'False', with
+-- nothing done, if the terminal makes no signal of its interrupt character;
+-- the errno when that fails.
+interrupt :: Fd -> IO (Either Errno Bool)
+interrupt (Fd fd) = do
+  r <- c_interrupt fd
+  pure $ if r < 0 then Left (Errno (negate r)) else Right (r /= 0)
 
 -- | Memory a read goes into before its bytes are copied out, kept for many
 -- reads: a fresh buffer of the most a read may get would be a large pinned

@@ -68,6 +68,29 @@ int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, u
   return ioctl(fd, TIOCSWINSZ, &ws) == 0 ? 0 : errno;
 }
 
+int canopy_pty_interrupt(int fd) {
+  struct termios t;
+  if (tcgetattr(fd, &t) != 0) {
+    return -errno;
+  }
+  if (!(t.c_lflag & ISIG) || t.c_cc[VINTR] == _POSIX_VDISABLE) {
+    return 0;
+  }
+  if (!(t.c_lflag & NOFLSH)) {
+    /* What is on its way to the line discipline, then what it holds. Only a
+     * flush of the slave reaches the latter, so it is opened for that alone.
+     * Not tcsetattr's TCSAFLUSH on the master, which waits for a child that
+     * is blocked writing. A flush that fails does not stop the signal. */
+    tcflush(fd, TCOFLUSH);
+    int slave = ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (slave != -1) {
+      tcflush(slave, TCIFLUSH);
+      close(slave);
+    }
+  }
+  return ioctl(fd, TIOCSIG, SIGINT) == 0 ? 1 : -errno;
+}
+
 long canopy_pty_read(int fd, uint8_t *buf, size_t len) {
   for (;;) {
     ssize_t n = read(fd, buf, len);

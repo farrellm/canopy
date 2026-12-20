@@ -2121,8 +2121,8 @@ the child's own is closed in it (`posix_spawn_file_actions_addclosefrom_np`, gli
 runtime holds a pipe without `O_CLOEXEC`, which every child would otherwise inherit (found by M3.2's
 test). The working directory is set with `posix_spawn_file_actions_addchdir_np` (glibc 2.29, musl
 1.1.24), which base POSIX lacks, and the master is `O_CLOEXEC` and `O_NONBLOCK`, so a thread waits
-on it through GHC's IO manager without holding a capability. Canopy never opens the slave. (Checked
-on glibc 2.44: the child is a session leader, the slave is its controlling tty, `/dev/tty` opens, and
+on it through GHC's IO manager without holding a capability. Canopy never holds the slave
+open. (Checked on glibc 2.44: the child is a session leader, the slave is its controlling tty, `/dev/tty` opens, and
 its process group is the foreground group. musl has the flag since 1.1.17 and calls `setsid` before
 the file actions, by reading its source; not yet run. musl has no `addclosefrom_np`, so the shim
 refuses to build without glibc 2.34 until that check is made.) The C part is a small shim in
@@ -2176,10 +2176,20 @@ the "external" side: with it set, the line discipline stopped echoing, never com
 `read`, and did not turn `^C` into SIGINT. Without `EXTPROC`, packet mode reported only flow-control
 changes when the child went raw.
 
-**Interrupts are bytes.** Ctrl-C while the child is busy writes the child's `VINTR` character to the
-master; the line discipline delivers SIGINT to the child's foreground process group, which is what
-every REPL expects and is language-agnostic. Ctrl-C while editing clears the input and never reaches
-the child. Ctrl-D on an empty input sends `VEOF`.
+**An interrupt does what the terminal would do with Ctrl-C.** Where the line discipline would make a
+signal of the child's `VINTR` character (`ISIG` on and `VINTR` set), canopy has the kernel send
+SIGINT to the child's foreground process group through the master (`TIOCSIG`), which is what every
+REPL expects and is language-agnostic. Otherwise the child reads keys itself (a line editor), and is
+written the byte Ctrl-C types, `0x03`. (Interrupts were first always bytes. A byte is read in its
+turn, and the line discipline reads nothing more once it holds 4 KiB the child has not read: with
+6,000 bytes sent to a busy child, Ctrl-C never reached it. M3.3's review, regression 102.) The
+character also discards the input the child has not read, unless `NOFLSH` is set, so the signal's
+sender does: `TCOFLUSH` on the master for what is on its way to the line discipline, and `TCIFLUSH`
+on the slave for what it holds, without which the rest of an interrupted submission would run. No
+flush of the master reaches the latter but `tcsetattr`'s `TCSAFLUSH`, which waits for a child that is
+blocked writing, so canopy opens the slave for that one call (`TIOCGPTPEER`, Linux 4.13) and closes
+it. Unlike the character's, this keeps the child's output, which may hold the marks that frame it
+(§7.3), and echoes no `^C`. Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`.
 
 ### 6.3 The child as an effect
 
@@ -2189,6 +2199,7 @@ data Child :: Effect where
   Send     :: ChildId -> ByteString -> Child m ()   -- to the PTY: keystrokes, or a program's stdin
   SendUnechoed :: ChildId -> ByteString -> Child m ()  -- to a cooked child's PTY, unechoed (§7.4)
   Submit   :: ChildId -> ByteString -> Child m ()   -- one frame on the side channel (§7.5)
+  Interrupt :: ChildId -> Child m ()                -- as Ctrl-C does (§6.2)
   Resize   :: ChildId -> Size -> Child m ()
   -- output, termios changes and exit arrive as ChildEvents through a sink, not as return values
 
@@ -2219,7 +2230,10 @@ terminal's takes `Send` and `SendUnechoed`, and the side channel's takes `Submit
 bytes, `channelFrame`). With one writer for both, an interrupt would wait behind a submission that
 fills the pipe of a child that is not reading it, and never reach the child (regression 100). So
 order holds within the terminal and within the side channel, not between them: an interrupt sent
-after a `Submit` may reach the child before it has read the whole frame. `Resize` is one
+after a `Submit` may reach the child before it has read the whole frame. `Interrupt` waits behind
+nothing the child is not reading: it drops the writes queued for the terminal and sets a flag, which
+cuts short the write under way, and the terminal's writer then makes the interrupt (§6.2) before any
+write sent after it. Submissions stay, since a frame cut short would break the next. `Resize` is one
 `ioctl`, made on the caller's thread. A write that fails is `Failed`. When the terminal hangs up
 the reader forgets the child and stops its writers, then closes the terminal and sends `Ended`: a
 child's threads stop before its terminal closes, so no write meets a closing terminal, and what is
@@ -2237,12 +2251,12 @@ child has changed its settings since: otherwise the write would look like a pass
 **`runChildScripted`** has no thread and no terminal. Each spawn takes the next `Script`: one
 that fails to start (`Fails SpawnError`), or one that plays `Step`s: `Write` bytes, `Change` the
 settings, `Exit`, and `Expect` exactly what the operation sent (`Sent`, `SentUnechoed`,
-`Submitted`, `Resized`). It plays up to the next `Expect` at the spawn and after each match,
-handing events to a sink in the caller's row; anything unexpected is a `ScriptError` through
+`Submitted`, `Interrupted`, `Resized`). It plays up to the next `Expect` at the spawn and after each
+match, handing events to a sink in the caller's row; anything unexpected is a `ScriptError` through
 effectful's `Error`, as a scripted LSP fails on an unexpected request (§11.4). An exited child
 drops what it is sent, as on a terminal.
 
-`Signal`, which the first draft had, waits for a use: an interrupt is a byte (§6.2), and a restart
+`Signal`, which the first draft had, waits for a use: an interrupt is `Interrupt`, and a restart
 or a stop (M3.11) closes the child through its PTY, which kills it through its pidfd.
 
 `Canopy.Child.Process` runs the processes that need no terminal (language servers, `canopy grammar
@@ -3420,7 +3434,7 @@ input; a per-session toggle hides them.
 | D25 | tendril's editor is one pure `step`: fast plug-ins are pure functions passed to it, slow ones are requests answered by revision-tagged inputs, and `runLineEditor` and the `Completer` and `History` effects are built over it. Nothing returns an `Async`; an LSP response is an event. Canopy's model holds no region-tagged value, and the view is a pure function of the model and a copied frame, seeing only ghostty's plain-value modules | §2.6, §5.5, §5.8, §8.3, §10.3 |
 | D26 | A profile with a bootstrap submits on a side channel (fd 3), which leaves the terminal to the running program. `Busy` carries an input focus: type-ahead, or to the program, masked when the child cleared `ECHO`. A cooked PTY-only child's echo is suppressed around the write alone, so canopy never leaves `ECHO` cleared | §6.4, §7.2, §7.4, §7.5 |
 | D27 | Built-in profiles' highlight, injection and local queries are their grammar repositories' own, fetched at the pinned commit; indent and text-object queries are canopy's. Helix's collection (MPL-2.0) is loadable, never vendored | §9.1 |
-| D28 | No write blocks the owner thread: each child and language server has a writer thread with its own queue, as it has a reader. A child on a PTY has two, one for its terminal and one for its side channel, so an interrupt does not wait behind a submission the child is not reading (M3.3 review) | §1.4, §6.3 |
+| D28 | No write blocks the owner thread: each child and language server has a writer thread with its own queue, as it has a reader. A child on a PTY has two, one for its terminal and one for its side channel, and an interrupt is an operation that cuts the terminal's writes short, so it waits behind nothing the child is not reading (M3.3 review) | §1.4, §6.2, §6.3 |
 | D29 | `tree-sitter-effectful`'s API closes four holes: each loaded grammar has a type of its own (`'Dynamic d`); an edited tree carries its edited source, which is what `parse` reads; the pure queries take no deadline and report an exceeded limit; reads that hold C memory use `unsafePerformIO` under `bracket`, not `unsafeDupablePerformIO` | §5B.2–§5B.5 |
 | D30 | Every type parameter that carries a guarantee has a nominal role, as regression 14 taught for ghostty's regions; this replaces the hlint ban on `coerce` | §10.1 |
 | D31 | `Paging Alternate` mirrors the child on the host's alternate screen; `Paging Primary` (raw mode on the primary screen) passes input through and keeps the inline display, and starts only after the quiet timer. The host's modes follow the child's while it pages | §8.6 |

@@ -98,6 +98,12 @@ Written as changes land, not at release (DESIGN.md §2.9).
   uninterruptible; the grace and the kill bound it (regression 101). A child whose terminal hung up
   just as the interpreter stopped could also have its grace cut short, since its reader was stopped
   first; the reader is now stopped only once the child has exited. That race has no test.
+- Fixed in M3.3's review (DESIGN.md §6.2, §6.3, D28): Ctrl-C was a byte at the end of what was sent to
+  the terminal, so it never reached a child with more than about 4 KB it was not reading.
+  `Canopy.Child` gains `interrupt`, which drops what the child has not read and sends `SIGINT` to the
+  foreground process group through the master (`TIOCSIG`), or the byte to a child that reads keys
+  itself (regression 102). `Canopy.Child.Pty` gains `sendInterrupt` and `writeUntil`, and
+  `writeUnechoed` takes what cuts it short. No `^C` is echoed.
 
 - The child's pseudo-terminal (M3.2, DESIGN.md §6.2): `Canopy.Child.Pty` over a C shim behind
   `Canopy.Ffi.Pty`. `posix_openpt` with `IUTF8` and the launch's size, and `posix_spawnp` with
