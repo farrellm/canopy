@@ -35,6 +35,7 @@ library
     Canopy
     Canopy.Child
     Canopy.Child.Model
+    Canopy.Child.Paste
     Canopy.Child.Pty
     Canopy.Ffi.Pty
     Canopy.Optics
@@ -108,6 +109,7 @@ test-suite canopy-test
   other-modules:
     Test.Canopy
     Test.Canopy.Child
+    Test.Canopy.Child.Paste
     Test.Canopy.Child.Pty
     Test.Canopy.Optics
     Test.Canopy.Units

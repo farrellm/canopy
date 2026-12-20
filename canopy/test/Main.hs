@@ -2,6 +2,7 @@ module Main (main) where
 
 import Test.Canopy qualified
 import Test.Canopy.Child qualified
+import Test.Canopy.Child.Paste qualified
 import Test.Canopy.Child.Pty qualified
 import Test.Canopy.Optics qualified
 import Test.Canopy.Units qualified
@@ -14,6 +15,7 @@ main =
       "canopy"
       [ Test.Canopy.tests,
         Test.Canopy.Child.tests,
+        Test.Canopy.Child.Paste.tests,
         Test.Canopy.Child.Pty.tests,
         Test.Canopy.Optics.tests,
         Test.Canopy.Units.tests

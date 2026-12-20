@@ -61,6 +61,7 @@ module Canopy.Child.Pty
 where
 
 import Canopy.Child.Model (Launch (..), SpawnError (..), Termios (..))
+import Canopy.Child.Paste (owedAfter)
 import Canopy.Ffi.Pty qualified as Ffi
 import Control.Concurrent (forkIO, modifyMVar_, threadWaitRead, withMVar)
 import Control.Exception (bracket, bracket_, finally, mask, mask_, onException, throwIO, try, uninterruptibleMask_)
@@ -102,6 +103,9 @@ data Pty = Pty
     buffer :: MVar Ffi.ReadBuffer,
     -- | the 'writeUnechoed' under way, if one is
     unechoed :: IORef Unechoed,
+    -- | what would close the bracketed paste the terminal's writes have left
+    -- open; empty if none is
+    owed :: IORef ByteString,
     -- | filled once, by the thread that reaps the child
     exit :: MVar (Either IOException ProcessStatus),
     -- | the master's and the side channel's
@@ -186,6 +190,7 @@ spawn s sz = mask_ $ do
       fds <- Guard <$> newTVarIO 0 <*> newTVarIO False
       buffer <- newMVar =<< Ffi.newReadBuffer readSize
       unechoed <- newIORef (Unechoed 0 Nothing)
+      owed <- newIORef ""
       pure . Right $
         Pty
           { master = sp.master,
@@ -194,6 +199,7 @@ spawn s sz = mask_ $ do
             side = Channel fds <$> sp.channel,
             buffer,
             unechoed,
+            owed,
             exit,
             fds
           }
@@ -295,19 +301,28 @@ writeAll p = writeUntil p retry
 -- the write waits or between its parts: the rest is then not written, and
 -- what was is the child's to read. It is run many times, so it only looks.
 writeUntil :: Pty -> STM () -> ByteString -> IO ()
-writeUntil p = writeFd "writeUntil" p.fds p.master
+writeUntil p stop bytes = do
+  n <- writeFd "writeUntil" p.fds p.master stop bytes
+  modifyIORef' p.owed (\o -> owedAfter o bytes n)
 
 -- | Interrupt the child, as Ctrl-C does (§6.2). Where the terminal makes a
 -- signal of its interrupt character, the input the child has not read is
 -- discarded and its foreground process group sent @SIGINT@, at once: the
 -- character itself would wait behind that input. Otherwise the child reads
 -- keys itself (a line editor), and is sent the byte Ctrl-C types, cut short
--- as 'writeUntil' is. Throws @EBADF@ once 'close' has begun.
+-- as 'writeUntil' is. If the writes before it left a bracketed paste open,
+-- the paste is closed first, or the byte would be more of its text. Throws
+-- @EBADF@ once 'close' has begun.
 sendInterrupt :: Pty -> STM () -> IO ()
 sendInterrupt p stop =
   usingOpen "sendInterrupt" p.fds (Ffi.interrupt p.master) >>= \case
-    Right True -> pass
-    Right False -> writeUntil p stop "\x03"
+    -- What closes a paste may be among the input discarded, and the signal
+    -- ends the child's reading of it.
+    Right True -> writeIORef p.owed ""
+    Right False -> do
+      owed <- readIORef p.owed
+      n <- writeFd "sendInterrupt" p.fds p.master stop (owed <> "\x03")
+      writeIORef p.owed (BS.drop n owed)
     Left e -> throwIO (errnoToIOError "Canopy.Child.Pty.sendInterrupt" e Nothing Nothing)
 
 -- | Write all the bytes to the terminal with @ECHO@ cleared and @ECHONL@
@@ -394,29 +409,35 @@ channel p = p.side
 -- full. Throws @EPIPE@ once the child has closed its end, and @EBADF@ once
 -- its 'Pty''s 'close' has begun.
 writeChannel :: Channel -> ByteString -> IO ()
-writeChannel (Channel g fd) = writeFd "writeChannel" g fd retry
+writeChannel (Channel g fd) = void . writeFd "writeChannel" g fd retry
 
 -- | Write all of the bytes to a nonblocking descriptor under the guard, as
--- the function named, or those written before the transaction succeeded.
-writeFd :: String -> Guard -> Fd -> STM () -> ByteString -> IO ()
-writeFd name g fd stop bytes = usingOpen name g (loop bytes)
+-- the function named, or those written before the transaction succeeded:
+-- how many were.
+writeFd :: String -> Guard -> Fd -> STM () -> ByteString -> IO Int
+writeFd name g fd stop bytes = (\left -> BS.length bytes - left) <$> usingOpen name g (loop bytes)
   where
-    -- The write first, and a wait only when the buffer is full.
-    loop bs = unless (BS.null bs) $ do
-      r <- try @IOException (fdWrite fd bs)
-      case r of
-        Right n -> do
-          let rest = BS.drop (fromIntegral n) bs
-          unless (BS.null rest) $
-            atomically ((True <$ stop) `orElse` pure False) >>= bool (loop rest) pass
-        Left e
-          | errnoIs eAGAIN e ->
-              ready g stop threadWaitWriteSTM fd >>= \case
-                Ready -> loop bs
-                Stopped -> pass
-                Closing -> throwIO (closed name)
-          | errnoIs eINTR e -> loop bs
-          | otherwise -> throwIO e
+    -- How many bytes are left. The write first, and a wait only when the
+    -- buffer is full.
+    loop bs =
+      if BS.null bs
+        then pure 0
+        else do
+          r <- try @IOException (fdWrite fd bs)
+          case r of
+            Right n -> do
+              let rest = BS.drop (fromIntegral n) bs
+              if BS.null rest
+                then pure 0
+                else atomically ((True <$ stop) `orElse` pure False) >>= bool (loop rest) (pure (BS.length rest))
+            Left e
+              | errnoIs eAGAIN e ->
+                  ready g stop threadWaitWriteSTM fd >>= \case
+                    Ready -> loop bs
+                    Stopped -> pure (BS.length bs)
+                    Closing -> throwIO (closed name)
+              | errnoIs eINTR e -> loop bs
+              | otherwise -> throwIO e
 
 -- | Whether the exception is the errno's.
 errnoIs :: Errno -> IOException -> Bool

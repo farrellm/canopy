@@ -2192,7 +2192,17 @@ it. Unlike the character's, this keeps the child's output, which may hold the ma
 (§7.3), and echoes no `^C`. The character also restarts output that Ctrl-S stopped (`IXON`), which
 `TIOCSIG` does not, so the sender first types the start character (`VSTART`), which the line
 discipline consumes; without it the child is signalled but stays blocked on its next write
-(regression 104). Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`.
+(regression 104).
+
+An interrupt cuts short the write under way (§6.3), which may be a bracketed paste (§7.5). A child
+that reads keys itself would then take `0x03` as more of the paste's text, and wait for an end that
+never comes, so canopy keeps track of whether its writes to the terminal have left a paste open, and
+if so types the rest of a marker cut in two, then `ESC[201~`, before the `0x03` (regression 105).
+Keeping the paste whole instead would put the interrupt back behind input the child is not reading.
+Where the interrupt is a signal nothing is typed: the signal ends the child's reading, and the paste
+was discarded with the rest of its input.
+
+Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`.
 
 ### 6.3 The child as an effect
 

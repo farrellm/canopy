@@ -261,6 +261,20 @@ pty =
         interrupt cid
         _ <- liftIO (outputUntil q cid " 03")
         pass,
+    -- Regression 105 (DESIGN.md §6.2): the interrupt cut a bracketed paste
+    -- short, and its byte was then more of the paste's text. The child reads
+    -- nothing until after the interrupt, so the paste cannot all be written.
+    testCase "regression 105: an interrupt closes the paste it cut short" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "stty raw -echo; echo up; sleep 2; exec cat -v"])
+        _ <- liftIO (outputUntil q cid "up\n")
+        send cid ("\ESC[200~" <> BS.replicate 1_000_000 0x78 <> "\ESC[201~")
+        liftIO (threadDelay 200_000)
+        interrupt cid
+        out <- liftIO (outputUntil q cid "^C")
+        liftIO $ do
+          assertBool "the paste is closed before the interrupt" ("x^[[201~^C" `BS.isSuffixOf` out)
+          assertBool "the paste was cut short" (BS.count 0x78 out < 1_000_000),
     -- Regression 103 (DESIGN.md §6.3): a sink that threw on a writer's event
     -- ended the writer alone, and what was sent to it after was lost with no
     -- event to say so.
