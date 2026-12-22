@@ -190,9 +190,10 @@ endInput m
   | Seq.null m.queued = (m, sendEnd m)
   | otherwise = (m & #queued %~ (Seq.|> QueuedEnd), [])
 
--- | The child's end-of-file character sent to it, if it has one.
+-- | The child's end-of-file character sent to it, if it has one. One that
+-- has not reported its settings yet has a new terminal's, C-d itself.
 sendEnd :: Model -> [Command]
-sendEnd m = [SendChild c (one eof) | Just c <- [liveChild m.child], Just eof <- [m.termios >>= (.endOfFile)]]
+sendEnd m = [SendChild c (one eof) | Just c <- [liveChild m.child], Just eof <- [maybe (Just 0x04) (.endOfFile) m.termios]]
 
 -- | C-c: a busy child is interrupted, and what was queued for it is
 -- dropped. At a prompt the editor has already cleared the input.

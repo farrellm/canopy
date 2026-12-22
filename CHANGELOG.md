@@ -81,6 +81,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A host resize between canopy's reading of the size and its `SIGWINCH` handler left the child at
     the old size until the next one. The handler is now installed first. The window is a few
     instructions, which a test cannot arrange, so it has no regression case.
+  - C-d typed before the child's terminal had reported its settings, as one typed while canopy
+    probes the host is, was dropped. It is now sent as a new terminal's end-of-file character, `^D`
+    (regression 115).
+  - Two host resizes close together could be told in the wrong order, each `SIGWINCH` being handled
+    on a thread of its own, which left the child at the older size until the next one. The size is
+    now read and told by one of them at a time. A test cannot arrange the order, so it has no
+    regression case.
 - The child as an effect (M3.3, DESIGN.md §6.3, D28, D49): `Canopy.Child`'s `Child` (`spawn`,
   `send`, `sendUnechoed`, `submit`, `resize`), its plain values in `Canopy.Child.Model`
   (`Launch`, `ChildId`, `SpawnError`, `ChildEvent`, `Termios`). `runChildPty` gives each child a

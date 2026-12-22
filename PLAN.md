@@ -604,6 +604,12 @@ budgets met, or each miss recorded (§13).
   M3.4's rule stays until M3.8's echo for a child that has sent only `A` and `B` (ghci), and for an
   empty submission, for which a shell may send neither. A test: from a child that has sent a `C`,
   `A` twice with two inputs queued sends one.
+- A continuation prompt takes the next line. M3.4 ignores one (`A;k=s`, `k=c`), so a child that marks
+  it, as bash with a marked PS2 or §7.2's python bootstrap does, stays `Busy`: the next line is
+  queued for a primary prompt that cannot come, and C-c, which loses both lines, is the only way on.
+  It is not `Ready`, where C-c would no longer interrupt the child: the model needs a state or a
+  field for it. A test: an unfinished input, its continuation prompt, then the line that finishes it
+  is sent; and C-c at the continuation prompt interrupts the child.
 - Scripted-child tests: blocks delimited correctly across chunk boundaries; a finished block is
   unchanged by a later `clear`, a `reset` and the scrollback's pruning.
 

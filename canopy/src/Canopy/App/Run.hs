@@ -33,7 +33,7 @@ import Canopy.App.Update (update)
 import Canopy.App.View (live)
 import Canopy.Child (Child, runChildPty)
 import Canopy.Child.Model (Launch)
-import Control.Concurrent (forkIO, killThread)
+import Control.Concurrent (forkIO, killThread, withMVar)
 import Control.Concurrent.STM (TBQueue, newTBQueueIO, writeTBQueue)
 import Control.Exception (IOException, bracket, throwIO, try)
 import Effectful (Eff, runEff, (:>))
@@ -114,7 +114,11 @@ runSession :: Session -> IO (Either VersionMismatch Model)
 runSession s = do
   q <- newTBQueueIO s.queueSize
   overdrawn <- newTVarIO False
-  let tellSize = size s.tty >>= traverse_ (atomically . writeTBQueue q . HostResized)
+  telling <- newMVar ()
+  -- Each signal's handler has a thread of its own. One at a time reads the
+  -- size and tells it, so that an older size is never told after a newer one,
+  -- which would leave the child at it.
+  let tellSize = withMVar telling $ \_ -> size s.tty >>= traverse_ (atomically . writeTBQueue q . HostResized)
       -- Back from a stop, the shell has drawn over the live region. The size
       -- may have changed too, and telling it wakes the loop, which draws.
       resumed = atomically (writeTVar overdrawn True) >> tellSize

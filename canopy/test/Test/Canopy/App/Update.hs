@@ -91,6 +91,11 @@ tests =
       testCase "C-d with nothing queued goes to a busy child at once" $ do
         let (_, cs) = run (atPrompt <> [FromChild (TermiosChanged c0 cooked)] <> keys "a" <> [enter, ctrl 'd'])
         filter isSend cs @?= [SendChild c0 "a\n", SendChild c0 "\EOT"],
+      testCase "regression 115: C-d before the child's settings are known reaches it" $ do
+        let (_, cs) = run [Spawned (Right c0), ctrl 'd']
+        cs @?= [SendChild c0 "\EOT"]
+        let (_, cs') = run [Spawned (Right c0), FromChild (TermiosChanged c0 cooked {endOfFile = Nothing}), ctrl 'd']
+        cs' @?= [],
       testCase "regression 111: a size the host does not say keeps the one before" $ do
         let (m, cs) = run (atPrompt <> [HostResized (Size 0 0 0 0)])
         cs @?= []
