@@ -19,6 +19,7 @@ import Canopy.App.Model (ChildState (..), ExitStatus (..), Model (..))
 import Canopy.App.Run (runSession, session)
 import Canopy.Child.Model (Launch (..))
 import Effectful (runEff)
+import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding)
 import System.Directory (getCurrentDirectory)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
@@ -51,8 +52,12 @@ parseArgs = \case
   _ -> Usage
 
 -- | Run @canopy@ with the process's arguments, and exit as the child did.
+-- The arguments, the environment and paths are read as UTF-8 whatever the
+-- locale, as the child is given them: read as the C locale's ASCII, every
+-- other character would be lost.
 main :: IO ()
-main =
+main = do
+  mkTextEncoding "UTF-8//ROUNDTRIP" >>= setFileSystemEncoding
   getArgs >>= \args -> case parseArgs args of
     Version -> do
       cs <- runEff components

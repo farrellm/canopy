@@ -23,7 +23,7 @@ import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Plugins (..),
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (submitted)
 import Tendril.Render.Doc (doc, text)
-import Tendril.Term.Input (InputEvent (..), Size)
+import Tendril.Term.Input (InputEvent (..), Size (..))
 import Tendril.Text.Buffer (Buffer)
 
 -- | The model after an event, and what it asks to be done, in order.
@@ -49,12 +49,16 @@ update ev m = case ev of
   -- deleting coalesce, and they are host input.
   EditorAnswer a -> stepEditor (millis 0) (Answer a) m
 
--- | A new host size, which the child's terminal follows.
+-- | A new host size, which the child's terminal follows. A width or height
+-- of 0 is one the host does not say, and keeps the one before.
 hostResized :: Size -> Model -> (Model, [Command])
-hostResized sz m =
+hostResized told m =
   ( m & #hostSize .~ sz,
     [ResizeChild c sz | sz /= m.hostSize, Just c <- [liveChild m.child]]
   )
+  where
+    sz = Size {columns = known m.hostSize.columns told.columns, rows = known m.hostSize.rows told.rows, width = told.width, height = told.height}
+    known before n = if n == 0 then before else n
 
 -- | What a child did. An event of a child that is not the current one is
 -- dropped.
@@ -112,7 +116,10 @@ atPrompt c m = case m.child of
       | c' /= c = (m, [])
       | otherwise = case Seq.viewl m.queued of
           Seq.EmptyL -> (m & #child .~ Ready (PromptInfo c), [])
-          t Seq.:< rest -> sendInput c t (m & #queued .~ rest)
+          QueuedInput t Seq.:< rest -> sendInput c t (m & #queued .~ rest)
+          -- The child is still at its prompt until it reads this, and one
+          -- that ignores it reads what comes after.
+          QueuedEnd Seq.:< rest -> second (sendEnd m <>) (atPrompt c (m & #queued .~ rest))
 
 -- | Send an input to a child at a prompt, which is then busy with it.
 -- Until M3.7's submission styles, an input is its lines on the terminal.
@@ -174,15 +181,18 @@ submit t m = case m.child of
   Busy _ _ -> queue
   Exited _ -> (m, [])
   where
-    queue = (m & #queued %~ (Seq.|> t), [])
+    queue = (m & #queued %~ (Seq.|> QueuedInput t), [])
 
 -- | C-d on an empty input: the child's end-of-file character, as its
--- terminal would send it (§6.2).
+-- terminal would send it (§6.2), at once, or after the inputs still queued.
 endInput :: Model -> (Model, [Command])
-endInput m = case (liveChild m.child, m.termios >>= (.endOfFile)) of
-  (Just c, Just eof) -> (m, [SendChild c (one eof)])
-  (Just _, Nothing) -> (m, [])
-  (Nothing, _) -> (m, [])
+endInput m
+  | Seq.null m.queued = (m, sendEnd m)
+  | otherwise = (m & #queued %~ (Seq.|> QueuedEnd), [])
+
+-- | The child's end-of-file character sent to it, if it has one.
+sendEnd :: Model -> [Command]
+sendEnd m = [SendChild c (one eof) | Just c <- [liveChild m.child], Just eof <- [m.termios >>= (.endOfFile)]]
 
 -- | C-c: a busy child is interrupted, and what was queued for it is
 -- dropped. At a prompt the editor has already cleared the input.

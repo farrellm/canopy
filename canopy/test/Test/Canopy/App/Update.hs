@@ -51,7 +51,7 @@ tests =
       testCase "an input submitted while the child is busy waits for its prompt" $ do
         let (m, cs) = run (atPrompt <> keys "a" <> [enter] <> keys "b" <> [enter])
         filter isSend cs @?= [SendChild c0 "a\n"]
-        m.queued @?= fromList ["b"]
+        m.queued @?= fromList [QueuedInput "b"]
         let (m', cs') = continue m [Fed c0 [promptStart]]
         cs' @?= [SendChild c0 "b\n"]
         m'.child @?= Busy (Submission c0 "b") TypeAhead
@@ -79,6 +79,23 @@ tests =
       testCase "C-d on an empty input sends the child's end-of-file character" $ do
         let (_, cs) = run (atPrompt <> [FromChild (TermiosChanged c0 cooked), ctrl 'd'])
         cs @?= [SendChild c0 "\EOT"],
+      testCase "regression 110: C-d after queued inputs waits for them" $ do
+        let (m, cs) = run (atPrompt <> [FromChild (TermiosChanged c0 cooked)] <> keys "a" <> [enter] <> keys "b" <> [enter, ctrl 'd'])
+        filter isSend cs @?= [SendChild c0 "a\n"]
+        let (m', cs') = continue m [Fed c0 [promptStart]]
+        cs' @?= [SendChild c0 "b\n"]
+        let (m'', cs'') = continue m' [Fed c0 [promptStart]]
+        cs'' @?= [SendChild c0 "\EOT"]
+        m''.queued @?= mempty
+        m''.child @?= Ready (PromptInfo c0),
+      testCase "C-d with nothing queued goes to a busy child at once" $ do
+        let (_, cs) = run (atPrompt <> [FromChild (TermiosChanged c0 cooked)] <> keys "a" <> [enter, ctrl 'd'])
+        filter isSend cs @?= [SendChild c0 "a\n", SendChild c0 "\EOT"],
+      testCase "regression 111: a size the host does not say keeps the one before" $ do
+        let (m, cs) = run (atPrompt <> [HostResized (Size 0 0 0 0)])
+        cs @?= []
+        m.hostSize @?= testSize
+        snd (continue m [HostResized (Size 100 0 0 0)]) @?= [ResizeChild c0 (Size 100 24 0 0)],
       testCase "a host resize resizes the child" $ do
         let sz = Size 100 30 0 0
             (m, cs) = run (atPrompt <> [HostResized sz])

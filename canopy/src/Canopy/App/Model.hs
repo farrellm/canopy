@@ -18,6 +18,7 @@ module Canopy.App.Model
     StartupProgress (..),
     PromptInfo (..),
     Submission (..),
+    Queued (..),
     InputFocus (..),
     Echo (..),
     ExitStatus (..),
@@ -72,6 +73,15 @@ data Submission = Submission
   }
   deriving stock (Eq, Show)
 
+-- | What waits for the child's next prompt.
+data Queued
+  = -- | an input
+    QueuedInput Text
+  | -- | C-d, pressed after inputs that still wait: the child's end-of-file
+    -- character, which must not reach it before them
+    QueuedEnd
+  deriving stock (Eq, Show)
+
 -- | Whether a busy child's input is shown (§6.4).
 data Echo
   = -- | as typed
@@ -123,7 +133,7 @@ data Model = Model
     editor :: EditorState Void,
     -- | submissions made while the child was not at a prompt, oldest first,
     -- each sent at a prompt (§6.4)
-    queued :: Seq Text,
+    queued :: Seq Queued,
     -- | the host's size
     hostSize :: Size,
     -- | whether the session is over: the loop stops after this burst

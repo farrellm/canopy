@@ -47,7 +47,7 @@ import Tendril.Editor.View (defaultTheme)
 import Tendril.Effect (Completer, History, runCompleterFromHistory, runHistoryPure)
 import Tendril.Term.Caps (modes)
 import Tendril.Term.Caps qualified as Caps
-import Tendril.Term.Input (Decoder, Size (..), decode, decoder, expire, waiting)
+import Tendril.Term.Input (Decoder, InputEvent, Size (..), decode, decoder, expire, waiting)
 import Tendril.Term.Output (Reflow (..))
 import Tendril.Term.Tty (Received (..), Tty, onResize, probe, receive, size, stdTty, useModes, withRaw)
 
@@ -113,25 +113,33 @@ session l =
 runSession :: Session -> IO (Either VersionMismatch Model)
 runSession s = do
   q <- newTBQueueIO s.queueSize
-  withRaw s.tty pass $ \raw -> do
+  overdrawn <- newTVarIO False
+  let tellSize = size s.tty >>= traverse_ (atomically . writeTBQueue q . HostResized)
+      -- Back from a stop, the shell has drawn over the live region. The size
+      -- may have changed too, and telling it wakes the loop, which draws.
+      resumed = atomically (writeTVar overdrawn True) >> tellSize
+  withRaw s.tty resumed $ \raw -> do
     (caps, early, dec) <- probe raw s.probeTimeout decoder
     useModes raw (modes caps)
     t0 <- now
-    atomically (traverse_ (writeTBQueue q . HostInput t0) early)
-    sz <- fromMaybe (Size 80 24 0 0) . mfilter (\z -> z.columns > 0 && z.rows > 0) <$> size s.tty
-    -- A size the terminal does not say is 80 by 24, which has a grid.
-    grid <- maybe (throwIO (userError "canopy: no grid for the host's size")) pure (gridSize sz)
-    let settings = Settings {launch = s.launch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Caps.widthMode caps}
-        host = HostTty {tty = s.tty, raw, events = q, widthMode = Caps.widthMode caps, sync = Caps.sync caps, reflow = s.reflow}
-    bracket (forkIO (inputThread s q dec)) killThread $ \_ ->
-      onResize (size s.tty >>= traverse_ (atomically . writeTBQueue q . HostResized))
-        $ runEff
+    -- The handler first, so that no change of size falls between the size the
+    -- child starts with and the first one told.
+    onResize tellSize $ do
+      sz <- fromMaybe (Size 80 24 0 0) . mfilter (\z -> z.columns > 0 && z.rows > 0) <$> size s.tty
+      -- A size the terminal does not say is 80 by 24, which has a grid.
+      grid <- maybe (throwIO (userError "canopy: no grid for the host's size")) pure (gridSize sz)
+      let settings = Settings {launch = s.launch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Caps.widthMode caps}
+          host = HostTty {tty = s.tty, raw, events = q, overdrawn, widthMode = Caps.widthMode caps, sync = Caps.sync caps, reflow = s.reflow}
+      -- What was typed ahead of the probe's end goes from the input thread too:
+      -- it may be more than the queue holds, and the loop has not started.
+      bracket (forkIO (tellInput q t0 early >> inputThread s q dec)) killThread $ \_ ->
+        runEff
           . fmap fst
           . runHistoryPure []
           . runCompleterFromHistory
           . runChildPty (atomically . writeTBQueue q . FromChild)
           . runGhostty
-        $ withTerminal (terminalConfig grid) (\t -> runHostTty host (eventLoop t (initialModel settings sz)))
+          $ withTerminal (terminalConfig grid) (\t -> runHostTty host (eventLoop t (initialModel settings sz)))
 
 -- | Read and decode the host until it is gone, stamping each event with
 -- when it was read.
@@ -145,8 +153,14 @@ inputThread s q = go
         _ -> atomically (writeTBQueue q HostGone)
     next (es, dec') = do
       t <- now
-      atomically (traverse_ (writeTBQueue q . HostInput t) es)
+      tellInput q t es
       go dec'
+
+-- | Queue what the host sent, each event in a transaction of its own: one
+-- read may decode to more events than the queue holds, and a transaction
+-- that writes them all could then never commit.
+tellInput :: TBQueue Event -> Time -> [InputEvent] -> IO ()
+tellInput q t = traverse_ (atomically . writeTBQueue q . HostInput t)
 
 -- | Now, as the editor counts time: milliseconds on the monotonic clock.
 now :: IO Time

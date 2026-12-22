@@ -2204,7 +2204,9 @@ Where the interrupt is a signal nothing is typed: the signal ends the child's re
 was discarded with the rest of its input. Where that input was kept (`NOFLSH`, or a flush that
 failed), the paste is closed after the signal (regression 107).
 
-Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`.
+Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`,
+after any inputs still queued for the child's next prompt (§6.4): sent before them, it would end the
+child with them unread (regression 110).
 
 ### 6.3 The child as an effect
 

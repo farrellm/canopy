@@ -28,7 +28,7 @@ module Canopy.App.Host
 where
 
 import Canopy.App.Event (Event)
-import Control.Concurrent.STM (TBQueue, flushTBQueue, readTBQueue)
+import Control.Concurrent.STM (TBQueue, flushTBQueue, readTBQueue, swapTVar)
 import Control.Exception (IOException)
 import Data.ByteString qualified as BS
 import Effectful (Dispatch (..), DispatchOf, Eff, Effect, IOE, inject, (:>))
@@ -53,7 +53,8 @@ data Host :: Effect where
   NextEvents :: Host m [Event]
   -- | Draw the live region, or erase it.
   Draw :: Maybe Doc -> Host m ()
-  -- | Print documents above the live region, into the host's scrollback.
+  -- | Print documents above the live region, into the host's scrollback. The
+  -- live region is erased for them, and shown again by the next 'Draw'.
   Commit :: [Doc] -> Host m ()
 
 type instance DispatchOf Host = Dynamic
@@ -67,6 +68,10 @@ data HostTty = HostTty
   { tty :: Tty,
     raw :: Raw,
     events :: TBQueue Event,
+    -- | set when something else has drawn over the live region (a shell,
+    -- while canopy was stopped): the next draw takes it to have nothing
+    -- drawn, and draws whole where the cursor is
+    overdrawn :: TVar Bool,
     widthMode :: WidthMode,
     sync :: Sync,
     -- | what the host does to its rows when it becomes narrower
@@ -96,16 +101,17 @@ runHostTty h act = do
     (evalState sc0)
     ( \_ -> \case
         NextEvents -> liftIO (atomically ((:) <$> readTBQueue h.events <*> flushTBQueue h.events))
-        Draw Nothing -> onScreen h (commitScreen h [] Nothing)
+        Draw Nothing -> onScreen h (commitScreen h [])
         Draw (Just d) -> onScreen h (\sc -> onRegion (frame h.sync sc.high (lay h sc d)) sc {shownDoc = Just d})
-        Commit ds -> onScreen h (\sc -> commitScreen h ds sc.shownDoc sc)
+        Commit ds -> onScreen h (commitScreen h ds)
     )
     act
 
 -- | Change the screen and write what that takes.
 onScreen :: (IOE :> es) => HostTty -> (Screen -> (ByteString, Screen)) -> Eff (State Screen : es) ()
 onScreen h f = do
-  sc0 <- get
+  over <- atomically (swapTVar h.overdrawn False)
+  sc0 <- (\sc -> if over then sc {drawn = region} else sc) <$> get
   sz <- liftIO (size h.tty)
   let (gone, sc) = maybe ("", sc0) (resizeScreen h sc0) sz
       (bs, sc') = f sc
@@ -122,10 +128,11 @@ lay h sc = layout h.widthMode (offset sc.wide)
 onRegion :: (Region -> (ByteString, Region)) -> Screen -> (ByteString, Screen)
 onRegion f sc = let (bs, r) = f sc.drawn in (bs, sc {drawn = r})
 
--- | Documents printed above the live region, and the live region drawn
--- whole below them, if there is one.
-commitScreen :: HostTty -> [Doc] -> Maybe Doc -> Screen -> (ByteString, Screen)
-commitScreen h ds l sc = onRegion (Output.commit h.sync sc.high (map (lay h sc) ds) (lay h sc <$> l)) sc {shownDoc = l}
+-- | The live region erased, and documents printed where it was. It is not
+-- drawn again here: the loop draws it once after each burst, as it is then,
+-- and drawing the one before first would scroll the host for its rows.
+commitScreen :: HostTty -> [Doc] -> Screen -> (ByteString, Screen)
+commitScreen h ds sc = onRegion (Output.commit h.sync sc.high (map (lay h sc) ds) Nothing) sc {shownDoc = Nothing}
 
 -- | The host is this size now. A new width returns to the live region's
 -- first row (D43); a size of 0, which the terminal does not say, keeps the

@@ -573,8 +573,9 @@ budgets met, or each miss recorded (§13).
   M3.5's framing a child is at a prompt at OSC 133's primary `A`, an input is its text and a line
   feed on the terminal, and one submitted while the child is not at a prompt is queued and sent at
   the next. The terminal's replies (`WritePty`) go back to the child; C-c interrupts a busy child
-  and drops the queue; C-d on an empty input sends the child's `VEOF`; the child's exit ends the
-  session, and canopy exits as the child did (127 if it never started).
+  and drops the queue; C-d on an empty input sends the child's `VEOF`, after any queued
+  inputs; the child's exit ends the session, and canopy exits as the child did (127 if it never
+  started).
 - The loop reads and draws through a `Host` effect (`Canopy.App.Host`, D50), real over the bounded
   queue and tendril's `Output`, scripted for tests; a command reports what it found as events,
   which the loop steps before the next it read. `Test.Canopy.App.Run` runs a whole session through

@@ -90,8 +90,9 @@ executable canopy
   hs-source-dirs:   app
 
   -- Tendril.Term.Tty's handlers run while a write blocks only on the threaded
-  -- runtime (§5.7, D42).
-  ghc-options:      -threaded
+  -- runtime (§5.7, D42). Its runtime takes no options, from the command line
+  -- or GHCRTS: both are the child's (`canopy ghci +RTS -M4g`).
+  ghc-options:      -threaded -rtsopts=ignoreAll
   build-depends:
     , base ^>=4.21.2.0
     , canopy
@@ -114,10 +115,14 @@ test-suite canopy-test
   ghc-options:      -fplugin=Effectful.Plugin -threaded
 
   -- On the suite's PATH while cabal runs it (DESIGN.md §11.4).
-  build-tool-depends: canopy:canopy-fake-repl
+  build-tool-depends:
+    , canopy:canopy
+    , canopy:canopy-fake-repl
+
   other-modules:
     Test.Canopy
     Test.Canopy.App.Run
+    Test.Canopy.App.Session
     Test.Canopy.App.Update
     Test.Canopy.Child
     Test.Canopy.Child.Paste
