@@ -588,12 +588,22 @@ budgets met, or each miss recorded (§13).
 
 ### M3.5 Profiles and OSC 133 framing
 
+- First, in a CR of its own, before profiles build `Launch` values: `Launch` holds its arguments and
+  environment as `ByteString`, and `Canopy.Cli` reads both as raw bytes, so what is not UTF-8
+  reaches the child unchanged. M3.4 decodes them, and such a byte becomes U+FFFD. A regression case
+  beside 112, with the byte `0xE9` in an argument and in a variable.
 - `Canopy.Profile` type (§7.1) and `Canopy.Profile.Builtin.Generic`; `Detector`s, and choosing a
   profile from the command and the project in `Canopy.Cli`.
 - A block's status, from `D` or a profile's recogniser, `Unknown` otherwise (§7.3, D32).
 - `Canopy.Session.Frame`, `.Block`, `.Store`, `.Transcript`: the commit watermark, one tracked ref;
   a block's content captured as it is committed (§7.3, D23). `C` and `D` are taken from a child that
   sends them and derived otherwise; deriving `C` from the echo is finished in M3.8.
+- A repeated `A` is not a new prompt: a shell sends it again when it redraws one, and M3.4 takes any
+  primary `A` from a busy child as the next, so a queued input can go out early. For a child that
+  has sent a `C` or a `D`, a busy child's `A` counts only after a `C` or `D` since the submission.
+  M3.4's rule stays until M3.8's echo for a child that has sent only `A` and `B` (ghci), and for an
+  empty submission, for which a shell may send neither. A test: from a child that has sent a `C`,
+  `A` twice with two inputs queued sends one.
 - Scripted-child tests: blocks delimited correctly across chunk boundaries; a finished block is
   unchanged by a later `clear`, a `reset` and the scrollback's pruning.
 
@@ -625,6 +635,8 @@ budgets met, or each miss recorded (§13).
 - `NoEcho` for `Channel`; `CookedChild` through `SendUnechoed` (clear `ECHO`, set `ECHONL`, write,
   restore); `ChildEditorEchoes` (bytes sent + end-of-input sequence) (§7.4); runtime fallback with
   a one-time notice.
+- The end of a submission's echo lets the next `A` count as a new prompt, for every child: this
+  replaces M3.4's rule where M3.5 kept it, a child that sends only `A` and `B` and an empty line.
 - A `CookedChild` submission with a line over 4095 bytes is refused with a notice; a test shows the
   line discipline cutting one that is sent anyway (§7.4).
 - Resolves §14.2's open check on changing the echo from the master around the write. M3.3 saw
