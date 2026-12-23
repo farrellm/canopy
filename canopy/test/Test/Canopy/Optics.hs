@@ -1,13 +1,12 @@
-{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE UndecidableInstances #-}
 
 -- | The state operators over @effectful@'s static local state (DESIGN.md
--- §2.7): 'use', '.=', '%=', and 'zoomMaybe' and 'zoomMaybe'' with their
+-- §2.7): 'use', '.=', '%=', and 'zoomMaybe' with its
 -- targets present and absent.
 module Test.Canopy.Optics (tests) where
 
-import Canopy.Optics (use, zoomMaybe, zoomMaybe', (%=), (.=))
+import Canopy.Optics (use, zoomMaybe, (%=), (.=))
 import Effectful (runPureEff)
 import Effectful.State.Static.Local (get, gets, modify, put, runState)
 import Optics (Lens', makeFieldLabelsNoPrefix, makePrismLabels, (%))
@@ -83,29 +82,5 @@ tests =
                 _ <- zoomMaybe #notes $ modify ("inner" :)
                 #done %= (+ 1)
                 gets (.notes)
-        (r, s) @?= (Just ["inner"], S 0 (Paused (Job 2 ["inner"]))),
-      testCase "zoomMaybe' runs on a target that is there and writes it back" $ do
-        let (r, s) = runPureEff . runState (S 0 (Running 5)) $
-              zoomMaybe' (type S) (#phase % #_Running) $ do
-                modify @Int (* 2)
-                get @Int
-        (r, s) @?= (Just 10, S 0 (Running 10)),
-      testCase "zoomMaybe' does not run on a target that is not there" $ do
-        let (r, s) = runPureEff . runState (S 0 Idle) $
-              zoomMaybe' (type S) (#phase % #_Running) $ do
-                put (1 :: Int)
-                (.=) @S #count 99
-        (r, s) @?= (Nothing, S 0 Idle),
-      testCase "zoomMaybe' keeps a change the action made to the whole state" $ do
-        let (r, s) = runPureEff . runState (S 0 (Running 1)) $
-              zoomMaybe' (type S) (#phase % #_Running) $ do
-                (.=) @S #count 7
-                modify (+ (1 :: Int))
-        (r, s) @?= (Just (), S 7 (Running 2)),
-      testCase "zoomMaybe' drops the part if the action removed its target" $ do
-        let (r, s) = runPureEff . runState (S 0 (Running 1)) $
-              zoomMaybe' (type S) (#phase % #_Running) $ do
-                (.=) @S #phase Idle
-                put (3 :: Int)
-        (r, s) @?= (Just (), S 0 Idle)
+        (r, s) @?= (Just ["inner"], S 0 (Paused (Job 2 ["inner"])))
     ]

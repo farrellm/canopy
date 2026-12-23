@@ -235,8 +235,6 @@ three as `arguments`, since hlint does not read cabal files.
 Per module, as needed: `TemplateHaskell` (only for `makeFieldLabelsNoPrefix`,
 `makePrismLabels` and `makeEffect`), `UndecidableInstances` (only where `LabelOptic` instances are made, by
 `makeFieldLabelsNoPrefix` or by hand: their equality constraints fail the coverage condition),
-`RequiredTypeArguments` (a type a caller must name, as `zoomMaybe'`'s state, D48),
-`ExplicitNamespaces` (to pass one written `type Model`, where the name is also a constructor's),
 `TypeFamilies`, `CApiFFI`, `StrictData` (§10.7), `PatternSynonyms`,
 `DuplicateRecordFields` (where records in one module share a field name, read by record dot).
 
@@ -260,8 +258,9 @@ The rules, by module name across all packages:
    subtrees without the core, and a second rule gives the core those seven.
 3. **`Canopy.Ffi.**`** is private: `Canopy.Ffi.Pty` (the PTY shim, §6.2) to `Canopy.Child.Pty`.
 4. **The pure core does not do IO.** `Canopy.App.Model`, `.Update`, `.Event`, `.Command` and
-   `.View` may not import `Canopy.Child.**`, `Canopy.Lsp.Transport`, `Canopy.Syntax.GrammarStore`,
-   `TreeSitter.Parse`, or any `Effectful.Concurrent.**`. It sees those subsystems only through their
+   `.View` may not import `Canopy.Child.**`, `Canopy.App.Host` (the loop's host terminal, M3.4),
+   `Canopy.Lsp.Transport`, `Canopy.Syntax.GrammarStore`, `TreeSitter.Parse`, or any
+   `Effectful.Concurrent.**`. It sees those subsystems only through their
    pure model modules: the child's is `Canopy.Child.Model` (§6.3, D49), which a second rule grants
    the core, as rule 2 does ghostty's plain values. (It *may* import `TreeSitter.Tree`, `.Node` and
    `.Query`: their reads are pure functions, §5B.2, and the model holds the current input's `Tree`.) The allow-list does not include
@@ -323,10 +322,9 @@ The rules, by module name across all packages:
   `use #count` and `#count .= 0` need nothing more. `zoomMaybe (#child % #_Busy) act` runs `act`
   on the target alone: its type is `forall es'. State a :> es' => Eff es' r`, so it cannot reach
   the whole state, and a bare `get` or `use #focus` in it means the target (D48). An action that
-  must also change the whole state uses `zoomMaybe'`, whose row holds both `State`s: it takes the
-  state's type as a required argument, `zoomMaybe' (type Model) (#child % #_Ready) …`, and each
-  operation in its action names its state (`get @PromptInfo`, `use @Model #count`; each takes the
-  type first).
+  must also change the whole state returns what it found, and its caller acts on it. (M3.1's
+  `zoomMaybe'`, whose action could, went in M3.4: `update` is a function of its model, not an
+  action in `State`, and nothing needed it.)
 - Explicit export lists everywhere; `Internal` modules hold representations and their siblings the
   API.
 - No partial functions; indexing returns `Maybe` or `Either`.
@@ -353,8 +351,8 @@ The rules, by module name across all packages:
    which fails when a bound function's header text changed since its `safe`/`unsafe` was decided
    (§3.3)
 4. doctests for `tendril`, `ghostty-effectful` and `tree-sitter-effectful`
-5. `hlint --ignore-glob='lint/fixtures/**' .`, `lint/check-layering.sh`, `scripts/check-common-stanzas.sh`,
-   `scripts/check-layout-rows.py` (§3.4)
+5. `hlint --ignore-glob='lint/fixtures/**' .`, `lint/check-layering.sh`, `lint/check-wildcards.py`
+   (§10.4), `scripts/check-common-stanzas.sh`, `scripts/check-layout-rows.py` (§3.4)
 6. `ormolu --mode check $(git ls-files '*.hs')`
 7. `cabal haddock` with the coverage floor
 8. The benchmark gate (§12.3), allocation only: each benchmark suite's CSV against its committed
@@ -2100,7 +2098,7 @@ names, fallbacks from `function.builtin` to `function`) is the application's.
 | C1 engines | `Canopy.Child`, `Canopy.Child.Model`, `Canopy.Child.Pty`, `Canopy.Child.Process`, `Canopy.Ffi.Pty`; `Canopy.Syntax.GrammarStore`, `Canopy.Syntax.Grammars` (the known grammars' splices); `Canopy.Lsp.Transport`, `.Client`, `.Capabilities`; `Canopy.Watch` | Talk to the outside world; each also exposes a pure model module |
 | C2 domain | `Canopy.Profile.*`, `Canopy.Session.Frame`, `.Block`, `.Store`, `.Transcript`, `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
 | C3 app core | `Canopy.App.Model`, `.Event`, `.Command`, `.Update`, `.View` | The state machine and the view; pure (§2.6 rule 4) |
-| C4 shell | `Canopy.App.Run`, `Canopy.App.Interpret`, `Canopy.Cli`, `Main` | Wire effects, threads and interpreters. `Main` only calls into `Canopy.Cli`: lint trusts no `Main` (§2.6) |
+| C4 shell | `Canopy.App.Run`, `Canopy.App.Interpret`, `Canopy.App.Host`, `Canopy.Cli`, `Main` | Wire effects, threads and interpreters. `Main` only calls into `Canopy.Cli`: lint trusts no `Main` (§2.6) |
 
 ### 6.2 The PTY
 
@@ -2204,7 +2202,9 @@ Where the interrupt is a signal nothing is typed: the signal ends the child's re
 was discarded with the rest of its input. Where that input was kept (`NOFLSH`, or a flush that
 failed), the paste is closed after the signal (regression 107).
 
-Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`.
+Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`,
+after any inputs still queued for the child's next prompt (§6.4): sent before them, it would end the
+child with them unread (regression 110).
 
 ### 6.3 The child as an effect
 
@@ -2900,8 +2900,10 @@ ended is dropped by the client, not sent to its successor.
   decoded into closed types at query compile time (§5B.5); `EditedTree` distinct from `Tree`, so an
   edited, unparsed tree cannot be queried (§5B.2).
 - `Event` and `Command` are closed sums handled by total functions; `-Wincomplete-patterns` under
-  `-Werror` makes a new event an error everywhere it is not handled. An hlint rule rejects a wildcard
-  `_ ->` alternative in `Canopy.App.Update` so the totality is real.
+  `-Werror` makes a new event an error everywhere it is not handled. A lint check rejects a wildcard
+  `_ ->` alternative in `Canopy.App.Update`, or any other whose pattern has no constructor or literal
+  (`other ->`, `(_, _) ->`, a last equation `f _ =`), so the totality is real. It is `lint/check-wildcards.py`, with fixtures, not an hlint rule: hlint's rules match
+  expressions of a fixed shape, and cannot say "any alternative of any case" (M3.4).
 
 ### 10.5 Parse, don't validate — at startup
 
@@ -3472,8 +3474,9 @@ input; a per-session toggle hides them.
 | D45 | tendril's driver keeps one editor thread, which alone steps the editor, fed by an input thread (which owns the decoder and its timeout) and a completer thread, which asks only the newest request of each kind, and none whose text has since changed; the screen is behind a lock, so a commit may come from any thread, and each draw reads the size under it first. Raw mode and the threads last for `runLineEditor`'s body, not one input, so keys typed ahead are kept. `Completer`'s operations carry the request's revision (M2.14) | §5.5, §5.8 |
 | D46 | What a caller prints below a submitted input is its `PromptSpec`'s `afterSubmit`, drawn with the input in one draw under the screen lock, not a `Commit` after `ReadInput` returns: by then the region is released, and a commit from another thread could come between the input and what belongs below it. It is the caller's code, so it is evaluated whole before the editor's state moves and outside the lock: one that throws ends the read with the input kept, as any exception does (regression 89). `promptSpec` builds one that prints nothing (M2.15 review) | §5.8 |
 | D47 | tendril's layers (§5.2) are a lint rule (§2.6, rule 8): each of T1–T6 is imported only by its own layer, those above it, and what is outside tendril's library (`Main` included, since a consumer may use any public module). The widgets (T3) use layout (T4), as they did from M2.12, and layout never uses a widget; the order is kept, and its one exception stated, so that the layer numbers cited elsewhere stay put (refactor review) | §2.6, §5.2 |
-| D48 | `canopy` compiles with `effectful-plugin`, so `use #count` finds its state in the row, as mtl's functional dependency would (effectful's `:>` has none, and a label cannot say). The plugin commits as soon as one candidate's other constraints can be met, and it runs before a label's type is solved: inside a zoom whose action's row held the outer state as well, a bare `get` was given the outer state, because the inner one's label was not yet solved and so did not "fit". So `zoomMaybe`'s action is rank-2, `forall es'. State a :> es' => Eff es' r`: it sees only its target, so the plugin has one candidate and nothing is named, and it cannot write the target through the whole state only to be overwritten. The price is that it can use no other effect and cannot change the whole state. `zoomMaybe'` keeps the action that can, with both `State`s in its row: it takes its state's type as a required argument, which makes the plugin's choices there either right or ambiguous, and in its action each operation names its state. It stays until M3.4's `update` shows whether a zoomed action needs the whole state (a transition, §6.4), and goes if none does. The plugin's cost is the `ghc` library in canopy's build plan; no package already in the plan moved (M3.1) | §2.4, §2.7 |
+| D48 | `canopy` compiles with `effectful-plugin`, so `use #count` finds its state in the row, as mtl's functional dependency would (effectful's `:>` has none, and a label cannot say). The plugin commits as soon as one candidate's other constraints can be met, and it runs before a label's type is solved: inside a zoom whose action's row held the outer state as well, a bare `get` was given the outer state, because the inner one's label was not yet solved and so did not "fit". So `zoomMaybe`'s action is rank-2, `forall es'. State a :> es' => Eff es' r`: it sees only its target, so the plugin has one candidate and nothing is named, and it cannot write the target through the whole state only to be overwritten. The price is that it can use no other effect and cannot change the whole state. `zoomMaybe'` keeps the action that can, with both `State`s in its row: it takes its state's type as a required argument, which makes the plugin's choices there either right or ambiguous, and in its action each operation names its state. It stayed until M3.4's `update` showed whether a zoomed action needs the whole state (a transition, §6.4), and went there: `update` is a pure function of its model, not an action in `State`, so nothing zooms in it. The plugin's cost is the `ghc` library in canopy's build plan; no package already in the plan moved (M3.1) | §2.4, §2.7 |
 | D49 | The child's events reach the application through a sink its interpreter is given, which `runChildPty` calls only from each child's own threads, so it may block on a bounded queue without blocking the owner; a spawn's failure is a value. The plain values are `Canopy.Child.Model`, the one module of the child the pure core may import | §2.6, §6.3 |
+| D50 | The event loop reads its events and draws through a `Host` effect (`Canopy.App.Host`: the next burst, the live region, commits), whose real interpreter reads the bounded queue every feeder writes to and draws through tendril's `Output` as `runLineEditor` does, and whose scripted one plays bursts and records what was drawn, so the whole loop runs in a test with a scripted child and no terminal. Commands report what they find as events, which the loop steps before the next it read, never by writing to the queue it drains. The child's terminal emulator lives in `Canopy.App.Interpret`; the loop's row has neither `IOE` nor `Concurrent` (M3.4) | §1.4, §4.6, §11.4 |
 
 ### 15.2 Deferred
 

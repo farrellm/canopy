@@ -194,6 +194,9 @@ jobs:
       - name: Layering fixtures (§2.6)
         run: lint/check-layering.sh
 
+      - name: No catch-all alternative in the state machine (§10.4)
+        run: python3 lint/check-wildcards.py
+
       - name: Common stanzas agree across packages (§2.4)
         run: scripts/check-common-stanzas.sh
 

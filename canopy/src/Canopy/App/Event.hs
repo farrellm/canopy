@@ -1,0 +1,34 @@
+-- | What the event loop is told (DESIGN.md §1.4, §6.4): each feeder's
+-- input, and what an interpreted 'Canopy.App.Command.Command' reports. A
+-- closed sum, which 'Canopy.App.Update.update' handles totally (§10.4).
+module Canopy.App.Event
+  ( Event (..),
+  )
+where
+
+import Canopy.Child.Model (ChildEvent, ChildId, SpawnError)
+import Ghostty.Effectful.Event (TerminalEvent)
+import Tendril.Editor (Answer, Time)
+import Tendril.Term.Input (InputEvent, Size)
+
+-- | One thing that happened, in the order it happened.
+data Event
+  = -- | What the host sent, stamped with when its feeder read it, for the
+    -- editor's undo coalescing (§5.8).
+    HostInput Time InputEvent
+  | -- | The host's size, read after @SIGWINCH@.
+    HostResized Size
+  | -- | The host terminal is gone: the session ends.
+    HostGone
+  | -- | The child asked for ('Canopy.App.Command.SpawnChild') started, or
+    -- could not.
+    Spawned (Either SpawnError ChildId)
+  | -- | What a child did (§6.3).
+    FromChild ChildEvent
+  | -- | What the child's terminal reported as it took the child's output
+    -- or a resize (§4.5): replies to the child's queries, prompt marks and
+    -- the rest, in order.
+    Fed ChildId [TerminalEvent]
+  | -- | An answer to one of the editor's requests (§5.5).
+    EditorAnswer Answer
+  deriving stock (Eq, Show)

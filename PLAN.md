@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.3). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.4). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -565,20 +565,63 @@ budgets met, or each miss recorded (§13).
 - hlint rule: no wildcard `_ ->` in `Canopy.App.Update` (§10.4), with fixtures. (§2.6's rules 2 and
   4 for the core and the view, and their fixtures, landed with D25.)
 - Test: `update` on hand-written event sequences.
+- `update` is total over `Event`, the terminal's events and the editor's requests: it steps
+  tendril's `step` (answering `WantValidity` itself) and turns each request into a `Command`
+  (`AskHistory`, `AskCompletions`, `AskHint`, `Remember`, `CommitDocs` of the submitted input).
+  `ChildState` has `Starting` (spawning, or started), `Ready`, `Busy` with its `InputFocus` (always
+  `TypeAhead` until M3.7) and `Exited`; `Querying` and `Paging` come with M5.5 and M3.12. Until
+  M3.5's framing a child is at a prompt at OSC 133's primary `A`, an input is its text and a line
+  feed on the terminal, and one submitted while the child is not at a prompt is queued and sent at
+  the next. The terminal's replies (`WritePty`) go back to the child; C-c interrupts a busy child
+  and drops the queue; C-d on an empty input sends the child's `VEOF`, after any queued
+  inputs; the child's exit ends the session, and canopy exits as the child did (127 if it never
+  started).
+- The loop reads and draws through a `Host` effect (`Canopy.App.Host`, D50), real over the bounded
+  queue and tendril's `Output`, scripted for tests; a command reports what it found as events,
+  which the loop steps before the next it read. `Test.Canopy.App.Run` runs a whole session through
+  the loop with a scripted host and child and a real libghostty terminal. The live region is the
+  editor alone until M3.6's view; the child's output is fed to its terminal and not yet drawn.
+- The wildcard rule is `lint/check-wildcards.py`, not hlint, which cannot match any alternative of
+  any case (§10.4). `zoomMaybe'` went: `update` is a pure function, and nothing zooms (D48).
+  Checked by hand on a pseudo-terminal against the fake REPL: an input, the next prompt, C-d and
+  the exit status; and a program that does not exist. **Done.**
 
 ### M3.5 Profiles and OSC 133 framing
 
+- First, in a CR of its own, before profiles build `Launch` values: `Launch` holds its arguments and
+  environment as `ByteString`, and `Canopy.Cli` reads both as raw bytes, so what is not UTF-8
+  reaches the child unchanged. M3.4 decodes them, and such a byte becomes U+FFFD. A regression case
+  beside 112, with the byte `0xE9` in an argument and in a variable.
 - `Canopy.Profile` type (§7.1) and `Canopy.Profile.Builtin.Generic`; `Detector`s, and choosing a
   profile from the command and the project in `Canopy.Cli`.
 - A block's status, from `D` or a profile's recogniser, `Unknown` otherwise (§7.3, D32).
 - `Canopy.Session.Frame`, `.Block`, `.Store`, `.Transcript`: the commit watermark, one tracked ref;
   a block's content captured as it is committed (§7.3, D23). `C` and `D` are taken from a child that
   sends them and derived otherwise; deriving `C` from the echo is finished in M3.8.
+- A repeated `A` is not a new prompt: a shell sends it again when it redraws one, and M3.4 takes any
+  primary `A` from a busy child as the next, so a queued input can go out early. For a child that
+  has sent a `C` or a `D`, a busy child's `A` counts only after a `C` or `D` since the submission.
+  M3.4's rule stays until M3.8's echo for a child that has sent only `A` and `B` (ghci), and for an
+  empty submission, for which a shell may send neither. A test: from a child that has sent a `C`,
+  `A` twice with two inputs queued sends one.
+- An input of several lines may get a prompt after each. A `C` at a prompt makes the child busy again
+  (M3.4, regression 116), but from a child that sends only `A` and `B` the first of those prompts
+  still reads as the end of the input, and C-c does not reach the lines after it. Such a child needs
+  M3.8's echo to tell which prompt is the last.
+- A continuation prompt takes the next line. M3.4 ignores one (`A;k=s`, `k=c`), so a child that marks
+  it, as bash with a marked PS2 or §7.2's python bootstrap does, stays `Busy`: the next line is
+  queued for a primary prompt that cannot come, and C-c, which loses both lines, is the only way on.
+  It is not `Ready`, where C-c would no longer interrupt the child: the model needs a state or a
+  field for it. A test: an unfinished input, its continuation prompt, then the line that finishes it
+  is sent; and C-c at the continuation prompt interrupts the child.
 - Scripted-child tests: blocks delimited correctly across chunk boundaries; a finished block is
   unchanged by a later `clear`, a `reset` and the scrollback's pruning.
 
 ### M3.6 View
 
+- First, in a CR of its own: `Canopy.App.Host`'s screen (the region, the reflow after a resize, a
+  failed write) and `Canopy.App.Run`'s input thread are copies of `Tendril.Run`'s, as `validity` is of
+  its verdict. One module of tendril's holds each, and `Tendril.Run` and canopy both use it.
 - `Canopy.App.View`: `view :: Model -> ChildFrame -> Surface`, ghostty cells → tendril `Doc` with
   palette resolution; the running block's active-area rows in the live region (§8.3).
 - Capture after every feed, from the watermark, committed with the next frame; a PTY read fed in
@@ -605,6 +648,8 @@ budgets met, or each miss recorded (§13).
 - `NoEcho` for `Channel`; `CookedChild` through `SendUnechoed` (clear `ECHO`, set `ECHONL`, write,
   restore); `ChildEditorEchoes` (bytes sent + end-of-input sequence) (§7.4); runtime fallback with
   a one-time notice.
+- The end of a submission's echo lets the next `A` count as a new prompt, for every child: this
+  replaces M3.4's rule where M3.5 kept it, a child that sends only `A` and `B` and an empty line.
 - A `CookedChild` submission with a line over 4095 bytes is refused with a notice; a test shows the
   line discipline cutting one that is sent anyway (§7.4).
 - Resolves §14.2's open check on changing the echo from the master around the write. M3.3 saw
@@ -630,6 +675,9 @@ budgets met, or each miss recorded (§13).
 
 ### M3.11 Interrupts, exit, resize
 
+- C-d as C-c is: a `Child` operation that the child's writer resolves to the terminal's `VEOF` as it
+  writes, in order after earlier sends. It replaces `sendEnd`'s guess of `^D` for a child that has not
+  reported its settings (M3.4).
 - Ctrl-C → `Interrupt` when busy (M3.3) / clear input when editing; Ctrl-D → `VEOF` on empty input (§6.2).
 - `Exited` with restart offered, transcript kept. Host resize propagated to child and child terminal.
 - Decide whether a child's exit closes its terminal: a background process holding the slave
@@ -871,6 +919,8 @@ lists: each feature in them is a CR of its own.
 
 ### M6.3 History database
 
+- In a burst of keys the loop asks for a hint per key, all but the last stale. With a history worth
+  scanning, only the newest is asked, as `Tendril.Run` does.
 - SQLite history, answering tendril's history requests (§5.5), with context per entry; prefix up-arrow per profile; Ctrl-R fuzzy
   popup ranked by recency/project/success (§8.8).
 

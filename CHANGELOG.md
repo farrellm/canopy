@@ -48,6 +48,55 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- The app core and shell (M3.4, DESIGN.md §1.4, §6.4, D50): `Canopy.App.Event`, `.Command`,
+  `.Model` (`ChildState` with `InputFocus`), `.Update` and a first `.View` (the editor's live
+  region); `Canopy.App.Host`, the loop's host terminal as an effect, on a terminal or scripted;
+  `Canopy.App.Interpret`, which carries out commands against the child's terminal emulator;
+  `Canopy.App.Run`, the event loop (no `IOE`, no `Concurrent`) and the session's feeders on one
+  bounded queue; and `Canopy.Cli`, so `canopy PROGRAM ARGS…` runs a REPL and exits as it did
+  (`--version` keeps M0's line). A child is at a prompt at OSC 133's `A` until M3.5's framing;
+  inputs submitted meanwhile are queued. `lint/check-wildcards.py` rejects a catch-all alternative
+  in `Canopy.App.Update` (§10.4), with fixtures, and CI runs it; `Canopy.App.Host` joins §2.6 rule
+  4 (fixtures `HostFromUpdate`, `HostFromInterpret`). `Canopy.Optics` loses `zoomMaybe'`, which
+  nothing needed (D48).
+- M3.4's review, each with a regression case; `Test.Canopy.App.Session` runs the `canopy` executable
+  itself on a pseudo-terminal:
+  - More keys in one read, or typed ahead of the probe, than the event queue holds (1024) hung the
+    keyboard for good, or ended canopy: they were queued in one transaction, which could never
+    commit. Each is now queued in its own (regression 108).
+  - Back from a stop, the live region was not drawn again, and the next key was drawn as a change
+    to a region the shell had drawn over. It is now drawn whole (regression 109).
+  - C-d after inputs still queued reached the child before them, so the child exited and they were
+    lost. It now waits its turn in the queue (`Queued`, regression 110).
+  - A host resize to a size the terminal does not say (0) set the child's terminal to it; it now
+    keeps the size before, as the drawing does (regression 111).
+  - In the C locale every character of the child's arguments and environment outside ASCII was lost;
+    they are now read as UTF-8 whatever the locale (regression 112). Bytes that are not UTF-8 still
+    become U+FFFD, since `Launch` holds `Text`.
+  - `+RTS` options meant for the child, and `GHCRTS`, were taken by canopy's own runtime. It now
+    takes none (`-rtsopts=ignoreAll`, regression 113).
+  - A submitted input was printed, then drawn again as the live region before the next frame erased
+    it, so at the bottom of the screen one of many rows scrolled the host by as many again and left
+    them blank. A commit now leaves the live region to the frame after it (regression 114).
+  - A host resize between canopy's reading of the size and its `SIGWINCH` handler left the child at
+    the old size until the next one. The handler is now installed first. The window is a few
+    instructions, which a test cannot arrange, so it has no regression case.
+  - C-d typed before the child's terminal had reported its settings, as one typed while canopy
+    probes the host is, was dropped. It is now sent as a new terminal's end-of-file character, `^D`
+    (regression 115).
+  - Two host resizes close together could be told in the wrong order, each `SIGWINCH` being handled
+    on a thread of its own, which left the child at the older size until the next one. A signal
+    now only sets a flag, and the loop's host reads the size, once for however many came. A test
+    cannot arrange the order, so it has no regression case.
+  - C-c did nothing while a later line of an input of several ran: the prompt after the first line
+    was taken as the end of the whole input. An output's start (OSC 133's `C`) now makes the child
+    busy again (regression 116). A child that sends only `A` and `B` still has this until M3.8.
+  - Back from a stop with its output a pipe (`canopy ghci | tee log`), which has no size, the live
+    region was not drawn again until the next key. The loop now wakes whatever the size
+    (regression 117).
+  - An input submitted as canopy was being stopped was sent to the child but never printed: the
+    terminal refuses writes then, and the commit was dropped. The next draw now prints it. The
+    window is the stop's own, which a test cannot arrange, so it has no regression case.
 - The child as an effect (M3.3, DESIGN.md §6.3, D28, D49): `Canopy.Child`'s `Child` (`spawn`,
   `send`, `sendUnechoed`, `submit`, `resize`), its plain values in `Canopy.Child.Model`
   (`Launch`, `ChildId`, `SpawnError`, `ChildEvent`, `Termios`). `runChildPty` gives each child a

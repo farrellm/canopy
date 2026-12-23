@@ -4,10 +4,13 @@
 module Test.Canopy.Child.Pty
   ( tests,
 
-    -- * For "Test.Canopy.Child"
+    -- * For the other suites
     child,
     size,
     withTestPath,
+    readUntil,
+    readAll,
+    within,
   )
 where
 
@@ -288,18 +291,13 @@ withTestPath s = do
 spawnOrFail :: Launch -> IO Pty
 spawnOrFail = flip spawn size >=> either (assertFailure . show) pure
 
--- | What the child wrote until the text appears in it, within five seconds.
+-- | What the child wrote until the text appears in it, within ten seconds.
 readUntil :: Pty -> ByteString -> IO ByteString
-readUntil p needle = do
-  r <- timeout 5_000_000 (go "")
-  maybe (assertFailure ("timed out waiting for " <> show needle)) pure r
+readUntil p needle = within ("waiting for " <> show needle) (go "")
   where
     go acc
       | needle `BS.isInfixOf` acc = pure acc
-      | otherwise =
-          readSome p >>= \case
-            Nothing -> assertFailure ("hung up before " <> show needle <> ": " <> show acc)
-            Just bs -> go (acc <> bs)
+      | otherwise = readSome p >>= maybe (assertFailure ("hung up before " <> show needle <> ": " <> show acc)) (go . (acc <>))
 
 -- | A shell that says it runs and waits for a line, opening nothing (GNU
 -- @cat@ opens a pipe of its own, for @splice@).
@@ -311,12 +309,17 @@ waiting = child "sh" ["-c", "echo running; read x"]
 running :: Pty -> IO ()
 running p = void (readUntil p "running")
 
--- | Everything the child writes until the terminal hangs up, within five
+-- | Everything the child writes until the terminal hangs up, within ten
 -- seconds.
 readAll :: Pty -> IO ByteString
-readAll p = timeout 5_000_000 (go "") >>= maybe (assertFailure "timed out") pure
+readAll p = within "waiting for the terminal to hang up" (go "")
   where
     go acc = readSome p >>= maybe (pure acc) (go . (acc <>))
+
+-- | The action's result, or a failure saying what it was doing if that
+-- takes more than ten seconds.
+within :: String -> IO a -> IO a
+within what = timeout 10_000_000 >=> maybe (assertFailure ("timed out " <> what)) pure
 
 -- | A path under the child's @/proc@ directory.
 proc :: Pty -> FilePath -> FilePath
