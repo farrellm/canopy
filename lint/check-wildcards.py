@@ -3,8 +3,10 @@
 
 `Event` and `Command` are closed sums handled by total functions, so that a
 new constructor is a compile error wherever it is not handled. A wildcard
-alternative (`_ -> …`) or a bare variable one (`other -> …`) would handle it
-silently, so neither may appear in `Canopy.App.Update`. hlint cannot say
+alternative (`_ -> …`), a variable one (`other -> …`), or any other whose
+pattern has no constructor or literal (`(_, _) -> …`), would handle it
+silently, and so would a function's last equation (`f _ = …`), so none may
+appear in `Canopy.App.Update`. hlint cannot say
 this (its rules match expressions of a fixed shape, not "any alternative of
 any case"), so this is a check of its own, by lines, with fixtures:
 everything under lint/fixtures/wildcard/reported must be reported, nothing
@@ -23,22 +25,32 @@ from pathlib import Path
 CHECKED = [Path("canopy/src/Canopy/App/Update.hs")]
 FIXTURES = Path("lint/fixtures/wildcard")
 
-# An alternative whose whole pattern is `_` or a variable, guarded or not:
-# at the start of a line, or after `of`, `\case` or a `;` or `{` of an
-# explicit layout.
+# An alternative's pattern, up to its arrow or its guards: at the start of a
+# line, or after `of`, `\case`, `\cases` or a `;` or `{` of an explicit
+# layout. A lambda's argument has a `\` before it, so it is none.
 ALTERNATIVE = re.compile(
-    r"(?:^\s*|\bof\s+|\\case\s+|[;{]\s*)(_|[a-z][A-Za-z0-9_']*)\s*(?:\|[^>]*)?->"
+    r"(?:^\s*|\bof\s+|\\cases?\s+|[;{]\s*)([^\s|;{}\\=<>-][^|;{}\\=<>-]*?)\s*(?:\|[^>]*)?->"
 )
-# A type signature's continuation line (`  a ->`) is not an alternative.
-# A pattern alone on its line: `_`, or a variable.
-LONE_PATTERN = re.compile(r"^\s*(_|[a-z][A-Za-z0-9_']*)\s*$")
+# A function's equation: its indentation, its name and its arguments.
+EQUATION = re.compile(r"^(\s*)([a-z][A-Za-z0-9_']*)\s+([^\s|=<>:\\][^|=<>\\]*?)\s*(?:\||=(?![=>])|$)")
+VARIABLE = re.compile(r"(?<![A-Za-z0-9_'])[a-z_][A-Za-z0-9_']*")
 # An `=` that binds, not one of `=>`, `==`, `>=`, `<=`, `/=`.
 BINDING = re.compile(r"(?<![=<>/:])=(?![=>])")
 KEYWORDS = {"forall", "if", "then", "else", "let", "in", "do", "where", "case", "of"}
 
 
+def matches_anything(pattern: str) -> bool:
+    """Whether a pattern has variables and wildcards but no constructor or
+    literal, however it is spelt: `_`, `other`, `x@_`, `!x`, `(_, _)`."""
+    names = VARIABLE.findall(pattern)
+    rest = VARIABLE.sub("", pattern)
+    return bool(names) and KEYWORDS.isdisjoint(names) and not re.search(r"[A-Z0-9\"'\[:]", rest)
+
+
 def catch_alls(path: Path) -> list[tuple[int, str]]:
     found = []
+    # The function each indentation's last equation is of.
+    equations: dict[int, str] = {}
     in_signature = False
     lines = path.read_text().splitlines()
     for n, line in enumerate(lines, 1):
@@ -55,15 +67,22 @@ def catch_alls(path: Path) -> list[tuple[int, str]]:
             if code[:1].isspace() and not BINDING.search(code):
                 continue
             in_signature = False
-        for m in ALTERNATIVE.finditer(code):
-            if m.group(1) not in KEYWORDS:
-                found.append((n, line.rstrip()))
+        caught = any(matches_anything(m.group(1)) for m in ALTERNATIVE.finditer(code))
         # ormolu puts a guarded alternative's guards on the lines after its
         # pattern, so a pattern alone on its line, before a guard, is one too.
-        if LONE_PATTERN.match(code) and stripped not in KEYWORDS:
+        # A variable applied to something there is a function's equation.
+        if matches_anything(stripped) and not re.match(r"[a-z][A-Za-z0-9_']*\s+\S", stripped):
             after = next((l.strip() for l in lines[n:] if l.split("--", 1)[0].strip()), "")
-            if after.startswith("|"):
-                found.append((n, line.rstrip()))
+            caught = caught or after.startswith("|")
+        # A second equation of one function that takes anything catches what
+        # the ones before it do not.
+        indent = len(code) - len(code.lstrip())
+        equations = {i: f for i, f in equations.items() if i <= indent}
+        if (m := EQUATION.match(code)) and m.group(2) not in KEYWORDS:
+            caught = caught or (equations.get(indent) == m.group(2) and matches_anything(m.group(3)))
+            equations[indent] = m.group(2)
+        if caught:
+            found.append((n, line.rstrip()))
     return found
 
 

@@ -235,8 +235,6 @@ three as `arguments`, since hlint does not read cabal files.
 Per module, as needed: `TemplateHaskell` (only for `makeFieldLabelsNoPrefix`,
 `makePrismLabels` and `makeEffect`), `UndecidableInstances` (only where `LabelOptic` instances are made, by
 `makeFieldLabelsNoPrefix` or by hand: their equality constraints fail the coverage condition),
-`RequiredTypeArguments` (a type a caller must name),
-`ExplicitNamespaces` (to pass one written `type Model`, where the name is also a constructor's),
 `TypeFamilies`, `CApiFFI`, `StrictData` (§10.7), `PatternSynonyms`,
 `DuplicateRecordFields` (where records in one module share a field name, read by record dot).
 
@@ -2903,8 +2901,8 @@ ended is dropped by the client, not sent to its successor.
   edited, unparsed tree cannot be queried (§5B.2).
 - `Event` and `Command` are closed sums handled by total functions; `-Wincomplete-patterns` under
   `-Werror` makes a new event an error everywhere it is not handled. A lint check rejects a wildcard
-  `_ ->` alternative in `Canopy.App.Update`, or a bare variable one (`other ->`), so the totality
-  is real. It is `lint/check-wildcards.py`, with fixtures, not an hlint rule: hlint's rules match
+  `_ ->` alternative in `Canopy.App.Update`, or any other whose pattern has no constructor or literal
+  (`other ->`, `(_, _) ->`, a last equation `f _ =`), so the totality is real. It is `lint/check-wildcards.py`, with fixtures, not an hlint rule: hlint's rules match
   expressions of a fixed shape, and cannot say "any alternative of any case" (M3.4).
 
 ### 10.5 Parse, don't validate — at startup

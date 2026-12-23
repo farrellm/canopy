@@ -13,6 +13,10 @@ module Canopy.App.Model
     initialModel,
     liveChild,
 
+    -- * The host's size
+    defaultSize,
+    sizeOr,
+
     -- * The child's lifecycle
     ChildState (..),
     StartupProgress (..),
@@ -27,13 +31,13 @@ where
 
 import Canopy.App.Command (Command (..))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
-import Optics (makeFieldLabelsNoPrefix, makePrisms)
+import Optics (makeFieldLabelsNoPrefix)
 import System.Posix.Process (ProcessStatus)
 import Tendril.Editor (EditorState, Plugins)
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (Theme)
 import Tendril.Keymap.Emacs (emacs)
-import Tendril.Term.Input (Size)
+import Tendril.Term.Input (Size (..))
 import Tendril.Text.Width (WidthMode)
 
 -- | What the session was started with, which does not change.
@@ -140,9 +144,7 @@ data Model = Model
     done :: Bool
   }
 
-makePrisms ''ChildState
 makeFieldLabelsNoPrefix ''Model
-makeFieldLabelsNoPrefix ''Settings
 
 -- | The model at the start, with the Emacs keymap, and the command that
 -- starts the child at the host's size.
@@ -159,6 +161,17 @@ initialModel s sz =
       },
     [SpawnChild s.launch sz]
   )
+
+-- | The size of a host that has never said its own: 80 by 24.
+defaultSize :: Size
+defaultSize = Size 80 24 0 0
+
+-- | The size the host told, after this one. A width or height of 0 is one
+-- the host does not say, and keeps the one before.
+sizeOr :: Size -> Size -> Size
+sizeOr before told = told {columns = known before.columns told.columns, rows = known before.rows told.rows}
+  where
+    known old new = if new == 0 then old else new
 
 -- | The child, while there is one running.
 liveChild :: ChildState -> Maybe ChildId

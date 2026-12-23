@@ -60,8 +60,7 @@ o %= f = modify (over o f)
 -- effect, and a bare 'get', 'use' or '.=' in it can mean only the target
 -- (D48). An action that must change the whole state, such as moving the
 -- model to another constructor, returns what it found and the caller acts on
--- it. (An action that could change the whole state, @zoomMaybe'@, went in
--- M3.4: the core is a pure function of its model, and nothing needed it, D48.)
+-- it.
 zoomMaybe ::
   forall s k is a r es.
   (Is k An_AffineTraversal, State s :> es) =>

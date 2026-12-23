@@ -5,13 +5,13 @@
 module Test.Canopy.App.Session (tests) where
 
 import Canopy.Child.Model (Launch (..))
-import Canopy.Child.Pty (Pty, awaitExit, processId, readSome, withPty, writeAll)
+import Canopy.Child.Pty (Pty, awaitExit, processId, resize, withPty, writeAll)
 import Data.ByteString qualified as BS
 import System.Exit (ExitCode (..))
 import System.Posix.Process (ProcessStatus (..))
 import System.Posix.Signals (sigCONT, signalProcess)
-import System.Timeout (timeout)
-import Test.Canopy.Child.Pty (child, size, withTestPath)
+import Tendril.Term.Input (Size (..))
+import Test.Canopy.Child.Pty (child, readAll, readUntil, size, withTestPath, within)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
 
@@ -21,27 +21,33 @@ tests =
     "Canopy.App.Run on a terminal"
     [ testCase "regression 108: more keys in one read than the queue holds" $
         withCanopy [] ["canopy-fake-repl"] $ \p -> do
-          readUntil p "> "
+          waitFor p "> "
           writeAll p manyKeys
           exitsWith p 7,
       testCase "regression 108: more keys typed ahead of the probe than the queue holds" $
         withCanopy [] ["canopy-fake-repl"] $ \p -> do
           -- The probe's DA1, the last of its queries: the terminal is raw.
-          readUntil p "\ESC[c"
+          waitFor p "\ESC[c"
           writeAll p manyKeys
           exitsWith p 7,
       testCase "regression 109: the live region is drawn again after a stop" $
         withCanopy [] ["canopy-fake-repl"] $ \p -> do
-          readUntil p "> "
+          waitFor p "> "
           writeAll p "abc"
-          readUntil p "abc"
+          waitFor p "abc"
           signalProcess sigCONT (processId p)
-          readUntil p "abc",
+          waitFor p "abc",
+      testCase "a host resize reaches the child's terminal" $
+        withCanopy [] ["sh", "-c", "until [ \"$(stty size)\" = '30 100' ]; do sleep 0.05; done; exit 7"] $ \p -> do
+          -- The first frame: the handler is installed and the child asked for.
+          waitFor p "\ESC]8;;"
+          resize p (Size 100 30 0 0)
+          exitsWith p 7,
       testCase "regression 114: a submitted input is drawn once" $
         withCanopy [] ["canopy-fake-repl"] $ \p -> do
-          readUntil p "> "
+          waitFor p "> "
           writeAll p "\ESC[200~first\nexit 7\ESC[201~"
-          readUntil p "exit 7"
+          waitFor p "exit 7"
           writeAll p "\r"
           shown <- exitsShowing p 7
           length (filter ("exit 7" `BS.isPrefixOf`) (BS.tails shown)) @?= 1,
@@ -66,28 +72,18 @@ withCanopy env args f = do
   l <- withTestPath (child "canopy" args) {environment = libs <> env}
   withPty l size f >>= either (assertFailure . show) pure
 
--- | Read what canopy writes until the bytes appear in it, within ten seconds.
-readUntil :: Pty -> ByteString -> Assertion
-readUntil p needle = within ("waiting for " <> show needle) (go "")
-  where
-    go acc
-      | needle `BS.isInfixOf` acc = pass
-      | otherwise = readSome p >>= maybe (assertFailure ("hung up before " <> show needle <> ": " <> show acc)) (go . (acc <>))
+-- | Read what canopy writes until the bytes appear in it.
+waitFor :: Pty -> ByteString -> Assertion
+waitFor p = void . readUntil p
 
--- | Read what canopy writes until it exits, within ten seconds, with this
--- status.
+-- | Read what canopy writes until it exits, with this status.
 exitsWith :: Pty -> Int -> Assertion
 exitsWith p n = void (exitsShowing p n)
 
 -- | 'exitsWith', and what canopy wrote until then.
 exitsShowing :: Pty -> Int -> IO ByteString
-exitsShowing p n = within "waiting for its exit" $ do
-  shown <- drain ""
-  st <- awaitExit p
+exitsShowing p n = do
+  shown <- readAll p
+  st <- within "waiting for its exit" (awaitExit p)
   st @?= Exited (ExitFailure n)
   pure shown
-  where
-    drain acc = readSome p >>= maybe (pure acc) (drain . (acc <>))
-
-within :: String -> IO a -> IO a
-within what = timeout 10_000_000 >=> maybe (assertFailure ("timed out " <> what)) pure

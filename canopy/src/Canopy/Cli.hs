@@ -10,7 +10,6 @@ module Canopy.Cli
   ( main,
     Action (..),
     parseArgs,
-    exitCodeOf,
   )
 where
 

@@ -615,6 +615,9 @@ budgets met, or each miss recorded (§13).
 
 ### M3.6 View
 
+- First, in a CR of its own: `Canopy.App.Host`'s screen (the region, the reflow after a resize, a
+  failed write) and `Canopy.App.Run`'s input thread are copies of `Tendril.Run`'s, as `validity` is of
+  its verdict. One module of tendril's holds each, and `Tendril.Run` and canopy both use it.
 - `Canopy.App.View`: `view :: Model -> ChildFrame -> Surface`, ghostty cells → tendril `Doc` with
   palette resolution; the running block's active-area rows in the live region (§8.3).
 - Capture after every feed, from the watermark, committed with the next frame; a PTY read fed in
@@ -668,6 +671,9 @@ budgets met, or each miss recorded (§13).
 
 ### M3.11 Interrupts, exit, resize
 
+- C-d as C-c is: a `Child` operation that the child's writer resolves to the terminal's `VEOF` as it
+  writes, in order after earlier sends. It replaces `sendEnd`'s guess of `^D` for a child that has not
+  reported its settings (M3.4).
 - Ctrl-C → `Interrupt` when busy (M3.3) / clear input when editing; Ctrl-D → `VEOF` on empty input (§6.2).
 - `Exited` with restart offered, transcript kept. Host resize propagated to child and child terminal.
 - Decide whether a child's exit closes its terminal: a background process holding the slave
@@ -909,6 +915,8 @@ lists: each feature in them is a CR of its own.
 
 ### M6.3 History database
 
+- In a burst of keys the loop asks for a hint per key, all but the last stale. With a history worth
+  scanning, only the newest is asked, as `Tendril.Run` does.
 - SQLite history, answering tendril's history requests (§5.5), with context per entry; prefix up-arrow per profile; Ctrl-R fuzzy
   popup ranked by recency/project/success (§8.8).
 

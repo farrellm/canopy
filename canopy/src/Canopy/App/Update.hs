@@ -8,7 +8,6 @@
 -- constructor is a compile error here until it is handled.
 module Canopy.App.Update
   ( update,
-    validity,
   )
 where
 
@@ -23,7 +22,7 @@ import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Plugins (..),
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (submitted)
 import Tendril.Render.Doc (doc, text)
-import Tendril.Term.Input (InputEvent (..), Size (..))
+import Tendril.Term.Input (InputEvent (..), Size)
 import Tendril.Text.Buffer (Buffer)
 
 -- | The model after an event, and what it asks to be done, in order.
@@ -44,21 +43,19 @@ update ev m = case ev of
     Busy _ _ -> (m, [])
     Exited _ -> (m, [])
   FromChild ce -> fromChild ce m
-  Fed c tevs -> foldl' (\(m', cs) te -> second (cs <>) (terminalEvent c te m')) (m, []) tevs
+  Fed c tevs -> second concat (mapAccumL (flip (terminalEvent c)) m tevs)
   -- The answer's own time is not the editor's concern: only typing and
   -- deleting coalesce, and they are host input.
   EditorAnswer a -> stepEditor (millis 0) (Answer a) m
 
--- | A new host size, which the child's terminal follows. A width or height
--- of 0 is one the host does not say, and keeps the one before.
+-- | A new host size, which the child's terminal follows.
 hostResized :: Size -> Model -> (Model, [Command])
 hostResized told m =
   ( m & #hostSize .~ sz,
     [ResizeChild c sz | sz /= m.hostSize, Just c <- [liveChild m.child]]
   )
   where
-    sz = Size {columns = known m.hostSize.columns told.columns, rows = known m.hostSize.rows told.rows, width = told.width, height = told.height}
-    known before n = if n == 0 then before else n
+    sz = sizeOr m.hostSize told
 
 -- | What a child did. An event of a child that is not the current one is
 -- dropped.
@@ -140,28 +137,27 @@ stepEditor t i m =
 -- stepped where they are, and their own requests follow. The editor as it
 -- was before the step is what a submitted input is drawn from.
 requests :: Time -> EditorState Void -> [Request Void] -> Model -> (Model, [Command])
-requests t before rs m = case rs of
-  [] -> (m, [])
-  r : more -> case r of
-    WantCompletion rev b at -> also (AskCompletions rev b at)
-    WantHint rev b -> also (AskHint rev b)
-    WantHistory q -> also (AskHistory q)
-    Record e -> also (Remember e)
-    WantValidity rev b ->
-      let (s', rs') = Editor.step m.settings.plugins t (Answer (Validated rev (validity m.settings.plugins rev b))) m.editor
-       in requests t before (more <> rs') (m & #editor .~ s')
-    Submit txt ->
-      let shown = CommitDocs [submitted m.settings.widthMode m.settings.plugins m.settings.theme before]
-       in andThen [shown] (submit txt m)
-    EndInput -> andThen [] (endInput m)
-    Interrupt -> andThen [] (interruptChild m)
-    -- The application binds none of its own commands yet, so 'RunApp'
-    -- carries 'Void' and cannot come.
-    -- The external editor comes with M6.13.
-    EditExternally _ _ -> requests t before more m
+requests _ _ [] m = (m, [])
+requests t before (r : more) m = case r of
+  WantCompletion rev b at -> also (AskCompletions rev b at)
+  WantHint rev b -> also (AskHint rev b)
+  WantHistory q -> also (AskHistory q)
+  Record e -> also (Remember e)
+  WantValidity rev b ->
+    let (s', rs') = Editor.step m.settings.plugins t (Answer (Validated rev (validity m.settings.plugins rev b))) m.editor
+     in requests t before (more <> rs') (m & #editor .~ s')
+  Submit txt ->
+    let shown = CommitDocs [submitted m.settings.widthMode m.settings.plugins m.settings.theme before]
+     in andThen [shown] (submit txt m)
+  EndInput -> andThen [] (endInput m)
+  Interrupt -> andThen [] (interruptChild m)
+  -- The application binds none of its own commands yet, so 'RunApp'
+  -- carries 'Void' and cannot come.
+  -- The external editor comes with M6.13.
+  EditExternally _ _ -> requests t before more m
   where
-    also c = second (c :) (requests t before (drop 1 rs) m)
-    andThen cs (m', cs') = second ((cs <> cs') <>) (requests t before (drop 1 rs) m')
+    also c = second (c :) (requests t before more m)
+    andThen cs (m', cs') = second ((cs <> cs') <>) (requests t before more m')
 
 -- | A validator's verdict, as Enter asks for it. One still 'NotReady' when
 -- asked again is taken as 'Complete' until the tree behind it can be waited

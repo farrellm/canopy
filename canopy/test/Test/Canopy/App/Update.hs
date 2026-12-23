@@ -3,11 +3,11 @@
 module Test.Canopy.App.Update
   ( tests,
     testSettings,
-    testLaunch,
     testSize,
-    promptStart,
+    cooked,
     keys,
     enter,
+    ctrl,
   )
 where
 
@@ -27,7 +27,7 @@ import Tendril.Keymap (Key (..), key, withCtrl)
 import Tendril.Term.Input (InputEvent (..), Size (..), keyEvent)
 import Tendril.Text.Width (WidthMode (..))
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
 tests :: TestTree
 tests =
@@ -129,7 +129,7 @@ tests =
         cs @?= []
         m.child @?= Ready (PromptInfo c0),
       testCase "the host going away ends the session" $
-        assertDone (fst (run [HostGone]))
+        assertBool "done" (fst (run [HostGone])).done
     ]
   where
     c0 = ChildId 0
@@ -141,11 +141,6 @@ tests =
       CommitDocs _ -> True
       _ -> False
     mark s = SemanticPrompt (PromptMark s (Point 0 0))
-    ctrl ch = HostInput (millis 9) (Key (keyEvent (withCtrl (key (Char ch)))))
-    cooked = Termios {canonical = True, echo = True, echoNewline = False, signals = True, interrupt = Just 3, endOfFile = Just 4}
-
-assertDone :: Model -> Assertion
-assertDone m = assertBool "done" m.done
 
 -- | The model after events from the start, and the commands they made.
 run :: [Event] -> (Model, [Command])
@@ -178,3 +173,11 @@ keys = map (HostInput (millis 1) . Key . keyEvent . key . Char) . toString
 -- | Enter pressed.
 enter :: Event
 enter = HostInput (millis 2) (Key (keyEvent (key Enter)))
+
+-- | A character pressed with Ctrl.
+ctrl :: Char -> Event
+ctrl ch = HostInput (millis 9) (Key (keyEvent (withCtrl (key (Char ch)))))
+
+-- | A new terminal's settings.
+cooked :: Termios
+cooked = Termios {canonical = True, echo = True, echoNewline = False, signals = True, interrupt = Just 3, endOfFile = Just 4}

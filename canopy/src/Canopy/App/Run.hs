@@ -9,8 +9,9 @@
 --   thread (§4.6): that guarantee is its signature.
 -- * __The feeders__ ('runSession') are threads that only turn bytes into
 --   events on one bounded queue: the host's input thread (decoder and escape
---   timeout, as "Tendril.Run"'s), the @SIGWINCH@ handler, and each child's
---   reader and writers, whose sink is the queue (D49). They start before
+--   timeout, as "Tendril.Run"'s), and each child's reader and writers, whose
+--   sink is the queue (D49). The @SIGWINCH@ handler only sets a flag, and the
+--   loop's host reads the size. They start before
 --   'Ghostty' does, so none can reach it; and no write blocks the loop, so
 --   a full queue holds back a feeder, never the owner (D28).
 module Canopy.App.Run
@@ -28,12 +29,12 @@ import Canopy.App.Command (Command)
 import Canopy.App.Event (Event (..))
 import Canopy.App.Host (Host, HostTty (..), draw, nextEvents, runHostTty)
 import Canopy.App.Interpret (command, gridSize)
-import Canopy.App.Model (Model (..), Settings (..), initialModel)
+import Canopy.App.Model (Model (..), Settings (..), defaultSize, initialModel, sizeOr)
 import Canopy.App.Update (update)
 import Canopy.App.View (live)
 import Canopy.Child (Child, runChildPty)
 import Canopy.Child.Model (Launch)
-import Control.Concurrent (forkIO, killThread, withMVar)
+import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.STM (TBQueue, newTBQueueIO, writeTBQueue)
 import Control.Exception (IOException, bracket, throwIO, try)
 import Effectful (Eff, runEff, (:>))
@@ -45,11 +46,12 @@ import System.IO.Error (userError)
 import Tendril.Editor (Time, defaultPlugins, millis)
 import Tendril.Editor.View (defaultTheme)
 import Tendril.Effect (Completer, History, runCompleterFromHistory, runHistoryPure)
+import Tendril.Run qualified as Tendril (Settings (..), defaultSettings)
 import Tendril.Term.Caps (modes)
 import Tendril.Term.Caps qualified as Caps
-import Tendril.Term.Input (Decoder, InputEvent, Size (..), decode, decoder, expire, waiting)
-import Tendril.Term.Output (Reflow (..))
-import Tendril.Term.Tty (Received (..), Tty, onResize, probe, receive, size, stdTty, useModes, withRaw)
+import Tendril.Term.Input (Decoder, InputEvent, decode, decoder, expire, waiting)
+import Tendril.Term.Output (Reflow)
+import Tendril.Term.Tty (Received (..), Tty, onResize, probe, receive, size, useModes, withRaw)
 
 -- | Run the loop from a model and the commands it starts with, until the
 -- session is over or no more events will come; the model it ends with.
@@ -99,12 +101,14 @@ session :: Launch -> Session
 session l =
   Session
     { launch = l,
-      tty = stdTty,
-      escapeTimeout = 50_000,
-      probeTimeout = 500_000,
-      reflow = Rewraps,
+      tty = d.tty,
+      escapeTimeout = d.escapeTimeout,
+      probeTimeout = d.probeTimeout,
+      reflow = d.reflow,
       queueSize = 1024
     }
+  where
+    d = Tendril.defaultSettings
 
 -- | Run a session: the host in raw mode with the modes its probe found,
 -- the feeders, the child, its terminal emulator and the loop; the model
@@ -114,26 +118,22 @@ runSession :: Session -> IO (Either VersionMismatch Model)
 runSession s = do
   q <- newTBQueueIO s.queueSize
   overdrawn <- newTVarIO False
-  telling <- newMVar ()
-  -- Each signal's handler has a thread of its own. One at a time reads the
-  -- size and tells it, so that an older size is never told after a newer one,
-  -- which would leave the child at it.
-  let tellSize = withMVar telling $ \_ -> size s.tty >>= traverse_ (atomically . writeTBQueue q . HostResized)
-      -- Back from a stop, the shell has drawn over the live region. The size
-      -- may have changed too, and telling it wakes the loop, which draws.
-      resumed = atomically (writeTVar overdrawn True) >> tellSize
+  winched <- newTVarIO False
+  -- Back from a stop, the shell has drawn over the live region. The size may
+  -- have changed too, and that wakes the loop, which draws.
+  let resumed = atomically (writeTVar overdrawn True >> writeTVar winched True)
   withRaw s.tty resumed $ \raw -> do
     (caps, early, dec) <- probe raw s.probeTimeout decoder
     useModes raw (modes caps)
     t0 <- now
     -- The handler first, so that no change of size falls between the size the
     -- child starts with and the first one told.
-    onResize tellSize $ do
-      sz <- fromMaybe (Size 80 24 0 0) . mfilter (\z -> z.columns > 0 && z.rows > 0) <$> size s.tty
-      -- A size the terminal does not say is 80 by 24, which has a grid.
+    onResize (atomically (writeTVar winched True)) $ do
+      -- With 80 by 24 for what the terminal does not say, it has a grid.
+      sz <- maybe defaultSize (sizeOr defaultSize) <$> size s.tty
       grid <- maybe (throwIO (userError "canopy: no grid for the host's size")) pure (gridSize sz)
       let settings = Settings {launch = s.launch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Caps.widthMode caps}
-          host = HostTty {tty = s.tty, raw, events = q, overdrawn, widthMode = Caps.widthMode caps, sync = Caps.sync caps, reflow = s.reflow}
+          host = HostTty {tty = s.tty, raw, events = q, winched, overdrawn, widthMode = Caps.widthMode caps, sync = Caps.sync caps, reflow = s.reflow}
       -- What was typed ahead of the probe's end goes from the input thread too:
       -- it may be more than the queue holds, and the loop has not started.
       bracket (forkIO (tellInput q t0 early >> inputThread s q dec)) killThread $ \_ ->

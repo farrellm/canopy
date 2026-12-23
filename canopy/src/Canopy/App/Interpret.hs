@@ -15,6 +15,7 @@ import Canopy.App.Event (Event (..))
 import Canopy.App.Host (Host, commit)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
+import Data.Ord (clamp)
 import Effectful (Eff, (:>))
 import Ghostty.Effectful (Ghostty)
 import Ghostty.Effectful.Terminal (GridSize (..), Terminal, extent, feed, noCellPixels)
@@ -53,4 +54,4 @@ command t = \case
 gridSize :: Size -> Maybe GridSize
 gridSize sz = GridSize <$> dim sz.columns <*> dim sz.rows
   where
-    dim n = extent (fromIntegral (min 65535 (max 0 n)))
+    dim = extent . fromIntegral . clamp (0, 0xFFFF)

@@ -27,8 +27,9 @@ module Canopy.App.Host
   )
 where
 
-import Canopy.App.Event (Event)
-import Control.Concurrent.STM (TBQueue, flushTBQueue, readTBQueue, swapTVar)
+import Canopy.App.Event (Event (..))
+import Canopy.App.Model (defaultSize, sizeOr)
+import Control.Concurrent.STM (TBQueue, flushTBQueue, retry, swapTVar)
 import Control.Exception (IOException)
 import Data.ByteString qualified as BS
 import Effectful (Dispatch (..), DispatchOf, Eff, Effect, IOE, inject, (:>))
@@ -68,6 +69,10 @@ data HostTty = HostTty
   { tty :: Tty,
     raw :: Raw,
     events :: TBQueue Event,
+    -- | set when the host's size may have changed: the next burst ends with
+    -- the size as it is then. A signal sets it and never waits, and however
+    -- many come before the loop looks are one resize
+    winched :: TVar Bool,
     -- | set when something else has drawn over the live region (a shell,
     -- while canopy was stopped): the next draw takes it to have nothing
     -- drawn, and draws whole where the cursor is
@@ -82,30 +87,51 @@ data HostTty = HostTty
 data Screen = Screen
   { -- | what has been drawn of the live region
     drawn :: Region,
-    -- | the live region, if one is shown
-    shownDoc :: Maybe Doc,
-    -- | the host's width and height
-    wide :: Word,
-    high :: Word
+    -- | the live region, if one is shown, and the screen's height it was
+    -- drawn for, which its window depends on
+    shownDoc :: Maybe (Word, Doc),
+    -- | the host's size
+    hostSize :: Size
   }
+
+-- | The host's width, in cells.
+wide :: Screen -> Word
+wide sc = fromIntegral sc.hostSize.columns
+
+-- | The host's height, in rows.
+high :: Screen -> Word
+high sc = fromIntegral sc.hostSize.rows
 
 -- | Run the loop's host on a terminal. Each draw reads the terminal's size
 -- first and takes a new one, returning to the live region's first row
 -- wherever the host's reflow put it; a write the terminal refuses leaves
 -- the region with nothing drawn, so the next frame draws whole.
 runHostTty :: (IOE :> es) => HostTty -> Eff (Host : es) a -> Eff es a
-runHostTty h act = do
-  sz <- liftIO (size h.tty)
-  let sc0 = Screen {drawn = region, shownDoc = Nothing, wide = maybe 80 (known 80 . (.columns)) sz, high = maybe 24 (known 24 . (.rows)) sz}
+runHostTty h =
   reinterpret
-    (evalState sc0)
+    (evalState Screen {drawn = region, shownDoc = Nothing, hostSize = defaultSize})
     ( \_ -> \case
-        NextEvents -> liftIO (atomically ((:) <$> readTBQueue h.events <*> flushTBQueue h.events))
+        NextEvents -> liftIO (burst h)
         Draw Nothing -> onScreen h (commitScreen h [])
-        Draw (Just d) -> onScreen h (\sc -> onRegion (frame h.sync sc.high (lay h sc d)) sc {shownDoc = Just d})
+        Draw (Just d) -> onScreen h (drawScreen h d)
         Commit ds -> onScreen h (commitScreen h ds)
     )
-    act
+
+-- | The events that have come, waiting for at least one, and the host's size
+-- after them if it may have changed. The flag is cleared before the size is
+-- read, so a change after the read is told by the next burst.
+burst :: HostTty -> IO [Event]
+burst h = do
+  (resizing, evs) <- atomically $ do
+    resizing <- swapTVar h.winched False
+    evs <- flushTBQueue h.events
+    when (not resizing && null evs) retry
+    pure (resizing, evs)
+  sz <- if resizing then size h.tty else pure Nothing
+  case evs <> map HostResized (maybeToList sz) of
+    -- None would say that no more will come.
+    [] -> burst h
+    all' -> pure all'
 
 -- | Change the screen and write what that takes.
 onScreen :: (IOE :> es) => HostTty -> (Screen -> (ByteString, Screen)) -> Eff (State Screen : es) ()
@@ -121,32 +147,34 @@ onScreen h f = do
 
 -- | A document laid out at the screen's width.
 lay :: HostTty -> Screen -> Doc -> Grid
-lay h sc = layout h.widthMode (offset sc.wide)
+lay h sc = layout h.widthMode (offset (wide sc))
 
 -- | Draw over the region: the bytes, and the screen with the region they
 -- leave.
 onRegion :: (Region -> (ByteString, Region)) -> Screen -> (ByteString, Screen)
 onRegion f sc = let (bs, r) = f sc.drawn in (bs, sc {drawn = r})
 
+-- | The live region drawn. One already shown is not laid out again: a burst
+-- of the child's output need not change it.
+drawScreen :: HostTty -> Doc -> Screen -> (ByteString, Screen)
+drawScreen h d sc
+  | isJust sc.drawn.shown && sc.shownDoc == Just (high sc, d) = ("", sc)
+  | otherwise = onRegion (frame h.sync (high sc) (lay h sc d)) sc {shownDoc = Just (high sc, d)}
+
 -- | The live region erased, and documents printed where it was. It is not
 -- drawn again here: the loop draws it once after each burst, as it is then,
 -- and drawing the one before first would scroll the host for its rows.
 commitScreen :: HostTty -> [Doc] -> Screen -> (ByteString, Screen)
-commitScreen h ds sc = onRegion (Output.commit h.sync sc.high (map (lay h sc) ds) Nothing) sc {shownDoc = Nothing}
+commitScreen h ds sc = onRegion (Output.commit h.sync (high sc) (map (lay h sc) ds) Nothing) sc {shownDoc = Nothing}
 
 -- | The host is this size now. A new width returns to the live region's
--- first row (D43); a size of 0, which the terminal does not say, keeps the
--- one before.
+-- first row (D43).
 resizeScreen :: HostTty -> Screen -> Size -> (ByteString, Screen)
 resizeScreen h sc sz =
-  let sc' = sc {wide = known sc.wide sz.columns, high = known sc.high sz.rows}
+  let sc' = sc {hostSize = sizeOr sc.hostSize sz}
    in case sc.shownDoc of
-        Just _ | sc'.wide /= sc.wide -> onRegion (resized h.reflow sc'.wide) sc'
+        Just _ | wide sc' /= wide sc -> onRegion (resized h.reflow (wide sc')) sc'
         _ -> ("", sc')
-
--- | A width or height the terminal reports, or this one where it says 0.
-known :: (Integral n) => Word -> n -> Word
-known fallback n = if n == 0 then fallback else fromIntegral n
 
 -- * Scripted
 

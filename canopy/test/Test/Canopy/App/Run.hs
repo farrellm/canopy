@@ -10,7 +10,6 @@ import Canopy.App.Interpret (gridSize)
 import Canopy.App.Model (ChildState (..), ExitStatus (..), Model (..), initialModel)
 import Canopy.App.Run (eventLoop)
 import Canopy.Child (Script (..), ScriptError, Sent (..), Step (..), runChildScripted)
-import Canopy.Child.Model (Termios (..))
 import Effectful (runEff)
 import Effectful.Error.Static (runErrorNoCallStack)
 import Effectful.State.Static.Local (evalState, modify, state)
@@ -18,11 +17,8 @@ import Ghostty.Effectful (runGhostty)
 import Ghostty.Effectful.Terminal (terminalConfig, withTerminal)
 import System.Exit (ExitCode (..))
 import System.Posix.Process qualified as Process
-import Tendril.Editor (millis)
 import Tendril.Effect (runCompleterFromHistory, runHistoryPure)
-import Tendril.Keymap (Key (..), key, withCtrl)
-import Tendril.Term.Input (InputEvent (..), keyEvent)
-import Test.Canopy.App.Update (enter, keys, testSettings, testSize)
+import Test.Canopy.App.Update (cooked, ctrl, enter, keys, testSettings, testSize)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
@@ -41,7 +37,7 @@ tests =
                   Expect (Sent "\EOT"),
                   Exit (Process.Exited ExitSuccess)
                 ]
-            bursts = [keys "1+1" <> [enter], [HostInput (millis 3) (Key (keyEvent (withCtrl (key (Char 'd')))))]]
+            bursts = [keys "1+1" <> [enter], [ctrl 'd']]
         grid <- maybe (assertFailure "no grid") pure (gridSize testSize)
         r <-
           runEff
@@ -65,7 +61,6 @@ tests =
           Left e -> assertFailure ("the script: " <> show e)
     ]
   where
-    cooked = Termios {canonical = True, echo = True, echoNewline = False, signals = True, interrupt = Just 3, endOfFile = Just 4}
     isCommitted = \case
       Committed _ -> True
       Live _ -> False
