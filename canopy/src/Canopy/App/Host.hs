@@ -90,6 +90,9 @@ data Screen = Screen
     -- | the live region, if one is shown, and the screen's height it was
     -- drawn for, which its window depends on
     shownDoc :: Maybe (Word, Doc),
+    -- | documents committed but not yet written: a write refused while canopy
+    -- was stopping leaves them to the next draw
+    unprinted :: [Doc],
     -- | the host's size
     hostSize :: Size
   }
@@ -105,21 +108,26 @@ high sc = fromIntegral sc.hostSize.rows
 -- | Run the loop's host on a terminal. Each draw reads the terminal's size
 -- first and takes a new one, returning to the live region's first row
 -- wherever the host's reflow put it; a write the terminal refuses leaves
--- the region with nothing drawn, so the next frame draws whole.
+-- the region with nothing drawn, so the next frame draws whole, after the
+-- documents that write would have printed.
 runHostTty :: (IOE :> es) => HostTty -> Eff (Host : es) a -> Eff es a
 runHostTty h =
   reinterpret
-    (evalState Screen {drawn = region, shownDoc = Nothing, hostSize = defaultSize})
+    (evalState Screen {drawn = region, shownDoc = Nothing, unprinted = [], hostSize = defaultSize})
     ( \_ -> \case
         NextEvents -> liftIO (burst h)
-        Draw Nothing -> onScreen h (commitScreen h [])
+        Draw Nothing -> onScreen h (commitScreen h)
         Draw (Just d) -> onScreen h (drawScreen h d)
-        Commit ds -> onScreen h (commitScreen h ds)
+        Commit ds -> do
+          modify (\sc -> sc {unprinted = sc.unprinted <> ds})
+          onScreen h (commitScreen h)
     )
 
 -- | The events that have come, waiting for at least one, and the host's size
 -- after them if it may have changed. The flag is cleared before the size is
--- read, so a change after the read is told by the next burst.
+-- read, so a change after the read is told by the next burst. An output that
+-- is no terminal has no size, and tells one of 0, which keeps the one before:
+-- the loop must still wake, to draw again after a stop.
 burst :: HostTty -> IO [Event]
 burst h = do
   (resizing, evs) <- atomically $ do
@@ -127,11 +135,9 @@ burst h = do
     evs <- flushTBQueue h.events
     when (not resizing && null evs) retry
     pure (resizing, evs)
-  sz <- if resizing then size h.tty else pure Nothing
-  case evs <> map HostResized (maybeToList sz) of
-    -- None would say that no more will come.
-    [] -> burst h
-    all' -> pure all'
+  if resizing
+    then (\sz -> evs <> [HostResized (fromMaybe (Size 0 0 0 0) sz)]) <$> size h.tty
+    else pure evs
 
 -- | Change the screen and write what that takes.
 onScreen :: (IOE :> es) => HostTty -> (Screen -> (ByteString, Screen)) -> Eff (State Screen : es) ()
@@ -143,7 +149,7 @@ onScreen h f = do
       (bs, sc') = f sc
       out = gone <> bs
   ok <- if BS.null out then pure True else fromRight False <$> try @IOException (liftIO (write h.raw out))
-  put (if ok then sc' else sc' {drawn = region})
+  put (if ok then sc' else sc' {drawn = region, unprinted = sc.unprinted})
 
 -- | A document laid out at the screen's width.
 lay :: HostTty -> Screen -> Doc -> Grid
@@ -158,14 +164,19 @@ onRegion f sc = let (bs, r) = f sc.drawn in (bs, sc {drawn = r})
 -- of the child's output need not change it.
 drawScreen :: HostTty -> Doc -> Screen -> (ByteString, Screen)
 drawScreen h d sc
+  | not (null sc.unprinted) =
+      let (printed, sc') = commitScreen h sc
+          (live, sc'') = drawScreen h d sc'
+       in (printed <> live, sc'')
   | isJust sc.drawn.shown && sc.shownDoc == Just (high sc, d) = ("", sc)
   | otherwise = onRegion (frame h.sync (high sc) (lay h sc d)) sc {shownDoc = Just (high sc, d)}
 
--- | The live region erased, and documents printed where it was. It is not
+-- | The live region erased, and the documents not yet printed where it was. It is not
 -- drawn again here: the loop draws it once after each burst, as it is then,
 -- and drawing the one before first would scroll the host for its rows.
-commitScreen :: HostTty -> [Doc] -> Screen -> (ByteString, Screen)
-commitScreen h ds sc = onRegion (Output.commit h.sync (high sc) (map (lay h sc) ds) Nothing) sc {shownDoc = Nothing}
+commitScreen :: HostTty -> Screen -> (ByteString, Screen)
+commitScreen h sc =
+  onRegion (Output.commit h.sync (high sc) (map (lay h sc) sc.unprinted) Nothing) sc {shownDoc = Nothing, unprinted = []}
 
 -- | The host is this size now. A new width returns to the live region's
 -- first row (D43).

@@ -91,6 +91,12 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - C-c did nothing while a later line of an input of several ran: the prompt after the first line
     was taken as the end of the whole input. An output's start (OSC 133's `C`) now makes the child
     busy again (regression 116). A child that sends only `A` and `B` still has this until M3.8.
+  - Back from a stop with its output a pipe (`canopy ghci | tee log`), which has no size, the live
+    region was not drawn again until the next key. The loop now wakes whatever the size
+    (regression 117).
+  - An input submitted as canopy was being stopped was sent to the child but never printed: the
+    terminal refuses writes then, and the commit was dropped. The next draw now prints it. The
+    window is the stop's own, which a test cannot arrange, so it has no regression case.
 - The child as an effect (M3.3, DESIGN.md §6.3, D28, D49): `Canopy.Child`'s `Child` (`spawn`,
   `send`, `sendUnechoed`, `submit`, `resize`), its plain values in `Canopy.Child.Model`
   (`Launch`, `ChildId`, `SpawnError`, `ChildEvent`, `Termios`). `runChildPty` gives each child a

@@ -9,7 +9,7 @@ import Canopy.Child.Pty (Pty, awaitExit, processId, resize, withPty, writeAll)
 import Data.ByteString qualified as BS
 import System.Exit (ExitCode (..))
 import System.Posix.Process (ProcessStatus (..))
-import System.Posix.Signals (sigCONT, signalProcess)
+import System.Posix.Signals (sigCONT, signalProcess, signalProcessGroup)
 import Tendril.Term.Input (Size (..))
 import Test.Canopy.Child.Pty (child, readAll, readUntil, size, withTestPath, within)
 import Test.Tasty (TestTree, testGroup)
@@ -36,6 +36,15 @@ tests =
           writeAll p "abc"
           waitFor p "abc"
           signalProcess sigCONT (processId p)
+          waitFor p "abc",
+      testCase "regression 117: the live region is drawn again after a stop when the output is a pipe" $ do
+        l <- hostLaunch [] (child "sh" ["-c", "canopy canopy-fake-repl | cat"])
+        withHost l $ \p -> do
+          waitFor p "> "
+          writeAll p "abc"
+          waitFor p "abc"
+          -- The shell, canopy and cat are one group, which the shell leads.
+          signalProcessGroup sigCONT (processId p)
           waitFor p "abc",
       testCase "a host resize reaches the child's terminal" $
         withCanopy [] ["sh", "-c", "until [ \"$(stty size)\" = '30 100' ]; do sleep 0.05; done; exit 7"] $ \p -> do
@@ -67,10 +76,18 @@ tests =
 -- @PATH@ and library path (libghostty-vt's) as its environment, and these
 -- arguments.
 withCanopy :: [(Text, Text)] -> [Text] -> (Pty -> Assertion) -> Assertion
-withCanopy env args f = do
+withCanopy env args f = hostLaunch env (child "canopy" args) >>= (`withHost` f)
+
+-- | A program that runs canopy, with this on top of the test's @PATH@ and
+-- library path as its environment.
+hostLaunch :: [(Text, Text)] -> Launch -> IO Launch
+hostLaunch env l = do
   libs <- maybe [] (\v -> [("LD_LIBRARY_PATH", toText v)]) <$> lookupEnv "LD_LIBRARY_PATH"
-  l <- withTestPath (child "canopy" args) {environment = libs <> env}
-  withPty l size f >>= either (assertFailure . show) pure
+  withTestPath l {environment = libs <> env}
+
+-- | Run the test with this on a terminal.
+withHost :: Launch -> (Pty -> Assertion) -> Assertion
+withHost l f = withPty l size f >>= either (assertFailure . show) pure
 
 -- | Read what canopy writes until the bytes appear in it.
 waitFor :: Pty -> ByteString -> Assertion
