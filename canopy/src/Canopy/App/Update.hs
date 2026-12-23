@@ -73,7 +73,8 @@ fromChild ce m = case ce of
       ReadFailed e -> "cannot read the child: " <> e
 
 -- | What the child's terminal reported. Replies to the child's queries go
--- back to it; a primary prompt's start puts the child at a prompt (§7.3).
+-- back to it; a primary prompt's start puts the child at a prompt, and an
+-- output's start makes it busy (§7.3).
 -- The rest is for later steps: blocks and their marks (M3.5), the title,
 -- the clipboard and the bell (M6).
 terminalEvent :: ChildId -> TerminalEvent -> Model -> (Model, [Command])
@@ -85,7 +86,7 @@ terminalEvent c te m = case te of
     PromptStart ContinuationPrompt -> (m, [])
     PromptStart SecondaryPrompt -> (m, [])
     InputStart -> (m, [])
-    OutputStart _ -> (m, [])
+    OutputStart line -> outputStarted c line m
     CommandEnd _ _ -> (m, [])
   Bell -> (m, [])
   TitleChanged _ -> (m, [])
@@ -117,6 +118,17 @@ atPrompt c m = case m.child of
           -- The child is still at its prompt until it reads this, and one
           -- that ignores it reads what comes after.
           QueuedEnd Seq.:< rest -> second (sendEnd m <>) (atPrompt c (m & #queued .~ rest))
+
+-- | The child runs something. One taken to be at a prompt is not: an input
+-- of several lines gets a prompt after each, and a later line now runs, which
+-- C-c must reach. The command line is the child's to say, or empty.
+outputStarted :: ChildId -> Text -> Model -> (Model, [Command])
+outputStarted c line m = case m.child of
+  Ready p | p.childId == c -> (m & #child .~ Busy (Submission c line) TypeAhead, [])
+  Ready _ -> (m, [])
+  Starting _ -> (m, [])
+  Busy _ _ -> (m, [])
+  Exited _ -> (m, [])
 
 -- | Send an input to a child at a prompt, which is then busy with it.
 -- Until M3.7's submission styles, an input is its lines on the terminal.

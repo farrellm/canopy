@@ -72,6 +72,13 @@ tests =
         let (m, cs) = run (atPrompt <> keys "a" <> [enter] <> keys "b" <> [enter, ctrl 'c'])
         assertBool "interrupted" (InterruptChild c0 `elem` cs)
         m.queued @?= mempty,
+      testCase "regression 116: C-c interrupts a later line of an input of several" $ do
+        -- The first line's prompt comes while the second is still to run.
+        let (m, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nb"), enter, Fed c0 [promptStart, mark (OutputStart "")]])
+        m.child @?= Busy (Submission c0 "") TypeAhead
+        let (m', cs) = continue m [ctrl 'c']
+        cs @?= [InterruptChild c0]
+        (fst (continue m' [Fed c0 [promptStart]])).child @?= Ready (PromptInfo c0),
       testCase "C-c at a prompt clears the input and leaves the child alone" $ do
         let (m, cs) = run (atPrompt <> keys "abc" <> [ctrl 'c'])
         assertBool "not interrupted" (InterruptChild c0 `notElem` cs)

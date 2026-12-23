@@ -88,6 +88,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
     on a thread of its own, which left the child at the older size until the next one. A signal
     now only sets a flag, and the loop's host reads the size, once for however many came. A test
     cannot arrange the order, so it has no regression case.
+  - C-c did nothing while a later line of an input of several ran: the prompt after the first line
+    was taken as the end of the whole input. An output's start (OSC 133's `C`) now makes the child
+    busy again (regression 116). A child that sends only `A` and `B` still has this until M3.8.
 - The child as an effect (M3.3, DESIGN.md §6.3, D28, D49): `Canopy.Child`'s `Child` (`spawn`,
   `send`, `sendUnechoed`, `submit`, `resize`), its plain values in `Canopy.Child.Model`
   (`Launch`, `ChildId`, `SpawnError`, `ChildEvent`, `Termios`). `runChildPty` gives each child a
