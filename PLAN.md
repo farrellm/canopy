@@ -590,10 +590,8 @@ budgets met, or each miss recorded (§13).
 
 - First, in a CR of its own, before profiles build `Launch` values: `Launch` holds its arguments and
   environment as `ByteString`, and `Canopy.Cli` reads both as raw bytes, so what is not UTF-8
-  reaches the child unchanged. M3.4 decodes them, and such a byte becomes U+FFFD. A regression case
-  beside 112, with the byte `0xE9` in an argument and in a variable. **Done** (regression 118): the
-  program and directory stay `FilePath`s, whose bytes the file system encoding keeps. unix's
-  `getEnvironment` fails on an entry with no `=`, so `Canopy.Cli` splits the raw entries itself.
+  reaches the child unchanged. A regression case beside 112, with the byte `0xE9` in an argument and
+  in a variable. **Done** (regression 118, §6.3).
 - `Canopy.Profile` type (§7.1) and `Canopy.Profile.Builtin.Generic`; `Detector`s, and choosing a
   profile from the command and the project in `Canopy.Cli`.
 - A block's status, from `D` or a profile's recogniser, `Unknown` otherwise (§7.3, D32).

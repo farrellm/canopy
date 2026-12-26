@@ -8,6 +8,7 @@ module Test.Canopy.Child.Pty
     child,
     size,
     withTestPath,
+    inherited,
     readUntil,
     readAll,
     within,
@@ -285,8 +286,12 @@ withSpawn s f = do
 -- (which holds @canopy-fake-repl@ while cabal runs the suite).
 withTestPath :: Launch -> IO Launch
 withTestPath s = do
-  path <- maybe [] (\v -> [("PATH", v)]) <$> getEnv "PATH"
+  path <- inherited "PATH"
   pure s {environment = path <> s.environment}
+
+-- | The variable as the test has it, or nothing.
+inherited :: ByteString -> IO [(ByteString, ByteString)]
+inherited k = maybe [] (\v -> [(k, v)]) <$> getEnv k
 
 -- | Start the child, without closing it after: the test does.
 spawnOrFail :: Launch -> IO Pty

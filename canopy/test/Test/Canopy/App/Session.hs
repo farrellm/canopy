@@ -8,11 +8,10 @@ import Canopy.Child.Model (Launch (..))
 import Canopy.Child.Pty (Pty, awaitExit, processId, resize, withPty, writeAll)
 import Data.ByteString qualified as BS
 import System.Exit (ExitCode (..))
-import System.Posix.Env.ByteString (getEnv)
 import System.Posix.Process (ProcessStatus (..))
 import System.Posix.Signals (sigCONT, signalProcess, signalProcessGroup)
 import Tendril.Term.Input (Size (..))
-import Test.Canopy.Child.Pty (child, readAll, readUntil, size, withTestPath, within)
+import Test.Canopy.Child.Pty (child, inherited, readAll, readUntil, size, withTestPath, within)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
 
@@ -86,7 +85,7 @@ withCanopy env args f = hostLaunch env (child "canopy" args) >>= (`withHost` f)
 -- library path as its environment.
 hostLaunch :: [(ByteString, ByteString)] -> Launch -> IO Launch
 hostLaunch env l = do
-  libs <- maybe [] (\v -> [("LD_LIBRARY_PATH", v)]) <$> getEnv "LD_LIBRARY_PATH"
+  libs <- inherited "LD_LIBRARY_PATH"
   withTestPath l {environment = libs <> env}
 
 -- | Run the test with this on a terminal.

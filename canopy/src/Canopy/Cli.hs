@@ -54,10 +54,9 @@ parseArgs = \case
   _ -> Usage
 
 -- | Run @canopy@ with the process's arguments, and exit as the child did.
--- The child's arguments and environment are the bytes canopy was given,
--- whatever the locale and whether or not they are UTF-8. Paths are read as
--- UTF-8 whatever the locale, and a byte that is not is kept through the
--- round trip.
+-- The child gets canopy's own arguments and environment as raw bytes
+-- (§6.3). Paths are read as UTF-8 whatever the locale, and keep any byte
+-- that is not.
 main :: IO ()
 main = do
   mkTextEncoding "UTF-8//ROUNDTRIP" >>= setFileSystemEncoding
