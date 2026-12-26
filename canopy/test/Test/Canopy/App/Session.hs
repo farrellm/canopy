@@ -8,6 +8,7 @@ import Canopy.Child.Model (Launch (..))
 import Canopy.Child.Pty (Pty, awaitExit, processId, resize, withPty, writeAll)
 import Data.ByteString qualified as BS
 import System.Exit (ExitCode (..))
+import System.Posix.Env.ByteString (getEnv)
 import System.Posix.Process (ProcessStatus (..))
 import System.Posix.Signals (sigCONT, signalProcess, signalProcessGroup)
 import Tendril.Term.Input (Size (..))
@@ -62,8 +63,11 @@ tests =
           length (filter ("exit 7" `BS.isPrefixOf`) (BS.tails shown)) @?= 1,
       -- The script counts bytes: a character lost is U+FFFD, three of them.
       testCase "regression 112: arguments and environment are UTF-8 in the C locale" $
-        withCanopy [("LC_ALL", "C"), ("V", "\252")] ["sh", "-c", "exit $((${#1} * 10 + ${#V}))", "sh", "\233"] $
+        withCanopy [("LC_ALL", "C"), ("V", encodeUtf8 @Text "\252")] ["sh", "-c", "exit $((${#1} * 10 + ${#V}))", "sh", encodeUtf8 @Text "\233"] $
           \p -> exitsWith p 22,
+      testCase "regression 118: arguments and environment that are not UTF-8 are unchanged" $
+        withCanopy [("V", "\xE9")] ["sh", "-c", "e=$(printf '\\351'); [ \"$1\" = \"$e\" ] && [ \"$V\" = \"$e\" ] && exit 7", "sh", "\xE9"] $
+          \p -> exitsWith p 7,
       testCase "regression 113: the runtime's options are the child's" $
         withCanopy [("GHCRTS", "-M4g")] ["sh", "-c", "exit $#", "sh", "+RTS", "-M4g", "-RTS"] $
           \p -> exitsWith p 3
@@ -75,14 +79,14 @@ tests =
 -- | Run the test with canopy on a terminal, with this on top of the test's
 -- @PATH@ and library path (libghostty-vt's) as its environment, and these
 -- arguments.
-withCanopy :: [(Text, Text)] -> [Text] -> (Pty -> Assertion) -> Assertion
+withCanopy :: [(ByteString, ByteString)] -> [ByteString] -> (Pty -> Assertion) -> Assertion
 withCanopy env args f = hostLaunch env (child "canopy" args) >>= (`withHost` f)
 
 -- | A program that runs canopy, with this on top of the test's @PATH@ and
 -- library path as its environment.
-hostLaunch :: [(Text, Text)] -> Launch -> IO Launch
+hostLaunch :: [(ByteString, ByteString)] -> Launch -> IO Launch
 hostLaunch env l = do
-  libs <- maybe [] (\v -> [("LD_LIBRARY_PATH", toText v)]) <$> lookupEnv "LD_LIBRARY_PATH"
+  libs <- maybe [] (\v -> [("LD_LIBRARY_PATH", v)]) <$> getEnv "LD_LIBRARY_PATH"
   withTestPath l {environment = libs <> env}
 
 -- | Run the test with this on a terminal.

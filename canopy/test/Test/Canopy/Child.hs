@@ -356,7 +356,7 @@ withChildren n f = do
   r <- timeout 30_000_000 . runEff . runChildPty (atomically . writeTBQueue q) $ f q
   r @?= Just ()
 
-fakeRepl :: [Text] -> Launch
+fakeRepl :: [ByteString] -> Launch
 fakeRepl = child "canopy-fake-repl"
 
 -- | Start the child, with the test's @PATH@, or fail.

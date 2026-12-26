@@ -48,6 +48,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- The child's arguments and environment are bytes (M3.5, DESIGN.md §6.3): `Launch` holds them as
+  `ByteString`, and `Canopy.Cli` reads both raw. A byte that is not UTF-8 reached the child as
+  U+FFFD; it now reaches it unchanged (regression 118).
 - The app core and shell (M3.4, DESIGN.md §1.4, §6.4, D50): `Canopy.App.Event`, `.Command`,
   `.Model` (`ChildState` with `InputFocus`), `.Update` and a first `.View` (the editor's live
   region); `Canopy.App.Host`, the loop's host terminal as an effect, on a terminal or scripted;
@@ -72,7 +75,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
     keeps the size before, as the drawing does (regression 111).
   - In the C locale every character of the child's arguments and environment outside ASCII was lost;
     they are now read as UTF-8 whatever the locale (regression 112). Bytes that are not UTF-8 still
-    become U+FFFD, since `Launch` holds `Text`.
+    became U+FFFD, since `Launch` held `Text` (fixed since, regression 118).
   - `+RTS` options meant for the child, and `GHCRTS`, were taken by canopy's own runtime. It now
     takes none (`-rtsopts=ignoreAll`, regression 113).
   - A submitted input was printed, then drawn again as the live region before the next frame erased

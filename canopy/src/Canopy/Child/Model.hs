@@ -25,14 +25,16 @@ import Foreign.C.Types (CInt)
 import System.Posix.Process (ProcessStatus)
 
 -- | What to start, and how: the program, its arguments, its whole
--- environment and its directory (§7.1).
+-- environment and its directory (§7.1). The arguments and the environment
+-- are the bytes the child gets, since neither need be UTF-8. A literal of
+-- them holds ASCII alone: any other character in one loses its high bits.
 data Launch = Launch
   { -- | the program, searched for in canopy's @PATH@ when it has no slash
     program :: FilePath,
     -- | its arguments, after its name (which is the program)
-    arguments :: [Text],
+    arguments :: [ByteString],
     -- | its whole environment: nothing is inherited that is not here
-    environment :: [(Text, Text)],
+    environment :: [(ByteString, ByteString)],
     -- | its working directory
     directory :: FilePath,
     -- | whether it gets a side channel as fd 3, for a profile that submits

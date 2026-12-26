@@ -173,8 +173,8 @@ spawn s sz = mask_ $ do
   r <-
     Ffi.spawn
       s.program
-      (map encodeUtf8 s.arguments)
-      [encodeUtf8 (k <> "=" <> v) | (k, v) <- s.environment]
+      s.arguments
+      [k <> "=" <> v | (k, v) <- s.environment]
       s.directory
       (winsize sz)
       s.sideChannel

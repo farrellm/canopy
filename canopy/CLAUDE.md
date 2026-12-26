@@ -30,6 +30,8 @@ sees only its target, so it names nothing (D48).
   through the PTY's `Guard`, which `close` waits on; the kill goes through a pidfd (Linux 5.3).
   Reads go through `canopy_pty_read` into a buffer the PTY keeps, returning the errno, not
   through unix's `fdRead` (§12.3).
+- A `Launch`'s arguments and environment are raw bytes (M3.5, §6.3). A `ByteString` literal keeps only
+  a character's low eight bits, so write a non-ASCII one with `encodeUtf8`.
 - **The child as an effect is `Canopy.Child`** (§6.3, M3.3, D28, D49). `runChildPty` gives each
   child a reader and two writer threads and calls its sink only from them, never the caller's: the
   owner must be able to drain the queue the sink fills while a write waits. The terminal and the side
