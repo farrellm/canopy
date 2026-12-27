@@ -165,6 +165,12 @@ tests =
             [Write prompt, Expect (Sent "a\n)\n"), Write ("a\r\n" <> outputStart <> "one\r\n" <> ended "0" <> prompt <> ")\r\nerror\r\n" <> ended "2" <> prompt)]
             [[HostInput (millis 1) (Paste "a\n)"), enter]]
         toList (blocks m'.store) @?= [Block "a\n)" "one" (Just Succeeded), Block "" ")\r\nerror" (Just Failed)],
+      testCase "regression 129: a later line that the child exits in has its output, from a child that marks only its prompts" $ do
+        (m, _) <-
+          play
+            [Write prompt, Expect (Sent "a\nexit\n"), Write ("a\r\none\r\n" <> prompt <> "exit\r\nbye\r\n"), Exit (Process.Exited ExitSuccess)]
+            [[HostInput (millis 1) (Paste "a\nexit"), enter]]
+        toList (blocks m.store) @?= [Block "a\nexit" "a\r\none" (Just Unknown), Block "" "exit\r\nbye" (Just Unknown)],
       testCase "a block the child exits in keeps its output" $ do
         (m, _) <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> "bye\r\n"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
         toList (blocks m.store) @?= [Block "a" "bye" (Just Unknown)]

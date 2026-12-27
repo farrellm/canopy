@@ -165,6 +165,18 @@ tests =
         let (m', _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nb\nif x:"), enter, marks (ran <> ran <> [PromptStart SecondaryPrompt])])
             ran = [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]
         m'.child @?= Continuing (sent 2) {unread = 0},
+      testCase "regression 128: the last line of an input is continued after an earlier one was" $ do
+        let ran = [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]
+            more = [PromptStart SecondaryPrompt, InputStart]
+            (m, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nfor x\ndo y\ndone\nif z"), enter, marks (ran <> more)])
+        m.child @?= Continuing (sent 1) {unread = 3}
+        -- One drawn again follows no line.
+        let (m1, _) = continue m [marksAgain more, marks (more <> ran)]
+        m1.child @?= Ready (PromptInfo c0)
+        m1.unreadAtPrompt @?= 1
+        let (m2, _) = continue m1 [marks more]
+        m2.child @?= Continuing (sent 2) {unread = 0}
+        filter (== InterruptChild c0) (snd (continue m2 [ctrl 'c'])) @?= [InterruptChild c0],
       testCase "regression 122: a primary prompt's later lines are not continuation prompts" $ do
         -- What bash and zsh send with Ghostty's shell integration.
         let twoLines = [marks [primary], marksAgain [primary], marks [PromptStart SecondaryPrompt, InputStart]]

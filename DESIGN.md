@@ -2316,7 +2316,8 @@ block's input. It is not `Busy` either: an input queued there would wait for a p
 cannot come (regression 120). An input of several lines gets a continuation prompt after each line but
 the last, so a `Submission` counts the lines no such prompt has followed, and the child asks for more
 only once there are none. A continuation prompt while `Ready` is a later line's of an input that seemed
-to end at the prompt after an earlier one, and opens a block of its own, as a `C` there does. It is
+to end at the prompt after an earlier one, and opens a block of its own, as a `C` there does. The
+lines after that one are still counted, so that the last of them can be continued too (regression 128). It is
 that only if such lines are left. Shells mark the later lines of a primary prompt the same way (`k=s`),
 as they draw it and, in bash, when they draw its last line again. So a continuation prompt between a
 primary prompt's `A` and `B`, or while `Ready` with no line left to read, is part of the primary prompt
@@ -2324,8 +2325,9 @@ primary prompt's `A` and `B`, or while `Ready` with no line left to read, is par
 above its continuation prompt (regression 126).
 
 A later line that ran with no `C` of its own (every line, from a child that sends only `A` and `B`; a
-syntax error, from a shell) ends at its `D` or the next prompt. Either while `Ready`, with lines left to
-read, gives it a block, with no input as `C` does when it names none (regression 127).
+syntax error, from a shell) ends at its `D`, the next prompt or the child's exit. Any of them while
+`Ready`, with lines left to read, gives it a block, with no input as `C` does when it names none
+(regressions 127 and 129).
 
 **A busy child may be reading its terminal** — python's `input()`, a `getLine`, a debugger, a y/n
 question — and nothing tells canopy that a process is blocked in a read. Queueing what the user
@@ -2465,12 +2467,17 @@ new, and a queued input goes out early: that is type-ahead to the shell, where t
 sends it. A blank input and an interrupted one end at any `A`. So does any submission to a child that
 sends only `A` and `B` (ghci), until the end of the echo can tell (M3.8).
 
+The row misleads after a clear or a cursor movement up, which can put a new prompt at the watermark's row
+or above it. From a REPL that marks only `A` and `B`, inside a shell that marks its output, that prompt is
+taken for the old one: the child stays `Busy`, and inputs queued wait until `C-c`. The clear itself has to
+be seen (`PLAN.md`, M3.6).
+
 A shell may mark one prompt's start twice (Ghostty's bash integration sends `A`, then `P;k=i`), and a
 queued input goes out at the first. So from any child, an `A` with no `B` since the last is the same
 prompt's (regression 124). From a child that has never sent `B`, one on a later row is a new prompt's. From
 one that has, the row says nothing: bash sends the first mark before readline takes the terminal over, so
 the line discipline echoes the queued input there, and the second mark is a row lower (regression 125).
-That leaves two limits:
+That leaves three limits:
 
 - Until a child's first `B` it cannot be told, so inputs queued before its first prompt may still go out
   together. Each one's output is then in the next one's block: bash with a slow prompt does this (`PLAN.md`,
@@ -2478,6 +2485,10 @@ That leaves two limits:
 - What a child has marked is kept for the session, not for each program in it. In a shell that sends `B`,
   a REPL that sends only `A` has its next prompt taken for the same one, so a second queued input can wait
   until `C-c`.
+- An input entered between a prompt's two start marks, while a slow prompt is drawn, has its block ended by
+  the second, which its echo put a row lower. The block has only the echo, and the output goes to one with
+  no input. Waiting for the `B` wherever the child has sent one would avoid it, but would hang the REPL
+  above that sends only `A`.
 
 **Output is fed to the child terminal in slices that end at the marks** (D51). A `D` and a clear of the
 screen often come in one read, and by the time a feed of the whole read returned, what the block looked

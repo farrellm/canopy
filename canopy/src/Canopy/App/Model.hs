@@ -176,7 +176,8 @@ data Model = Model
     -- that a start before the end is the same prompt's on any row (§7.3)
     marksPromptEnd :: Bool,
     -- | at a primary prompt, the lines sent that the child had still to read
-    -- when it came: only one of them can be continued there
+    -- when it came: only one of them can be continued there, or run with no
+    -- mark of its own
     unreadAtPrompt :: Word,
     -- | where the child's output so far leaves the search for marks
     scan :: Scan,

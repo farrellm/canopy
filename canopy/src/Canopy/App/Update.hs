@@ -76,9 +76,14 @@ fromChild ce m = case ce of
   Failed c f -> ifCurrent c (m, [CommitDocs [doc [text ("canopy: " <> failure f)]]])
   Ended c st ->
     ifCurrent c $
-      let (m', cs) = maybe (m, []) (\sub -> endBlock sub Nothing m) (submission m.child)
+      let (m', cs) = exits c
        in (m' & #child .~ Exited (ExitedWith st) & #done .~ True, cs)
   where
+    -- At a prompt, it may have exited in a later line of an input of several,
+    -- which ran with no mark of its own (regression 129).
+    exits c
+      | Ready _ <- m.child, m.unreadAtPrompt > 0 = let (sub, m') = opened c "" m in endBlock sub Nothing m'
+      | otherwise = maybe (m, []) (\sub -> endBlock sub Nothing m) (submission m.child)
     ifCurrent c r = if liveChild m.child == Just c then r else (m, [])
     failure = \case
       NoChannel -> "the child has no side channel"
@@ -206,17 +211,22 @@ continuationPrompt c at m = case m.child of
     | sub.progress /= Sent -> (m, [])
     | m.drawing || at == NotBelow -> (m, [MoveWatermark])
     | sub.unread > 1 -> (m & #child .~ Busy (sub & #unread %~ subtract 1) focus, [MoveWatermark])
-    | otherwise -> asks sub m
+    | otherwise -> asks 0 sub m
   -- A later line of an input of several, which was taken to have ended at
-  -- the prompt after an earlier one.
+  -- the prompt after an earlier one. The lines after it are still counted, so
+  -- that the last of them can be continued too (regression 128).
   Ready _
-    | not m.drawing && at == Below && m.unreadAtPrompt > 0 -> let (sub, m') = opened c "" m in asks sub m'
+    | continues && m.unreadAtPrompt > 0 -> let (sub, m') = opened c "" m in asks (m.unreadAtPrompt - 1) sub m'
     | otherwise -> (m, [MoveWatermark])
-  Continuing _ -> (m, [MoveWatermark])
+  Continuing sub
+    | continues && sub.unread > 0 -> (m & #child .~ Continuing (sub & #unread %~ subtract 1), [MoveWatermark])
+    | otherwise -> (m, [MoveWatermark])
   Starting _ -> (m, [])
   Exited _ -> (m, [])
   where
-    asks sub m' = second (MoveWatermark :) (nextQueued c (Continuing (sub & #unread .~ 0)) m')
+    -- It follows a line, and is no part of a primary prompt.
+    continues = not m.drawing && at == Below
+    asks left sub m' = second (MoveWatermark :) (nextQueued c (Continuing (sub & #unread .~ left)) m')
 
 -- | The child's output starts: it runs something. One taken to be at a prompt
 -- is not: an input of several lines gets a prompt after each, and a later line

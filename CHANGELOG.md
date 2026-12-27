@@ -72,6 +72,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
     for more of that input and sends the next one as part of it (regression 126).
   - The later lines of an input of several have their output kept where the child does not mark its
     start: it was in no block (regression 127).
+  - C-c reaches a child that asks for more of the last line of an input of several, where an earlier line
+    was continued too, and a last line that marks no start has its block there (regression 128).
+  - Nor is the output lost of a later line that the child exits in, where it does not mark its start
+    (regression 129).
 - The child's arguments and environment are bytes (M3.5, DESIGN.md §6.3): `Launch` holds them as
   `ByteString`, and `Canopy.Cli` reads both raw. A byte that is not UTF-8 reached the child as
   U+FFFD; it now reaches it unchanged (regression 118).

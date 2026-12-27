@@ -650,6 +650,12 @@ budgets met, or each miss recorded (§13).
   the cursor's place no longer stands for it. To decide: what such a block's content is; proposed, from
   the watermark to the lowest row written. Found by reading, so the test comes first: with finished
   blocks on the screen, `tput cup 5 0; echo x`.
+- The clear must also reach the prompt rule (§7.3). From a REPL that marks only `A` and `B`, inside a shell
+  that has marked its output, a prompt after a clear is at or above the watermark's row, so it is taken for
+  the old one, and the child stays `Busy` until C-c. Once the clear is seen, the row no longer says that a
+  prompt is old; the same goes for a cursor moved above the input. Tests, with the shell's `C` sent
+  first and a second input queued: `ESC[H ESC[J` then `A` and `B`; and `ESC[A ESC[A ESC[J done`, then
+  `A` and `B`. Each sends the second input.
 - Frame coalescing (~8 ms) and `RenderHold` suppression (§12.2).
 - Property: a block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells; and a flood
   of newlines loses no row. Resolves §14.2's two capture checks.
