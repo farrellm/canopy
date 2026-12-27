@@ -44,7 +44,7 @@ throughput =
     [bench "output" (whnfIO (untilEnd (sh "yes 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxy | head -c 1048576")))]
 
 -- | A shell running the command.
-sh :: Text -> Launch
+sh :: ByteString -> Launch
 sh cmd = Launch {program = "/bin/sh", arguments = ["-c", cmd], environment = [("PATH", "/usr/bin:/bin")], directory = "/", sideChannel = False}
 
 size :: Size

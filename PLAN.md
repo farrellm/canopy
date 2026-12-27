@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.4). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.4, and M3.5's first CR). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -590,8 +590,8 @@ budgets met, or each miss recorded (§13).
 
 - First, in a CR of its own, before profiles build `Launch` values: `Launch` holds its arguments and
   environment as `ByteString`, and `Canopy.Cli` reads both as raw bytes, so what is not UTF-8
-  reaches the child unchanged. M3.4 decodes them, and such a byte becomes U+FFFD. A regression case
-  beside 112, with the byte `0xE9` in an argument and in a variable.
+  reaches the child unchanged. A regression case beside 112, with the byte `0xE9` in an argument and
+  in a variable. **Done** (regression 118, §6.3).
 - `Canopy.Profile` type (§7.1) and `Canopy.Profile.Builtin.Generic`; `Detector`s, and choosing a
   profile from the command and the project in `Canopy.Cli`.
 - A block's status, from `D` or a profile's recogniser, `Unknown` otherwise (§7.3, D32).

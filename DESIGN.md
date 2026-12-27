@@ -2228,7 +2228,11 @@ data ChildEvent                                    -- Canopy.Child.Model, with L
 `Canopy.Child.Model` holds the plain values (`ChildId`, `Launch`, `SpawnError`, `ChildEvent`,
 `Termios`), and is the one module of the child that the pure core sees (§2.6 rule 4, D49): a
 `Command` names a child and what to send it, and an `Event` carries a `ChildEvent`. A spawn that
-fails is a value, as `SpawnError`, not an exception (§4.7).
+fails is a value, as `SpawnError`, not an exception (§4.7). A `Launch` holds the child's arguments and
+environment as `ByteString`, and `Canopy.Cli` reads canopy's own as raw bytes: neither need be UTF-8,
+and the child gets them unchanged whatever the locale (regressions 112 and 118). Its program and
+directory are `FilePath`s, which keep every byte through the file system encoding `Canopy.Cli` sets
+(`UTF-8//ROUNDTRIP`).
 
 Two interpreters: `runChildPty` (real) and `runChildScripted`, which plays a recorded or hand-written
 script of output in response to input, for tests (§11.4). `SendUnechoed` is one operation because

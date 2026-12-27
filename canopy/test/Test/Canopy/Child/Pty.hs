@@ -8,6 +8,7 @@ module Test.Canopy.Child.Pty
     child,
     size,
     withTestPath,
+    inherited,
     readUntil,
     readAll,
     within,
@@ -51,6 +52,7 @@ import System.Directory
   )
 import System.Exit (ExitCode (..))
 import System.IO (hClose, openTempFile)
+import System.Posix.Env.ByteString (getEnv)
 import System.Posix.Process (ProcessStatus (..), getProcessID)
 import System.Posix.Signals
   ( Handler (..),
@@ -252,11 +254,11 @@ tests =
 
 -- | A child of the program with the arguments, in canopy's environment and
 -- directory, with no side channel.
-child :: FilePath -> [Text] -> Launch
+child :: FilePath -> [ByteString] -> Launch
 child = childIn "/"
 
 -- | The same, in a directory.
-childIn :: FilePath -> FilePath -> [Text] -> Launch
+childIn :: FilePath -> FilePath -> [ByteString] -> Launch
 childIn dir prog args =
   Launch
     { program = prog,
@@ -270,7 +272,7 @@ childIn dir prog args =
 size :: Size
 size = Size {columns = 80, rows = 24, width = 0, height = 0}
 
-withChild :: FilePath -> [Text] -> (Pty -> Assertion) -> Assertion
+withChild :: FilePath -> [ByteString] -> (Pty -> Assertion) -> Assertion
 withChild prog args = withSpawn (child prog args)
 
 -- | Run the test with the child, which gets @PATH@ from the test's
@@ -284,8 +286,12 @@ withSpawn s f = do
 -- (which holds @canopy-fake-repl@ while cabal runs the suite).
 withTestPath :: Launch -> IO Launch
 withTestPath s = do
-  path <- maybe [] (\v -> [("PATH", toText v)]) <$> lookupEnv "PATH"
+  path <- inherited "PATH"
   pure s {environment = path <> s.environment}
+
+-- | The variable as the test has it, or nothing.
+inherited :: ByteString -> IO [(ByteString, ByteString)]
+inherited k = maybe [] (\v -> [(k, v)]) <$> getEnv k
 
 -- | Start the child, without closing it after: the test does.
 spawnOrFail :: Launch -> IO Pty
