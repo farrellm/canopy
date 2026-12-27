@@ -66,6 +66,12 @@ Written as changes land, not at release (DESIGN.md §2.9).
     the child busy and later inputs unsent: a prompt on a later row is a new one (regression 123).
   - A prompt whose start is marked twice, as Ghostty's bash integration does, no longer ends the block
     of an input queued before it and sends the next one early (regression 124).
+  - Nor does it when the terminal echoes that input between the two marks, which puts the second on a
+    lower row (regression 125).
+  - The last line of a shell's primary prompt, drawn again just after an input was sent, no longer asks
+    for more of that input and sends the next one as part of it (regression 126).
+  - The later lines of an input of several have their output kept where the child does not mark its
+    start: it was in no block (regression 127).
 - The child's arguments and environment are bytes (M3.5, DESIGN.md §6.3): `Launch` holds them as
   `ByteString`, and `Canopy.Cli` reads both raw. A byte that is not UTF-8 reached the child as
   U+FFFD; it now reaches it unchanged (regression 118).

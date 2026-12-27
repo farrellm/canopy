@@ -20,7 +20,9 @@ import Ghostty.Effectful (runGhostty)
 import Ghostty.Effectful.Terminal (terminalConfig, withTerminal)
 import System.Exit (ExitCode (..))
 import System.Posix.Process qualified as Process
+import Tendril.Editor (millis)
 import Tendril.Effect (runCompleterFromHistory, runHistoryPure)
+import Tendril.Term.Input (InputEvent (Paste))
 import Test.Canopy.App.Update (cooked, ctrl, enter, keys, testSettings, testSize)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
@@ -117,6 +119,52 @@ tests =
             ran input out = Write (input <> "\r\n" <> outputStart <> out <> "\r\n" <> ended "0" <> twice)
         (m, _) <- play [Write twice, Expect (Sent "a\n"), ran "a" "one", Expect (Sent "b\n"), ran "b" "two"] [keys "a" <> [enter] <> keys "b" <> [enter]]
         toList (blocks m.store) @?= [Block "a" "one" (Just Succeeded), Block "b" "two" (Just Succeeded)],
+      -- As bash does: the start marked before its line editor takes the
+      -- terminal over, so an input sent at it is echoed, and the prompt is
+      -- drawn a row lower.
+      testCase "regression 125: an input echoed inside a prompt marked twice does not end it" $ do
+        let start = "\ESC]133;A\a"
+            rest = "\ESC]133;P;k=i\a$ \ESC]133;B\a"
+            ran input out = Write (rest <> input <> "\r\n" <> outputStart <> out <> "\r\n" <> ended "0" <> start)
+        (m, _) <-
+          play
+            [ Write (start <> rest),
+              Expect (Sent "a\n"),
+              Write ("a\r\n" <> outputStart <> "one\r\n" <> ended "0" <> start),
+              Expect (Sent "b\n"),
+              Write "b\r\n",
+              ran "b" "two",
+              Expect (Sent "c\n"),
+              Write "c\r\n",
+              ran "c" "three"
+            ]
+            [keys "a" <> [enter] <> keys "b" <> [enter] <> keys "c" <> [enter]]
+        toList (blocks m.store) @?= [Block "a" "one" (Just Succeeded), Block "b" "two" (Just Succeeded), Block "c" "three" (Just Succeeded)],
+      testCase "regression 126: a primary prompt's last line drawn again asks for nothing" $ do
+        let two = "\ESC]133;A\a~/dir\r\n" <> lastLine
+            lastLine = "\ESC]133;P;k=s\a$ \ESC]133;B\a"
+        (m, _) <-
+          play
+            [ Write two,
+              Expect (Sent "a\n"),
+              Write ("\r" <> lastLine <> "a\r\n" <> outputStart <> "one\r\n" <> ended "0" <> two),
+              Expect (Sent "b\n"),
+              Write ("b\r\n" <> outputStart <> "two\r\n" <> ended "0" <> two)
+            ]
+            [keys "a" <> [enter] <> keys "b" <> [enter]]
+        toList (blocks m.store) @?= [Block "a" "one" (Just Succeeded), Block "b" "two" (Just Succeeded)],
+      testCase "regression 127: each line of an input has its output, from a child that marks only its prompts" $ do
+        (m, _) <-
+          play
+            [Write prompt, Expect (Sent "a\nb\n"), Write ("a\r\none\r\n" <> prompt <> "b\r\ntwo\r\n" <> prompt)]
+            [[HostInput (millis 1) (Paste "a\nb"), enter]]
+        toList (blocks m.store) @?= [Block "a\nb" "a\r\none" (Just Unknown), Block "" "b\r\ntwo" (Just Unknown)]
+        -- A shell marks the end of a syntax error, and not its start.
+        (m', _) <-
+          play
+            [Write prompt, Expect (Sent "a\n)\n"), Write ("a\r\n" <> outputStart <> "one\r\n" <> ended "0" <> prompt <> ")\r\nerror\r\n" <> ended "2" <> prompt)]
+            [[HostInput (millis 1) (Paste "a\n)"), enter]]
+        toList (blocks m'.store) @?= [Block "a\n)" "one" (Just Succeeded), Block "" ")\r\nerror" (Just Failed)],
       testCase "a block the child exits in keeps its output" $ do
         (m, _) <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> "bye\r\n"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
         toList (blocks m.store) @?= [Block "a" "bye" (Just Unknown)]

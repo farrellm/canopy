@@ -668,6 +668,11 @@ budgets met, or each miss recorded (§13).
   that has marked a continuation prompt, as holding it would hang one that does not; each new primary
   prompt counts off a line, and C-c clears the count. Tests: `a\nb` pasted and `later` queued, each
   status in its own block; and a child with unmarked continuation prompts does not hang.
+- Inputs typed before bash's first prompt, with Ghostty's integration and a slow prompt (30 ms), have
+  each one's output in the next one's block: the second start mark comes a row lower, before any `B` has
+  shown that the child sends one (§7.3). To decide: how to tell before the first `B`; proposed, hold the
+  second queued input until the first prompt's `B` or the first input's `C` or `D`, without hanging a
+  child that sends only `A`. Test: regression 125's transcript, with the inputs queued in `Starting`.
 - `InputFocus` (§6.4, D26): the quiet timer and its termios read; `ToProgram` on a cursor left
   mid-row, `Masked` when the child cleared `ECHO`; the focus in the prompt and its toggle key;
   masked input kept out of history.

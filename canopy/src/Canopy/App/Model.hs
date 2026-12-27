@@ -172,6 +172,9 @@ data Model = Model
     -- start (@A@) and not its end (@B@). A shell may mark the start again,
     -- and the later lines as it does a continuation prompt (§7.3)
     drawing :: Bool,
+    -- | whether the child has ever marked a primary prompt's end (@B@), so
+    -- that a start before the end is the same prompt's on any row (§7.3)
+    marksPromptEnd :: Bool,
     -- | at a primary prompt, the lines sent that the child had still to read
     -- when it came: only one of them can be continued there
     unreadAtPrompt :: Word,
@@ -206,6 +209,7 @@ initialModel s sz =
         termios = Nothing,
         marksOutput = False,
         drawing = False,
+        marksPromptEnd = False,
         unreadAtPrompt = 0,
         scan = scanStart,
         unfed = "",

@@ -131,10 +131,10 @@ promptMark :: ChildId -> Place -> PromptStep -> Model -> (Model, [Command])
 promptMark c at step m = case step of
   PromptStart PrimaryPrompt -> primaryPrompt c at m & _1 % #drawing .~ True
   PromptStart RightPrompt -> (m, [])
-  PromptStart ContinuationPrompt -> continuationPrompt c m
-  PromptStart SecondaryPrompt -> continuationPrompt c m
+  PromptStart ContinuationPrompt -> continuationPrompt c at m
+  PromptStart SecondaryPrompt -> continuationPrompt c at m
   InputStart ->
-    let drawn = m & #drawing .~ False
+    let drawn = m & #marksPromptEnd %~ (|| m.drawing) & #drawing .~ False
      in case m.child of
           Busy sub _ | sub.progress /= Sent -> (drawn, [])
           Busy _ _ -> (drawn, [MoveWatermark])
@@ -143,7 +143,7 @@ promptMark c at step m = case step of
           Continuing _ -> (drawn, [MoveWatermark])
           Exited _ -> (drawn, [])
   OutputStart line -> outputStarted c line (m & #marksOutput .~ True & #drawing .~ False)
-  CommandEnd code err -> commandEnded (statusOf code err) (m & #marksOutput .~ True)
+  CommandEnd code err -> commandEnded c (statusOf code err) (m & #marksOutput .~ True)
   where
     statusOf code err = case code of
       Just 0 -> Just Block.Succeeded
@@ -165,20 +165,30 @@ promptMark c at step m = case step of
 --
 -- A shell may also mark one prompt's start twice, and an input queued goes
 -- out at the first. So, from any child, a start before the prompt's end is
--- the same prompt's, unless it is below (regression 124): a child need not
--- mark its prompt's end.
+-- the same prompt's (regression 124). That input's echo may put the second
+-- start on a lower row (regression 125), so a lower one is a new prompt only
+-- from a child that has never marked a prompt's end, and need not.
+--
+-- At a prompt, a new one is for a later line of an input of several, which
+-- ran with no mark of its own. The line gets a block, as one that marks its
+-- output does (regression 127).
 primaryPrompt :: ChildId -> Place -> Model -> (Model, [Command])
 primaryPrompt c at m = case m.child of
   Starting _ -> atPrompt m
-  Ready _ -> (m, [MoveWatermark])
+  Ready _
+    | m.unreadAtPrompt > 0 && at == Below && not samePrompt ->
+        let (sub, m') = opened c "" m in ends (sub & #unread .~ m.unreadAtPrompt) m'
+    | otherwise -> (m, [MoveWatermark])
   Busy sub _
-    | sub.progress == Sent && at == NotBelow && (m.drawing || (m.marksOutput && not sub.anyPrompt)) -> (m, [MoveWatermark])
-    | otherwise -> ends sub
-  Continuing sub -> ends sub
+    | sub.progress == Sent && (samePrompt || (at == NotBelow && m.marksOutput && not sub.anyPrompt)) -> (m, [MoveWatermark])
+    | otherwise -> ends sub m
+  Continuing sub -> ends sub m
   Exited _ -> (m, [])
   where
+    -- Its start was marked, and not yet its end.
+    samePrompt = m.drawing && (at == NotBelow || m.marksPromptEnd)
     -- The prompt is for the line after the last it read.
-    ends sub = andThen atPrompt (endBlock sub Nothing (m & #unreadAtPrompt .~ (if sub.unread > 1 then sub.unread - 1 else 0)))
+    ends sub m' = andThen atPrompt (endBlock sub Nothing (m' & #unreadAtPrompt .~ (if sub.unread > 1 then sub.unread - 1 else 0)))
     atPrompt m' = second (MoveWatermark :) (nextQueued c (Ready (PromptInfo c)) m')
 
 -- | A continuation prompt: the child has read a line and wants more. It wants
@@ -188,18 +198,19 @@ primaryPrompt c at m = case m.child of
 -- Shells mark the later lines of a primary prompt the same way, as they draw
 -- it, and bash draws only its last line again. So one between a primary
 -- prompt's marks, or at a primary prompt when the child has read every line,
--- is part of that prompt (regression 122).
-continuationPrompt :: ChildId -> Model -> (Model, [Command])
-continuationPrompt c m = case m.child of
+-- is part of that prompt (regression 122). So is one no lower than the
+-- watermark, which the line it would continue ends above (regression 126).
+continuationPrompt :: ChildId -> Place -> Model -> (Model, [Command])
+continuationPrompt c at m = case m.child of
   Busy sub focus
     | sub.progress /= Sent -> (m, [])
-    | m.drawing -> (m, [MoveWatermark])
+    | m.drawing || at == NotBelow -> (m, [MoveWatermark])
     | sub.unread > 1 -> (m & #child .~ Busy (sub & #unread %~ subtract 1) focus, [MoveWatermark])
     | otherwise -> asks sub m
   -- A later line of an input of several, which was taken to have ended at
   -- the prompt after an earlier one.
   Ready _
-    | not m.drawing && m.unreadAtPrompt > 0 -> let (sub, m') = opened c "" m in asks sub m'
+    | not m.drawing && at == Below && m.unreadAtPrompt > 0 -> let (sub, m') = opened c "" m in asks sub m'
     | otherwise -> (m, [MoveWatermark])
   Continuing _ -> (m, [MoveWatermark])
   Starting _ -> (m, [])
@@ -226,16 +237,20 @@ outputStarted c line m = case m.child of
     runs sub focus m' = (m' & #child .~ Busy (sub & #progress .~ Running) focus, [MoveWatermark])
 
 -- | The child finished its submission, and says how, if it does. It is at a
--- prompt only once it marks one.
-commandEnded :: Maybe BlockStatus -> Model -> (Model, [Command])
-commandEnded said m = case m.child of
-  Busy sub focus -> ends sub focus
-  Continuing sub -> ends sub TypeAhead
+-- prompt only once it marks one. At a prompt, a later line of an input of
+-- several ended with no start marked: a shell says so of a syntax error
+-- (regression 127).
+commandEnded :: ChildId -> Maybe BlockStatus -> Model -> (Model, [Command])
+commandEnded c said m = case m.child of
+  Busy sub focus -> ends sub focus m
+  Continuing sub -> ends sub TypeAhead m
   Starting _ -> (m, [])
-  Ready _ -> (m, [])
+  Ready _
+    | m.unreadAtPrompt > 0 -> let (sub, m') = opened c "" m in ends (sub & #unread .~ m.unreadAtPrompt) TypeAhead m'
+    | otherwise -> (m, [])
   Exited _ -> (m, [])
   where
-    ends sub focus = endBlock sub said m & _1 % #child .~ Busy (sub & #progress .~ Finished) focus
+    ends sub focus m' = endBlock sub said m' & _1 % #child .~ Busy (sub & #progress .~ Finished) focus
 
 -- | A submission's block ends here, if it has not already: its output is
 -- captured, and its status is what the child said, or what the profile makes
@@ -376,7 +391,9 @@ interruptChild m = case m.child of
   Ready _ -> (m, [])
   Exited _ -> (m, [])
   where
+    -- The prompt it was drawing, if any, may never be finished: the next start
+    -- is a new one's.
     interrupted sub focus =
-      ( m & #queued .~ mempty & #child .~ Busy (sub & #unread .~ 0 & #anyPrompt .~ True) focus,
+      ( m & #queued .~ mempty & #drawing .~ False & #child .~ Busy (sub & #unread .~ 0 & #anyPrompt .~ True) focus,
         [InterruptChild sub.childId]
       )
