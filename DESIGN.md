@@ -2316,7 +2316,11 @@ block's input. It is not `Busy` either: an input queued there would wait for a p
 cannot come (regression 120). An input of several lines gets a continuation prompt after each line but
 the last, so a `Submission` counts the lines no such prompt has followed, and the child asks for more
 only once there are none. A continuation prompt while `Ready` is a later line's of an input that seemed
-to end at the prompt after an earlier one, and opens a block of its own, as a `C` there does.
+to end at the prompt after an earlier one, and opens a block of its own, as a `C` there does. It is
+that only if such lines are left. Shells mark the later lines of a primary prompt the same way (`k=s`),
+as they draw it and, in bash, when they draw its last line again. So a continuation prompt between a
+primary prompt's `A` and `B`, or while `Ready` with no line left to read, is part of the primary prompt
+(regression 122).
 
 **A busy child may be reading its terminal** — python's `input()`, a `getLine`, a debugger, a y/n
 question — and nothing tells canopy that a process is blocked in a read. Queueing what the user
@@ -2443,11 +2447,22 @@ start, `D[;exit]` command finished. Most REPL prompts give only `A` and `B`; can
 "first byte after the echoed submission" (§7.4) and `D` as the next `A`. A bootstrap that reads from
 a side channel (§7.5) sends all four itself, `D` with a status: 0, 1 when the input raised, 2 when it did not compile.
 
-**A prompt is a new one only if something ran** (M3.5). A shell sends `A` again when it redraws its
-prompt, so from a child that has ever sent `C` or `D`, an `A` with neither since the submission is the
-old prompt, and a queued input does not go out at it (regression 119). A blank input and an
-interrupted one are excepted, since a shell may send neither for them. A child that sends only `A` and
-`B` (ghci) cannot say, and any `A` ends its submission, until the end of the echo can tell (M3.8).
+**A prompt is a new one only if something ran, or it is on a later row** (M3.5). A shell sends `A`
+again when it redraws its prompt, and a queued input must not go out at the old one (regression 119).
+From a child that has ever sent `C` or `D`, either of them since the submission says that the prompt is
+new. Neither does not say that it is old: bash sends neither for a comment or a syntax error, and a REPL
+that marks only `A` and `B` may run inside a shell that marks all four (regression 123). So the row
+decides then. A prompt is redrawn where it was, and a new one is below the input's row, which is the
+commit watermark's (below). A mark's own row is the active area's, which scrolls, so
+`Canopy.App.Interpret` compares the cursor with the watermark after each slice, and `Fed` carries the
+answer to the core. A prompt redrawn lower down (zsh does so after a background job's notice) is taken as
+new, and a queued input goes out early: that is type-ahead to the shell, where the other mistake never
+sends it. A blank input and an interrupted one end at any `A`. So does any submission to a child that
+sends only `A` and `B` (ghci), until the end of the echo can tell (M3.8).
+
+A shell may mark one prompt's start twice (Ghostty's bash integration sends `A`, then `P;k=i`), and a
+queued input goes out at the first. So from any child, an `A` with no `B` since the last is the same
+prompt's, unless it is on a later row, as a new prompt of a child that never sends `B` is (regression 124).
 
 **Output is fed to the child terminal in slices that end at the marks** (D51). A `D` and a clear of the
 screen often come in one read, and by the time a feed of the whole read returned, what the block looked

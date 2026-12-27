@@ -600,7 +600,8 @@ budgets met, or each miss recorded (§13).
   sends them and derived otherwise; deriving `C` from the echo is finished in M3.8.
 - A repeated `A` is not a new prompt: a shell sends it again when it redraws one, and M3.4 takes any
   primary `A` from a busy child as the next, so a queued input can go out early. For a child that
-  has sent a `C` or a `D`, a busy child's `A` counts only after a `C` or `D` since the submission.
+  has sent a `C` or a `D`, a busy child's `A` counts only after a `C` or `D` since the submission, or on
+  a row below the commit watermark (regression 123).
   M3.4's rule stays until M3.8's echo for a child that has sent only `A` and `B` (ghci), and for an
   empty submission, for which a shell may send neither. A test: from a child that has sent a `C`,
   `A` twice with two inputs queued sends one.

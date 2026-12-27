@@ -20,6 +20,10 @@ tests =
         chosen [["README.md", "canopy.cabal"]] @?= Just (ghci.name, ("cabal", ["repl"]))
         chosen [["pyproject.toml"]] @?= Just (python.name, ("python3", []))
         chosen [["cabal", "my-pyproject.toml"], []] @?= Nothing,
+      testCase "regression 121: a home directory with a .cabal in it is not a cabal project" $ do
+        let chosen = fmap ((.name) . fst) . forProject [python, ghci]
+        chosen [["src"], [".cabal", ".bashrc"]] @?= Nothing
+        chosen [[".cabal", "x.cabal"]] @?= Just ghci.name,
       testCase "the nearest directory decides, then the first profile" $ do
         let chosen = fmap ((.name) . fst) . forProject [python, ghci]
         chosen [["src"], ["x.cabal"], ["pyproject.toml"]] @?= Just ghci.name

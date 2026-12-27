@@ -31,7 +31,8 @@ data Detector
     -- a version after it (@python@ is also @python3@ and @python3.14@)
     RunsProgram Text
   | -- | the project has a file of this name, or with this ending if it starts
-    -- with @*@ (@*.cabal@)
+    -- with @*@, which stands for at least one character (@*.cabal@ is not
+    -- cabal's own @~/.cabal@)
     HasFile Text
   deriving stock (Eq, Show)
 
@@ -70,4 +71,6 @@ forProject ps dirs = listToMaybe [(p, c) | files <- dirs, p <- ps, any (hasIn fi
     hasIn files = \case
       RunsProgram _ -> False
       HasFile pat -> any (matches pat . toText) files
-    matches pat file = maybe (pat == file) (`T.isSuffixOf` file) (T.stripPrefix "*" pat)
+    matches pat file = case T.stripPrefix "*" pat of
+      Nothing -> pat == file
+      Just end -> maybe False (not . T.null) (T.stripSuffix end file)

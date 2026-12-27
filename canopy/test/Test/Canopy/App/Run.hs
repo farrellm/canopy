@@ -91,6 +91,32 @@ tests =
       testCase "a child that marks only its prompts has its blocks end at the next" $ do
         m <- output ["a\r\nout\r\n" <> prompt]
         toList (blocks m.store) @?= [Block "a" "a\r\nout" (Just Unknown)],
+      testCase "regression 122: a prompt of two lines is one prompt" $ do
+        let two = "\ESC]133;A;redraw=last\a\ESC]133;P;k=i\a~/dir\r\r\n\ESC]133;P;k=s\a$ \ESC]133;B\a"
+        (m, _) <- play [Write two, Expect (Sent "a\n"), Write ("a\r\n" <> outputStart <> "out\r\n" <> ended "0" <> two)] [keys "a" <> [enter]]
+        toList (blocks m.store) @?= [Block "a" "out" (Just Succeeded)],
+      -- The queued input goes out only at the new prompt, also where that is on
+      -- the screen's last row, as the old one was.
+      testCase "regression 123: a new prompt is told from one drawn again by its row" $
+        for_ ["", BS.concat (replicate 40 "\r\n")] $ \down -> do
+          let again = "\r" <> prompt
+          (m, _) <-
+            play
+              [ Write (down <> prompt),
+                Expect (Sent "a\n"),
+                Write ("a\r\n" <> outputStart <> "out\r\n" <> ended "0" <> prompt),
+                Expect (Sent "# note\n"),
+                Write (again <> again <> "# note\r\n" <> prompt),
+                Expect (Sent "b\n"),
+                Write ("b\r\n" <> outputStart <> "more\r\n" <> ended "0" <> prompt)
+              ]
+              [keys "a" <> [enter] <> keys "# note" <> [enter] <> keys "b" <> [enter]]
+          toList (blocks m.store) @?= [Block "a" "out" (Just Succeeded), Block "# note" "# note" (Just Unknown), Block "b" "more" (Just Succeeded)],
+      testCase "regression 124: inputs typed before a prompt marked twice go out one at a time" $ do
+        let twice = "\ESC]133;A;redraw=last\a\ESC]133;P;k=i\a$ \ESC]133;B\a"
+            ran input out = Write (input <> "\r\n" <> outputStart <> out <> "\r\n" <> ended "0" <> twice)
+        (m, _) <- play [Write twice, Expect (Sent "a\n"), ran "a" "one", Expect (Sent "b\n"), ran "b" "two"] [keys "a" <> [enter] <> keys "b" <> [enter]]
+        toList (blocks m.store) @?= [Block "a" "one" (Just Succeeded), Block "b" "two" (Just Succeeded)],
       testCase "a block the child exits in keeps its output" $ do
         (m, _) <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> "bye\r\n"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
         toList (blocks m.store) @?= [Block "a" "bye" (Just Unknown)]

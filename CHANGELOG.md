@@ -58,6 +58,14 @@ Written as changes land, not at release (DESIGN.md §2.9).
     output (regression 119).
   - An unfinished input's next line is sent at the continuation prompt, where it waited for a primary
     prompt that could not come, and C-c there interrupts the child (regression 120).
+  - `HasFile "*.cabal"` no longer matches a directory's `.cabal`, which would have made every directory
+    under a cabal user's home a cabal project (regression 121).
+  - The later lines of a shell's primary prompt, which bash and zsh mark as they do a continuation
+    prompt, no longer make the next input the end of an unfinished one (regression 122).
+  - A comment or a syntax error, for which a shell that marks its output marks none, no longer leaves
+    the child busy and later inputs unsent: a prompt on a later row is a new one (regression 123).
+  - A prompt whose start is marked twice, as Ghostty's bash integration does, no longer ends the block
+    of an input queued before it and sends the next one early (regression 124).
 - The child's arguments and environment are bytes (M3.5, DESIGN.md §6.3): `Launch` holds them as
   `ByteString`, and `Canopy.Cli` reads both raw. A byte that is not UTF-8 reached the child as
   U+FFFD; it now reaches it unchanged (regression 118).

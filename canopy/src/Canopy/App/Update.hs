@@ -12,7 +12,7 @@ module Canopy.App.Update
 where
 
 import Canopy.App.Command (Command (..))
-import Canopy.App.Event (Event (..))
+import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Model
 import Canopy.Child.Model (ChildEvent (..), ChildFailure (..), ChildId, SpawnError (..), Termios (..))
 import Canopy.Profile (Profile (..))
@@ -52,7 +52,7 @@ update ev m = case ev of
     Continuing _ -> (m, [])
     Exited _ -> (m, [])
   FromChild ce -> fromChild ce m
-  Fed c tevs -> andThen (feedNext c) (second concat (mapAccumL (flip (terminalEvent c)) m tevs))
+  Fed c at tevs -> andThen (feedNext c) (second concat (mapAccumL (flip (terminalEvent c at)) m tevs))
   Captured b vt plain -> (m & #store %~ captured m.settings.profile b vt plain, [])
   -- The answer's own time is not the editor's concern: only typing and
   -- deleting coalesce, and they are host input.
@@ -103,11 +103,11 @@ feedNext c m
 -- | What the child's terminal reported. Replies to the child's queries go
 -- back to it, and the prompt marks say what it is doing (§7.3). The rest is
 -- for later steps: the title, the clipboard and the bell (M6).
-terminalEvent :: ChildId -> TerminalEvent -> Model -> (Model, [Command])
-terminalEvent c te m = case te of
+terminalEvent :: ChildId -> Place -> TerminalEvent -> Model -> (Model, [Command])
+terminalEvent c at te m = case te of
   WritePty bs -> (m, [SendChild c bs])
   SemanticPrompt mark
-    | liveChild m.child == Just c -> promptMark c mark.step m
+    | liveChild m.child == Just c -> promptMark c at mark.step m
     | otherwise -> (m, [])
   Bell -> (m, [])
   TitleChanged _ -> (m, [])
@@ -127,20 +127,22 @@ terminalEvent c te m = case te of
 -- up to the output's own start: a prompt's start, its end, and @C@. So it is
 -- right for a child that sends all of them, and close for one that sends
 -- fewer, whose output then starts with its echo of the input until M3.8.
-promptMark :: ChildId -> PromptStep -> Model -> (Model, [Command])
-promptMark c step m = case step of
-  PromptStart PrimaryPrompt -> primaryPrompt c m
+promptMark :: ChildId -> Place -> PromptStep -> Model -> (Model, [Command])
+promptMark c at step m = case step of
+  PromptStart PrimaryPrompt -> primaryPrompt c at m & _1 % #drawing .~ True
   PromptStart RightPrompt -> (m, [])
   PromptStart ContinuationPrompt -> continuationPrompt c m
   PromptStart SecondaryPrompt -> continuationPrompt c m
-  InputStart -> case m.child of
-    Busy sub _ | sub.progress /= Sent -> (m, [])
-    Busy _ _ -> (m, [MoveWatermark])
-    Starting _ -> (m, [MoveWatermark])
-    Ready _ -> (m, [MoveWatermark])
-    Continuing _ -> (m, [MoveWatermark])
-    Exited _ -> (m, [])
-  OutputStart line -> outputStarted c line (m & #marksOutput .~ True)
+  InputStart ->
+    let drawn = m & #drawing .~ False
+     in case m.child of
+          Busy sub _ | sub.progress /= Sent -> (drawn, [])
+          Busy _ _ -> (drawn, [MoveWatermark])
+          Starting _ -> (drawn, [MoveWatermark])
+          Ready _ -> (drawn, [MoveWatermark])
+          Continuing _ -> (drawn, [MoveWatermark])
+          Exited _ -> (drawn, [])
+  OutputStart line -> outputStarted c line (m & #marksOutput .~ True & #drawing .~ False)
   CommandEnd code err -> commandEnded (statusOf code err) (m & #marksOutput .~ True)
   where
     statusOf code err = case code of
@@ -153,34 +155,52 @@ promptMark c step m = case step of
 -- here if no mark ended it before. The oldest queued submission goes out, or
 -- the child waits for one.
 --
--- A shell also draws its prompt again, marks and all (at a resize, say). So
--- from a child that marks its output, a prompt with no such mark since the
--- submission is the old one, and sending at it would be early (regression
--- 119). One that marks only prompts cannot say, until M3.8's echo does.
-primaryPrompt :: ChildId -> Model -> (Model, [Command])
-primaryPrompt c m = case m.child of
+-- A shell also draws its prompt again, marks and all (at a resize, say), and
+-- sending at the old one would be early (regression 119). It draws it where
+-- it was, while a new prompt is below the input's row. So from a child that
+-- marks its output, a prompt with no such mark since the submission is the
+-- old one unless it is below the watermark: a shell sends neither @C@ nor @D@
+-- for a comment or a syntax error (regression 123). For one that marks only
+-- prompts, any is new, until M3.8's echo can say.
+--
+-- A shell may also mark one prompt's start twice, and an input queued goes
+-- out at the first. So, from any child, a start before the prompt's end is
+-- the same prompt's, unless it is below (regression 124): a child need not
+-- mark its prompt's end.
+primaryPrompt :: ChildId -> Place -> Model -> (Model, [Command])
+primaryPrompt c at m = case m.child of
   Starting _ -> atPrompt m
   Ready _ -> (m, [MoveWatermark])
   Busy sub _
-    | sub.progress == Sent && m.marksOutput && not sub.anyPrompt -> (m, [MoveWatermark])
-    | otherwise -> andThen atPrompt (endBlock sub Nothing m)
-  Continuing sub -> andThen atPrompt (endBlock sub Nothing m)
+    | sub.progress == Sent && at == NotBelow && (m.drawing || (m.marksOutput && not sub.anyPrompt)) -> (m, [MoveWatermark])
+    | otherwise -> ends sub
+  Continuing sub -> ends sub
   Exited _ -> (m, [])
   where
+    -- The prompt is for the line after the last it read.
+    ends sub = andThen atPrompt (endBlock sub Nothing (m & #unreadAtPrompt .~ (if sub.unread > 1 then sub.unread - 1 else 0)))
     atPrompt m' = second (MoveWatermark :) (nextQueued c (Ready (PromptInfo c)) m')
 
 -- | A continuation prompt: the child has read a line and wants more. It wants
 -- it of the user once it has read every line it was sent, and then the oldest
 -- queued input goes out as more of the submission (regression 120).
+--
+-- Shells mark the later lines of a primary prompt the same way, as they draw
+-- it, and bash draws only its last line again. So one between a primary
+-- prompt's marks, or at a primary prompt when the child has read every line,
+-- is part of that prompt (regression 122).
 continuationPrompt :: ChildId -> Model -> (Model, [Command])
 continuationPrompt c m = case m.child of
   Busy sub focus
     | sub.progress /= Sent -> (m, [])
+    | m.drawing -> (m, [MoveWatermark])
     | sub.unread > 1 -> (m & #child .~ Busy (sub & #unread %~ subtract 1) focus, [MoveWatermark])
     | otherwise -> asks sub m
   -- A later line of an input of several, which was taken to have ended at
   -- the prompt after an earlier one.
-  Ready _ -> let (sub, m') = opened c "" m in asks sub m'
+  Ready _
+    | not m.drawing && m.unreadAtPrompt > 0 -> let (sub, m') = opened c "" m in asks sub m'
+    | otherwise -> (m, [MoveWatermark])
   Continuing _ -> (m, [MoveWatermark])
   Starting _ -> (m, [])
   Exited _ -> (m, [])
@@ -193,16 +213,16 @@ continuationPrompt c m = case m.child of
 -- child's to say, or empty.
 outputStarted :: ChildId -> Text -> Model -> (Model, [Command])
 outputStarted c line m = case m.child of
-  Ready _ -> unasked
+  Ready _ -> unasked m.unreadAtPrompt
   Busy sub focus -> case sub.progress of
     Sent -> runs sub focus m
     Running -> (m, [])
-    Finished -> unasked
+    Finished -> unasked 0
   Continuing sub -> runs sub TypeAhead m
   Starting _ -> (m, [])
   Exited _ -> (m, [])
   where
-    unasked = let (sub, m') = opened c line m in runs sub TypeAhead m'
+    unasked n = let (sub, m') = opened c line m in runs (sub & #unread .~ n) TypeAhead m'
     runs sub focus m' = (m' & #child .~ Busy (sub & #progress .~ Running) focus, [MoveWatermark])
 
 -- | The child finished its submission, and says how, if it does. It is at a
@@ -322,7 +342,8 @@ validity p rev b = case p.validate rev b of
 -- | A submitted input: sent if the child is at a prompt, queued otherwise.
 submit :: Text -> Model -> (Model, [Command])
 submit t m = case m.child of
-  Ready p -> sendInput p.childId Nothing t m
+  -- A child that does not mark its prompt's end has drawn it by now.
+  Ready p -> sendInput p.childId Nothing t (m & #drawing .~ False)
   Continuing sub -> sendInput sub.childId (Just sub) t m
   Starting _ -> queue
   Busy _ _ -> queue

@@ -13,7 +13,7 @@ module Canopy.App.Interpret
 where
 
 import Canopy.App.Command (Command (..))
-import Canopy.App.Event (Event (..))
+import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Host (Host, commit)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
@@ -53,8 +53,8 @@ command t = \case
     Child.resize c sz
     case gridSize sz of
       Nothing -> pure []
-      Just g -> one . Fed c <$> Terminal.resize t g noCellPixels
-  FeedTerminal c bs -> one . Fed c <$> feed t bs
+      Just g -> Terminal.resize t g noCellPixels >>= fed c
+  FeedTerminal c bs -> feed t bs >>= fed c
   MoveWatermark -> [] <$ moveWatermark t
   CaptureOutput b plain -> one . uncurry (Captured b) <$> captureOutput t plain
   CommitDocs ds -> [] <$ commit ds
@@ -64,6 +64,8 @@ command t = \case
   -- thread of its own (M5.8).
   AskCompletions rev b at -> one . EditorAnswer . Completed rev <$> completions rev b at
   AskHint rev b -> one . EditorAnswer . Hinted rev <$> suggestion rev b
+  where
+    fed c tevs = (\p -> [Fed c p tevs]) <$> place t
 
 -- | The emulator's grid for a host of this size, if it has one: a size the
 -- terminal does not say is 0, which a grid cannot be.
@@ -80,6 +82,21 @@ moveWatermark t = whenPrimary t () $ do
   get >>= \case
     Watermark (Just ref) -> void (moveRef ref p)
     Watermark Nothing -> track t p >>= put . Watermark
+
+-- | Where the child's cursor is, against the watermark. A slice of output
+-- ends at a mark, so after one this is where the mark is.
+place :: (State (Watermark s) :> es, Ghostty :> es) => Terminal s -> Eff es Place
+place t =
+  whenPrimary t NotBelow $
+    get >>= \case
+      Watermark Nothing -> pure Below
+      Watermark (Just ref) -> do
+        top <- fromIntegral <$> getT t ScrollbackRows
+        y <- (top +) . fromIntegral <$> getT t CursorY
+        mark <- refPoint @'Grid ref
+        pure $ case mark of
+          Just p | y <= p.row -> NotBelow
+          _ -> Below
 
 -- | What the child's terminal holds from the watermark to its cursor, as VT
 -- with its soft wraps removed, and as plain text if asked.

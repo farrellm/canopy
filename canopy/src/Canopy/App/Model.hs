@@ -97,9 +97,9 @@ data Submission = Submission
     -- | the lines sent that no continuation prompt has followed yet. The
     -- child asks for more only at the prompt after the last
     unread :: Word,
-    -- | whether any primary prompt ends it, even from a child that marks its
-    -- output and has not marked this one's: it was blank or interrupted, for
-    -- which a shell may send neither @C@ nor @D@
+    -- | whether a primary prompt ends it wherever it is drawn, even from a
+    -- child that marks its output and has not marked this one's: it was blank
+    -- or interrupted, for which a shell may send neither @C@ nor @D@
     anyPrompt :: Bool
   }
   deriving stock (Eq, Show)
@@ -165,8 +165,16 @@ data Model = Model
     -- | its terminal's settings, once it has reported them
     termios :: Maybe Termios,
     -- | whether the child has ever marked its output's start or end (@C@,
-    -- @D@), so that a prompt without either is one it drew again (§7.3)
+    -- @D@), so that a prompt without either, no lower than the last, is one
+    -- it drew again (§7.3)
     marksOutput :: Bool,
+    -- | whether the child is drawing a primary prompt: it has marked its
+    -- start (@A@) and not its end (@B@). A shell may mark the start again,
+    -- and the later lines as it does a continuation prompt (§7.3)
+    drawing :: Bool,
+    -- | at a primary prompt, the lines sent that the child had still to read
+    -- when it came: only one of them can be continued there
+    unreadAtPrompt :: Word,
     -- | where the child's output so far leaves the search for marks
     scan :: Scan,
     -- | output the child wrote after the slice its terminal was last fed
@@ -197,6 +205,8 @@ initialModel s sz =
         child = Starting Spawning,
         termios = Nothing,
         marksOutput = False,
+        drawing = False,
+        unreadAtPrompt = 0,
         scan = scanStart,
         unfed = "",
         store = Store.noBlocks,
