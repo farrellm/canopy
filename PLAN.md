@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.4, and M3.5's first CR). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.5). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -595,7 +595,7 @@ budgets met, or each miss recorded (§13).
 - `Canopy.Profile` type (§7.1) and `Canopy.Profile.Builtin.Generic`; `Detector`s, and choosing a
   profile from the command and the project in `Canopy.Cli`.
 - A block's status, from `D` or a profile's recogniser, `Unknown` otherwise (§7.3, D32).
-- `Canopy.Session.Frame`, `.Block`, `.Store`, `.Transcript`: the commit watermark, one tracked ref;
+- `Canopy.Session.Frame`, `.Block`, `.Store`: the commit watermark, one tracked ref;
   a block's content captured as it is committed (§7.3, D23). `C` and `D` are taken from a child that
   sends them and derived otherwise; deriving `C` from the echo is finished in M3.8.
 - A repeated `A` is not a new prompt: a shell sends it again when it redraws one, and M3.4 takes any
@@ -616,6 +616,18 @@ budgets met, or each miss recorded (§13).
   is sent; and C-c at the continuation prompt interrupts the child.
 - Scripted-child tests: blocks delimited correctly across chunk boundaries; a finished block is
   unchanged by a later `clear`, a `reset` and the scrollback's pruning.
+- Output is fed in slices that end at each mark, from `Canopy.Session.Frame`'s `cut`, so a block is
+  captured before the bytes after its `D`, which may clear the screen, are fed (D51). A `Submission`
+  names its block, and says how far its marks put it (`Sent`, `Running`, `Finished`), how many of its
+  lines wait for a continuation prompt, and whether any prompt ends it (a blank or interrupted one).
+  The model gains `Continuing`. There is no `.Transcript`: the store is the blocks in order, and what
+  M3.13 draws from it is the view's.
+- `Profile` has its name, `detect`, `command`, `launch` and `recognise`; each other field of §7.1 comes
+  with its step. The command alone selects a profile when there is one; `canopy` with no command asks
+  the project, which selects none until M3.9's profiles.
+- The repeated prompt and the continuation prompt are regressions 119 and 120. Each guard's test fails
+  with the guard taken out. Checked by hand on a pseudo-terminal: bash with marked `PS1` and `PS2`, a
+  loop typed over three lines. **Done.**
 
 ### M3.6 View
 
@@ -625,7 +637,12 @@ budgets met, or each miss recorded (§13).
 - `Canopy.App.View`: `view :: Model -> ChildFrame -> Surface`, ghostty cells → tendril `Doc` with
   palette resolution; the running block's active-area rows in the live region (§8.3).
 - Capture after every feed, from the watermark, committed with the next frame; a PTY read fed in
-  slices that cannot outrun the child's scrollback (§12.2).
+  slices that cannot outrun the child's scrollback (§12.2). The slices are M3.5's (`feedNext`), given a
+  length as well as a mark to end at. Until then a block longer than the scrollback loses its start.
+- A running block that clears the screen and then writes past the watermark's old row loses the rows
+  above it: M3.5 starts again from the top only when the cursor is still before the watermark. The
+  capture after each feed must see the clear itself. A test: `clear`, then more rows than were above the
+  watermark, in one read.
 - Frame coalescing (~8 ms) and `RenderHold` suppression (§12.2).
 - Property: a block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells; and a flood
   of newlines loses no row. Resolves §14.2's two capture checks.

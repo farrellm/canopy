@@ -22,6 +22,7 @@ module Canopy.App.Model
     StartupProgress (..),
     PromptInfo (..),
     Submission (..),
+    Progress (..),
     Queued (..),
     InputFocus (..),
     Echo (..),
@@ -31,6 +32,11 @@ where
 
 import Canopy.App.Command (Command (..))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
+import Canopy.Profile (Profile)
+import Canopy.Session.Block (BlockId)
+import Canopy.Session.Frame (Scan, scanStart)
+import Canopy.Session.Store (Store)
+import Canopy.Session.Store qualified as Store
 import Optics (makeFieldLabelsNoPrefix)
 import System.Posix.Process (ProcessStatus)
 import Tendril.Editor (EditorState, Plugins)
@@ -42,7 +48,9 @@ import Tendril.Text.Width (WidthMode)
 
 -- | What the session was started with, which does not change.
 data Settings = Settings
-  { -- | the child to run
+  { -- | how to drive the child
+    profile :: Profile,
+    -- | the child to run
     launch :: Launch,
     -- | the editor's fast plug-ins
     plugins :: Plugins,
@@ -68,14 +76,35 @@ newtype PromptInfo = PromptInfo
   }
   deriving stock (Eq, Show)
 
+-- | How far the child has said it is with a submission, by its marks (§7.3).
+data Progress
+  = -- | nothing yet
+    Sent
+  | -- | it runs: the child marked its output's start (@C@)
+    Running
+  | -- | it finished: the child marked its end (@D@), and its block has ended
+    Finished
+  deriving stock (Eq, Show)
+
 -- | An input sent to the child, which it is running.
 data Submission = Submission
   { -- | the child
     childId :: ChildId,
-    -- | what was submitted
-    input :: Text
+    -- | the block it opened, which holds the input
+    block :: BlockId,
+    -- | how far the child is with it
+    progress :: Progress,
+    -- | the lines sent that no continuation prompt has followed yet. The
+    -- child asks for more only at the prompt after the last
+    unread :: Word,
+    -- | whether any primary prompt ends it, even from a child that marks its
+    -- output and has not marked this one's: it was blank or interrupted, for
+    -- which a shell may send neither @C@ nor @D@
+    anyPrompt :: Bool
   }
   deriving stock (Eq, Show)
+
+makeFieldLabelsNoPrefix ''Submission
 
 -- | What waits for the child's next prompt.
 data Queued
@@ -121,6 +150,9 @@ data ChildState
     Ready PromptInfo
   | -- | running a submission
     Busy Submission InputFocus
+  | -- | at a continuation prompt: the submission is unfinished, and the next
+    -- input goes straight out as more of it
+    Continuing Submission
   | -- | gone
     Exited ExitStatus
   deriving stock (Eq, Show)
@@ -132,6 +164,16 @@ data Model = Model
     child :: ChildState,
     -- | its terminal's settings, once it has reported them
     termios :: Maybe Termios,
+    -- | whether the child has ever marked its output's start or end (@C@,
+    -- @D@), so that a prompt without either is one it drew again (§7.3)
+    marksOutput :: Bool,
+    -- | where the child's output so far leaves the search for marks
+    scan :: Scan,
+    -- | output the child wrote after the slice its terminal was last fed
+    -- (§7.3); fed, a slice at a time, before the loop reads its next event
+    unfed :: ByteString,
+    -- | the session's blocks
+    store :: Store,
     -- | the line editor (§5.8). The application binds none of its own
     -- commands yet.
     editor :: EditorState Void,
@@ -154,6 +196,10 @@ initialModel s sz =
       { settings = s,
         child = Starting Spawning,
         termios = Nothing,
+        marksOutput = False,
+        scan = scanStart,
+        unfed = "",
+        store = Store.noBlocks,
         editor = Editor.editor emacs,
         queued = mempty,
         hostSize = sz,
@@ -180,4 +226,5 @@ liveChild = \case
   Starting (Started c) -> Just c
   Ready p -> Just p.childId
   Busy sub _ -> Just sub.childId
+  Continuing sub -> Just sub.childId
   Exited _ -> Nothing

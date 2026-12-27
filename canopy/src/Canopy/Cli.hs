@@ -1,11 +1,14 @@
 -- | The command line (DESIGN.md §6.1 C4): what @canopy@'s @Main@ runs.
 --
 -- > canopy [--] PROGRAM [ARGUMENT…]   run PROGRAM as the REPL
+-- > canopy                            run the REPL of the project here
 -- > canopy --version                  each component's version
 --
--- The child gets canopy's whole environment and working directory. Until
--- M3.5 there are no profiles: any program runs as the generic one, and is
--- at a prompt when it marks one with OSC 133.
+-- The child gets canopy's whole environment and working directory. The program
+-- selects the profile that drives it (§7.1); one that none knows runs as the
+-- generic one, and is at a prompt when it marks one with OSC 133. With no
+-- program, the files here and in the directories above select the profile, and
+-- it says what to run.
 module Canopy.Cli
   ( main,
     Action (..),
@@ -17,12 +20,16 @@ import Canopy (components)
 import Canopy.App.Model (ChildState (..), ExitStatus (..), Model (..))
 import Canopy.App.Run (runSession, session)
 import Canopy.Child.Model (Launch (..))
+import Canopy.Profile (Profile (..), forCommand, forProject)
+import Canopy.Profile.Builtin (builtins, generic)
+import Control.Exception (IOException, try)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Effectful (runEff)
 import GHC.IO.Encoding (mkTextEncoding, setFileSystemEncoding)
-import System.Directory (getCurrentDirectory)
+import System.Directory (getCurrentDirectory, listDirectory)
 import System.Exit (ExitCode (..))
+import System.FilePath (takeDirectory)
 import System.IO (hPutStrLn)
 import System.Posix.Env.ByteString qualified as Raw
 import System.Posix.Internals (peekFilePath)
@@ -32,6 +39,8 @@ import System.Posix.Process qualified as Process
 data Action
   = -- | run this program with these arguments
     Run ByteString [ByteString]
+  | -- | run what the project's profile does
+    RunProject
   | -- | print each component's version
     Version
   | -- | print how to use canopy, and fail
@@ -45,9 +54,10 @@ data Action
 -- >>> parseArgs ["--", "--version"]
 -- Run "--version" []
 -- >>> parseArgs []
--- Usage
+-- RunProject
 parseArgs :: [ByteString] -> Action
 parseArgs = \case
+  [] -> RunProject
   ["--version"] -> Version
   "--" : p : as -> Run p as
   p : as | not ("-" `BS.isPrefixOf` p) -> Run p as
@@ -64,19 +74,36 @@ main = do
     Version -> do
       cs <- runEff components
       for_ cs $ \(name, v) -> putTextLn (name <> " " <> v)
-    Usage -> do
-      hPutStrLn stderr "usage: canopy [--] PROGRAM [ARGUMENT...]\n       canopy --version"
-      exitWith (ExitFailure 2)
+    Usage -> usage
     Run p as -> do
       prog <- BS.useAsCString p peekFilePath
-      env <- map variable <$> Raw.getEnvironmentPrim
+      run (fromMaybe generic (forCommand builtins prog)) prog as
+    RunProject -> do
       dir <- getCurrentDirectory
-      let l = Launch {program = prog, arguments = as, environment = env, directory = dir, sideChannel = False}
-      runSession (session l) >>= \case
-        Left mismatch -> do
-          hPutStrLn stderr ("canopy: " <> show mismatch)
-          exitWith (ExitFailure 1)
-        Right m -> exitWith (exitCodeOf m)
+      dirs <- traverse names (upwards dir)
+      case forProject builtins dirs of
+        Just (p, (prog, as)) -> run p prog as
+        Nothing -> hPutStrLn stderr "canopy: no REPL is known for this directory; name a program" >> usage
+  where
+    -- A directory that cannot be read selects nothing.
+    names d = fromRight [] <$> try @IOException (listDirectory d)
+    upwards d = let up = takeDirectory d in d : if up == d then [] else upwards up
+    usage = do
+      hPutStrLn stderr "usage: canopy [--] PROGRAM [ARGUMENT...]\n       canopy\n       canopy --version"
+      exitWith (ExitFailure 2)
+
+-- | Run a session of the program with these arguments, driven by the profile,
+-- and exit as the child did.
+run :: Profile -> FilePath -> [ByteString] -> IO ()
+run p prog as = do
+  env <- map variable <$> Raw.getEnvironmentPrim
+  dir <- getCurrentDirectory
+  let l = p.launch Launch {program = prog, arguments = as, environment = env, directory = dir, sideChannel = False}
+  runSession (session p l) >>= \case
+    Left mismatch -> do
+      hPutStrLn stderr ("canopy: " <> show mismatch)
+      exitWith (ExitFailure 1)
+    Right m -> exitWith (exitCodeOf m)
 
 -- | An entry of the environment, as its name and value. One with no @=@ is a
 -- name with an empty value (unix's own @getEnvironment@ fails on it).
@@ -96,3 +123,4 @@ exitCodeOf m = case m.child of
   Starting _ -> ExitSuccess
   Ready _ -> ExitSuccess
   Busy _ _ -> ExitSuccess
+  Continuing _ -> ExitSuccess

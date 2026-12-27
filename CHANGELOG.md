@@ -48,6 +48,16 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- Profiles, framing and blocks (M3.5, DESIGN.md §6.4, §7.1, §7.3, D51): `Canopy.Profile` (what selects a
+  profile, what it starts, how it reads a block's status) and the generic one;
+  `Canopy.Session.Block` and `.Store`, a session's blocks, each with its input, its output captured
+  from the child's terminal and its status; and `Canopy.Session.Frame`, which cuts the child's output at
+  its OSC 133 marks, so that a block is captured as it was at its end whatever follows in the same read.
+  `canopy` with no program runs the project's REPL, once a built-in profile has one.
+  - A prompt that a shell draws again no longer sends a queued input early, from a child that marks its
+    output (regression 119).
+  - An unfinished input's next line is sent at the continuation prompt, where it waited for a primary
+    prompt that could not come, and C-c there interrupts the child (regression 120).
 - The child's arguments and environment are bytes (M3.5, DESIGN.md §6.3): `Launch` holds them as
   `ByteString`, and `Canopy.Cli` reads both raw. A byte that is not UTF-8 reached the child as
   U+FFFD; it now reaches it unchanged (regression 118).

@@ -10,6 +10,9 @@ import Canopy.App.Interpret (gridSize)
 import Canopy.App.Model (ChildState (..), ExitStatus (..), Model (..), initialModel)
 import Canopy.App.Run (eventLoop)
 import Canopy.Child (Script (..), ScriptError, Sent (..), Step (..), runChildScripted)
+import Canopy.Session.Block (Block (..), BlockStatus (..))
+import Canopy.Session.Store (blocks)
+import Data.ByteString qualified as BS
 import Effectful (runEff)
 import Effectful.Error.Static (runErrorNoCallStack)
 import Effectful.State.Static.Local (evalState, modify, state)
@@ -27,40 +30,105 @@ tests =
   testGroup
     "Canopy.App.Run"
     [ testCase "a session: a prompt, an input, its output, the next prompt, C-d" $ do
-        let prompt = "\ESC]133;A\afake> \ESC]133;B\a"
-            script =
-              Runs
-                [ Change cooked,
-                  Write prompt,
-                  Expect (Sent "1+1\n"),
-                  Write ("1+1\r\n\ESC]133;C\a=> 1+1\r\n\ESC]133;D;0\a" <> prompt),
-                  Expect (Sent "\EOT"),
-                  Exit (Process.Exited ExitSuccess)
-                ]
-            bursts = [keys "1+1" <> [enter], [ctrl 'd']]
-        grid <- maybe (assertFailure "no grid") pure (gridSize testSize)
-        r <-
-          runEff
-            . fmap fst
-            . runHistoryPure []
-            . runCompleterFromHistory
-            . runErrorNoCallStack @ScriptError
-            . evalState @[Event] []
-            . runChildScripted (\e -> modify @[Event] (<> [FromChild e])) [script]
-            . runGhostty
-            $ withTerminal (terminalConfig grid)
-            $ \t ->
-              runHostScripted (state @[Event] (,[])) bursts (eventLoop t (initialModel testSettings testSize))
-        case r of
-          Right (Right (m, drawn)) -> do
-            m.child @?= Exited (ExitedWith (Just (Process.Exited ExitSuccess)))
-            assertBool "done" m.done
-            assertBool "the input was committed" (any isCommitted drawn)
-            viaNonEmpty last drawn @?= Just (Live Nothing)
-          Right (Left mismatch) -> assertFailure ("libghostty-vt: " <> show mismatch)
-          Left e -> assertFailure ("the script: " <> show e)
+        (m, drawn) <-
+          play
+            [ Change cooked,
+              Write prompt,
+              Expect (Sent "1+1\n"),
+              Write ("1+1\r\n" <> outputStart <> "=> 1+1\r\n" <> ended "0" <> prompt),
+              Expect (Sent "\EOT"),
+              Exit (Process.Exited ExitSuccess)
+            ]
+            [keys "1+1" <> [enter], [ctrl 'd']]
+        m.child @?= Exited (ExitedWith (Just (Process.Exited ExitSuccess)))
+        assertBool "done" m.done
+        assertBool "the input was committed" (any isCommitted drawn)
+        viaNonEmpty last drawn @?= Just (Live Nothing)
+        toList (blocks m.store) @?= [Block "1+1" "=> 1+1" (Just Succeeded)],
+      testCase "blocks are the same wherever the output is split" $ do
+        let reply = "a\r\n" <> outputStart <> "one\r\n\r\n  two  \r\n" <> ended "0" <> prompt
+            failing = "b\r\n" <> "\ESC]133;C\ESC\\\ESC[31mred\ESC[0m, no line end" <> "\ESC]133;D;1\ESC\\" <> prompt
+            expected = [Block "a" "one\r\n\r\n  two  " (Just Succeeded), Block "b" "\ESC[0m\ESC[38;5;1mred\ESC[0m, no line end" (Just Failed)]
+        for_ [1 .. BS.length reply] $ \n -> do
+          (m, _) <- play (session [chunks n reply, chunks n failing] []) [keys "a" <> [enter], keys "b" <> [enter]]
+          (n, toList (blocks m.store)) @?= (n, expected),
+      -- In the same write as the block's end, so only the cut at the mark
+      -- keeps them apart.
+      testCase "a finished block is unchanged by a later clear, a reset and pruning" $
+        for_ [("clear", "\ESC[H\ESC[2J\ESC[3J"), ("reset", "\ESCc"), ("pruning", BS.concat (replicate 20000 "later\r\n"))] $ \(name, later) -> do
+          m <- output [outputStart <> "kept\r\n" <> ended "0" <> later <> prompt]
+          (name :: Text, contents m) @?= (name, ["kept"])
+          -- The next block's output is found all the same.
+          (m', _) <-
+            play
+              (session [[outputStart <> "kept\r\n" <> ended "0" <> later <> prompt], [outputStart <> "next\r\n" <> ended "0" <> prompt]] [])
+              [keys "a" <> [enter], keys "b" <> [enter]]
+          (name, contents m') @?= (name, ["kept", "next"]),
+      testCase "a line that wrapped is captured as one line" $ do
+        m <- output [outputStart <> BS.replicate 200 0x78 <> "\r\n" <> ended "0" <> prompt]
+        contents m @?= [BS.replicate 200 0x78],
+      testCase "output that ends at the last column is captured whole" $ do
+        m <- output ["a\r\n" <> outputStart <> BS.replicate 80 0x78 <> ended "0" <> prompt]
+        contents m @?= [BS.replicate 80 0x78],
+      testCase "no output is an empty block" $ do
+        m <- output [outputStart <> ended "0" <> prompt]
+        contents m @?= [""],
+      testCase "a block that clears the screen or resets the terminal is what it wrote after" $
+        for_ ["\ESC[H\ESC[2J", "\ESCc"] $ \clear -> do
+          m <- output ["1\r\n2\r\n3\r\n" <> outputStart <> "before\r\n" <> clear <> "after\r\n" <> ended "0" <> prompt]
+          contents m @?= ["after"],
+      testCase "a block that resets the terminal keeps what has scrolled since" $ do
+        let after = BS.intercalate "\r\n" (replicate 60 "after")
+        m <- output ["a\r\n" <> outputStart <> "before\r\n\ESCc" <> after <> "\r\n" <> ended "0" <> prompt]
+        contents m @?= [after],
+      testCase "a full-screen program's marks do not move the watermark" $ do
+        m <- output [outputStart <> "kept\r\n\ESC[?1049h\ESC]133;C\afull\ESC[?1049l" <> ended "0" <> prompt]
+        contents m @?= ["kept"],
+      testCase "a full-screen program's screen is no block's output" $ do
+        (m, _) <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> "\ESC[?1049h\r\nfull"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
+        contents m @?= [""],
+      -- Until M3.8, such a child's output starts with its echo of the input.
+      testCase "a child that marks only its prompts has its blocks end at the next" $ do
+        m <- output ["a\r\nout\r\n" <> prompt]
+        toList (blocks m.store) @?= [Block "a" "a\r\nout" (Just Unknown)],
+      testCase "a block the child exits in keeps its output" $ do
+        (m, _) <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> "bye\r\n"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
+        toList (blocks m.store) @?= [Block "a" "bye" (Just Unknown)]
     ]
   where
     isCommitted = \case
       Committed _ -> True
       Live _ -> False
+    contents m = map (.content) (toList (blocks m.store))
+    outputStart = "\ESC]133;C\a"
+    ended st = "\ESC]133;D;" <> st <> "\a"
+    prompt = "\ESC]133;A\afake> \ESC]133;B\a"
+    -- One input, @a@, and what the child writes for it.
+    output ws = fst <$> play (session [ws] []) [keys "a" <> [enter]]
+    -- A prompt, then for each input what the child writes. The host's events
+    -- run out before the child exits, which ends the loop.
+    session replies end =
+      Write prompt : concat [Expect (Sent (input <> "\n")) : map Write ws | (input, ws) <- zip ["a", "b"] replies] <> end
+    chunks n bs = if BS.null bs then [] else let (a, b) = BS.splitAt n bs in a : chunks n b
+
+-- | Run a whole session against a scripted child and host: the model it ends
+-- with, and what was drawn.
+play :: [Step] -> [[Event]] -> IO (Model, [Drawn])
+play script bursts = do
+  grid <- maybe (assertFailure "no grid") pure (gridSize testSize)
+  r <-
+    runEff
+      . fmap fst
+      . runHistoryPure []
+      . runCompleterFromHistory
+      . runErrorNoCallStack @ScriptError
+      . evalState @[Event] []
+      . runChildScripted (\e -> modify @[Event] (<> [FromChild e])) [Runs script]
+      . runGhostty
+      $ withTerminal (terminalConfig grid)
+      $ \t ->
+        runHostScripted (state @[Event] (,[])) bursts (eventLoop t (initialModel testSettings testSize))
+  case r of
+    Right (Right done) -> pure done
+    Right (Left mismatch) -> assertFailure ("libghostty-vt: " <> show mismatch)
+    Left e -> assertFailure ("the script: " <> show e)

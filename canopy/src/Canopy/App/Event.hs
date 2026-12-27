@@ -7,6 +7,7 @@ module Canopy.App.Event
 where
 
 import Canopy.Child.Model (ChildEvent, ChildId, SpawnError)
+import Canopy.Session.Block (BlockId)
 import Ghostty.Effectful.Event (TerminalEvent)
 import Tendril.Editor (Answer, Time)
 import Tendril.Term.Input (InputEvent, Size)
@@ -29,6 +30,9 @@ data Event
     -- or a resize (§4.5): replies to the child's queries, prompt marks and
     -- the rest, in order.
     Fed ChildId [TerminalEvent]
+  | -- | The output captured for a block, as VT, and as plain text if
+    -- 'Canopy.App.Command.CaptureOutput' asked for it (§7.3).
+    Captured BlockId ByteString (Maybe Text)
   | -- | An answer to one of the editor's requests (§5.5).
     EditorAnswer Answer
   deriving stock (Eq, Show)

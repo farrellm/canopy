@@ -28,12 +28,13 @@ where
 import Canopy.App.Command (Command)
 import Canopy.App.Event (Event (..))
 import Canopy.App.Host (Host, HostTty (..), draw, nextEvents, runHostTty)
-import Canopy.App.Interpret (command, gridSize)
+import Canopy.App.Interpret (command, gridSize, runWatermark)
 import Canopy.App.Model (Model (..), Settings (..), defaultSize, initialModel, sizeOr)
 import Canopy.App.Update (update)
 import Canopy.App.View (live)
 import Canopy.Child (Child, runChildPty)
 import Canopy.Child.Model (Launch)
+import Canopy.Profile (Profile)
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.STM (TBQueue, newTBQueueIO, writeTBQueue)
 import Control.Exception (IOException, bracket, throwIO, try)
@@ -60,7 +61,7 @@ eventLoop ::
   Terminal s ->
   (Model, [Command]) ->
   Eff es Model
-eventLoop t (m0, cs0) = carryOut m0 cs0 [] >>= loop
+eventLoop t (m0, cs0) = runWatermark (carryOut m0 cs0 [] >>= loop)
   where
     loop m = do
       draw (live m)
@@ -80,7 +81,9 @@ eventLoop t (m0, cs0) = carryOut m0 cs0 [] >>= loop
 
 -- | How a session runs.
 data Session = Session
-  { -- | the child
+  { -- | how to drive the child
+    profile :: Profile,
+    -- | the child
     launch :: Launch,
     -- | the host terminal
     tty :: Tty,
@@ -95,12 +98,13 @@ data Session = Session
     queueSize :: Natural
   }
 
--- | A session of the child on standard input and output, with
+-- | A session of the child, driven by the profile, on standard input and output, with
 -- "Tendril.Run"'s defaults.
-session :: Launch -> Session
-session l =
+session :: Profile -> Launch -> Session
+session p l =
   Session
-    { launch = l,
+    { profile = p,
+      launch = l,
       tty = d.tty,
       escapeTimeout = d.escapeTimeout,
       probeTimeout = d.probeTimeout,
@@ -132,7 +136,7 @@ runSession s = do
       -- With 80 by 24 for what the terminal does not say, it has a grid.
       sz <- maybe defaultSize (sizeOr defaultSize) <$> size s.tty
       grid <- maybe (throwIO (userError "canopy: no grid for the host's size")) pure (gridSize sz)
-      let settings = Settings {launch = s.launch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Caps.widthMode caps}
+      let settings = Settings {profile = s.profile, launch = s.launch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Caps.widthMode caps}
           host = HostTty {tty = s.tty, raw, events = q, winched, overdrawn, widthMode = Caps.widthMode caps, sync = Caps.sync caps, reflow = s.reflow}
       -- What was typed ahead of the probe's end goes from the input thread too:
       -- it may be more than the queue holds, and the loop has not started.

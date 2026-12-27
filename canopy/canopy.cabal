@@ -48,6 +48,12 @@ library
     Canopy.Cli
     Canopy.Ffi.Pty
     Canopy.Optics
+    Canopy.Profile
+    Canopy.Profile.Builtin
+    Canopy.Profile.Builtin.Generic
+    Canopy.Session.Block
+    Canopy.Session.Frame
+    Canopy.Session.Store
     Canopy.Units
   other-modules:    Paths_canopy
   autogen-modules:  Paths_canopy
@@ -70,6 +76,7 @@ library
     , effectful-core ^>=2.7.1
     , effectful-plugin ^>=2.2
     , effectful-th ^>=1.0.0.4
+    , filepath ^>=1.5
     , ghostty-effectful
     , optics ^>=0.4.2
     , stm ^>=2.5
@@ -128,6 +135,8 @@ test-suite canopy-test
     Test.Canopy.Child.Paste
     Test.Canopy.Child.Pty
     Test.Canopy.Optics
+    Test.Canopy.Profile
+    Test.Canopy.Session.Frame
     Test.Canopy.Units
 
   build-depends:

@@ -20,6 +20,14 @@ sees only its target, so it names nothing (D48).
   the owner. `runHostScripted` with `runChildScripted` runs a whole session in a test
   (`Test.Canopy.App.Run`).
 
+- **Blocks and framing** (§7.3, M3.5). The core feeds the child's terminal a slice at a time, each
+  ending at an OSC 133 mark (`Canopy.Session.Frame.cut`, D51), and the next only on `Fed`: a command a
+  mark asks for sees the terminal as it was at the mark, so never feed a read whole. The commit
+  watermark is the one tracked ref, in `Canopy.App.Interpret`'s `State`; the core moves it and captures
+  from it by command. A block is a `BlockId` in the model and its content in `Canopy.Session.Store`.
+- **`Canopy.Profile`** (§7.1) gains each field with the step that uses it. A new built-in goes in
+  `Canopy.Profile.Builtin.builtins`; a command selects by its program's name, never by the project.
+
 - **The child's PTY is `Canopy.Child.Pty`** (§6.2, M3.2), over the C shim in `cbits/canopy_pty.c`
   and `include/canopy_pty.h`; `Canopy.Ffi.Pty` is the only module that marshals its pointers
   (§2.6 rule 3, §10.6). The child is spawned, never forked, with every signal at its default, an

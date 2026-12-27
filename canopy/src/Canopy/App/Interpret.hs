@@ -6,6 +6,8 @@
 -- model (D25). Like the loop, this asks for neither @IOE@ nor @Concurrent@.
 module Canopy.App.Interpret
   ( command,
+    Watermark,
+    runWatermark,
     gridSize,
   )
 where
@@ -17,17 +19,29 @@ import Canopy.Child (Child)
 import Canopy.Child qualified as Child
 import Data.Ord (clamp)
 import Effectful (Eff, (:>))
+import Effectful.State.Static.Local (State, evalState, get, put)
 import Ghostty.Effectful (Ghostty)
-import Ghostty.Effectful.Terminal (GridSize (..), Terminal, extent, feed, noCellPixels)
+import Ghostty.Effectful.Format (Format (..), FormatOptions (..), Range (..), formatOptions, formatRange)
+import Ghostty.Effectful.Point (Coord (..), Point (..))
+import Ghostty.Effectful.Terminal (GridSize (..), Screen (..), Terminal, TerminalData (..), TrackedRef, extent, feed, getT, moveRef, noCellPixels, refPoint, track)
 import Ghostty.Effectful.Terminal qualified as Terminal
 import Tendril.Editor (Answer (..))
 import Tendril.Effect (Completer, History, completions, recall, remember, suggestion)
 import Tendril.Term.Input (Size (..))
 
+-- | The commit watermark (§7.3, D23): the one tracked reference into the
+-- child's terminal, where the output not yet captured starts. 'Nothing'
+-- until it is first placed.
+newtype Watermark s = Watermark (Maybe (TrackedRef s))
+
+-- | Run with no watermark placed yet.
+runWatermark :: Eff (State (Watermark s) : es) a -> Eff es a
+runWatermark = evalState (Watermark Nothing)
+
 -- | Carry out one command, on the child's terminal emulator, returning the
 -- events it found out, in order.
 command ::
-  (Host :> es, Child :> es, Ghostty :> es, History :> es, Completer :> es) =>
+  (State (Watermark s) :> es, Host :> es, Child :> es, Ghostty :> es, History :> es, Completer :> es) =>
   Terminal s ->
   Command ->
   Eff es [Event]
@@ -41,6 +55,8 @@ command t = \case
       Nothing -> pure []
       Just g -> one . Fed c <$> Terminal.resize t g noCellPixels
   FeedTerminal c bs -> one . Fed c <$> feed t bs
+  MoveWatermark -> [] <$ moveWatermark t
+  CaptureOutput b plain -> one . uncurry (Captured b) <$> captureOutput t plain
   CommitDocs ds -> [] <$ commit ds
   Remember e -> [] <$ remember e
   AskHistory q -> one . EditorAnswer . Recalled q <$> recall q
@@ -55,3 +71,60 @@ gridSize :: Size -> Maybe GridSize
 gridSize sz = GridSize <$> dim sz.columns <*> dim sz.rows
   where
     dim = extent . fromIntegral . clamp (0, 0xFFFF)
+
+-- | Put the watermark at the child's cursor. It is for the primary screen: a
+-- full-screen program's marks frame nothing.
+moveWatermark :: (State (Watermark s) :> es, Ghostty :> es) => Terminal s -> Eff es ()
+moveWatermark t = whenPrimary t () $ do
+  p <- Point @'Active <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
+  get >>= \case
+    Watermark (Just ref) -> void (moveRef ref p)
+    Watermark Nothing -> track t p >>= put . Watermark
+
+-- | What the child's terminal holds from the watermark to its cursor, as VT
+-- with its soft wraps removed, and as plain text if asked.
+--
+-- If the watermark's cell is gone (the program reset the terminal, or its row
+-- was pruned), all that is left was written after it, so the output is
+-- everything. If the cursor is before it, the program has cleared the screen
+-- and started again from its top, and so does the output.
+captureOutput :: (State (Watermark s) :> es, Ghostty :> es) => Terminal s -> Bool -> Eff es (ByteString, Maybe Text)
+captureOutput t plain =
+  whenPrimary t nothing $
+    get >>= \case
+      Watermark Nothing -> pure nothing
+      Watermark (Just ref) -> do
+        top <- fromIntegral <$> getT t ScrollbackRows
+        x <- getT t CursorX
+        y <- (top +) . fromIntegral <$> getT t CursorY
+        pending <- getT t CursorPendingWrap
+        cols <- getT t Cols
+        mark <- refPoint @'Grid ref
+        let start = case mark of
+              Nothing -> Point 0 0
+              Just p | (p.row, p.col) > (y, x) -> Point 0 top
+              Just p -> p
+            -- The last cell before the cursor, which waits on the last cell
+            -- it wrote when the next character is to wrap.
+            end
+              | pending = Just (Point x y)
+              | x > 0 = Just (Point (x - 1) y)
+              | y > 0 = Just (Point (cols - 1) (y - 1))
+              | otherwise = Nothing
+            range o e = fromMaybe "" <$> formatRange t o {unwrap = True, trim = False} (Span start e)
+        case end of
+          Just e | (start.row, start.col) <= (e.row, e.col) -> do
+            vt <- range (formatOptions Vt) e
+            txt <- if plain then Just . decodeUtf8 <$> range (formatOptions Plain) e else pure Nothing
+            pure (vt, txt)
+          _ -> pure nothing
+  where
+    nothing = ("", if plain then Just "" else Nothing)
+
+-- | Run the action if the terminal's primary screen is active, or return the
+-- value.
+whenPrimary :: (Ghostty :> es) => Terminal s -> a -> Eff es a -> Eff es a
+whenPrimary t a act =
+  getT t ActiveScreen >>= \case
+    Primary -> act
+    Alternate -> pure a
