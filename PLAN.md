@@ -644,6 +644,12 @@ budgets met, or each miss recorded (§13).
   above it: M3.5 starts again from the top only when the cursor is still before the watermark. The
   capture after each feed must see the clear itself. A test: `clear`, then more rows than were above the
   watermark, in one read.
+- The converse: a running block that moves the cursor above the watermark without clearing has earlier
+  blocks' rows captured as its own, since M3.5 takes any cursor before the watermark for a clear. Once
+  the clear is seen (`Canopy.Session.Frame` could cut at one, and the watermark go to the top there),
+  the cursor's place no longer stands for it. To decide: what such a block's content is; proposed, from
+  the watermark to the lowest row written. Found by reading, so the test comes first: with finished
+  blocks on the screen, `tput cup 5 0; echo x`.
 - Frame coalescing (~8 ms) and `RenderHold` suppression (§12.2).
 - Property: a block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells; and a flood
   of newlines loses no row. Resolves §14.2's two capture checks.
@@ -656,6 +662,12 @@ budgets met, or each miss recorded (§13).
 - `SubmitStyle`: `Channel` (one frame on fd 3), `Lines`, `Bracketed` (auto when child set 2004, via
   the paste encoder), `Wrapped`, `BlankLineTerminated`, `Custom` (§7.5).
 - Input queued in `Starting`/`Busy` as type-ahead, shown dimmed.
+- An input queued behind one of several lines goes out at the prompt after the first line, so its block
+  gets a later line's output and status. `Bracketed` should avoid most of it (to be checked: the marks
+  bash sends for such an input). For `Lines`, hold the queue while lines are unread, only for a child
+  that has marked a continuation prompt, as holding it would hang one that does not; each new primary
+  prompt counts off a line, and C-c clears the count. Tests: `a\nb` pasted and `later` queued, each
+  status in its own block; and a child with unmarked continuation prompts does not hang.
 - `InputFocus` (§6.4, D26): the quiet timer and its termios read; `ToProgram` on a cursor left
   mid-row, `Masked` when the child cleared `ECHO`; the focus in the prompt and its toggle key;
   masked input kept out of history.
