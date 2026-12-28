@@ -3,8 +3,9 @@
 --
 -- * __The loop__ ('eventLoop') takes the events a burst at a time, steps
 --   'update' through each, carries out its commands ("Canopy.App.Interpret")
---   and steps the events they report before the next it read, then draws the
---   live region once for the burst. Its row has neither @IOE@ nor
+--   and steps the events they report before the next it read. It draws when
+--   its host says a frame is due, so that output faster than the host
+--   refreshes is one frame for many bursts (§12.2). Its row has neither @IOE@ nor
 --   @Concurrent@, so nothing in it can fork, or carry 'Ghostty' to another
 --   thread (§4.6): that guarantee is its signature.
 -- * __The feeders__ ('runSession') are threads that only turn bytes into
@@ -27,11 +28,11 @@ where
 
 import Canopy.App.Command (Command)
 import Canopy.App.Event (Event (..))
-import Canopy.App.Host (Host, HostTty (..), draw, nextEvents, runHostTty)
-import Canopy.App.Interpret (command, gridSize, runWatermark)
+import Canopy.App.Host (Host, Next (..), draw, nextEvents, runHostTty, withHostTty)
+import Canopy.App.Interpret (childFrame, command, gridSize, withChildScreen)
 import Canopy.App.Model (Model (..), Settings (..), initialModel)
 import Canopy.App.Update (update)
-import Canopy.App.View (live)
+import Canopy.App.View (showing, view)
 import Canopy.Child (Child, runChildPty)
 import Canopy.Child.Model (Launch)
 import Canopy.Profile (Profile)
@@ -61,16 +62,18 @@ eventLoop ::
   Terminal s ->
   (Model, [Command]) ->
   Eff es Model
-eventLoop t (m0, cs0) = runWatermark (carryOut m0 cs0 [] >>= loop)
+eventLoop t (m0, cs0) = withChildScreen t $ \rs -> do
+  let -- Whether something has changed since the last frame.
+      loop changed m
+        | m.done = m <$ frame m
+        | otherwise =
+            nextEvents changed >>= \case
+              Events evs -> steps m evs >>= loop True
+              FrameDue -> frame m >> loop False m
+              NoMore -> pure m
+      frame m = childFrame t rs (showing m) >>= draw . view m
+  carryOut m0 cs0 [] >>= loop True
   where
-    loop m = do
-      draw (live m)
-      if m.done
-        then pure m
-        else
-          nextEvents >>= \case
-            [] -> pure m
-            evs -> steps m evs >>= loop
     steps m = \case
       [] -> pure m
       e : es -> let (m', cs) = update e m in carryOut m' cs es
@@ -134,17 +137,17 @@ runSession s = do
       sz <- Screen.hostSize screen
       grid <- maybe (throwIO (userError "canopy: no grid for the host's size")) pure (gridSize sz)
       let settings = Settings {profile = s.profile, launch = s.launch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Caps.widthMode caps}
-          host = HostTty {screen, events = q, winched}
       -- What was typed ahead of the probe's end goes from the input thread too:
       -- it may be more than the queue holds, and the loop has not started.
       bracket (forkIO (tellInput q t0 early >> listen s.tty s.escapeTimeout (tellInput q) dec >> atomically (writeTBQueue q HostGone))) killThread $ \_ ->
-        runEff
-          . fmap fst
-          . runHistoryPure []
-          . runCompleterFromHistory
-          . runChildPty (atomically . writeTBQueue q . FromChild)
-          . runGhostty
-          $ withTerminal (terminalConfig grid) (\t -> runHostTty host (eventLoop t (initialModel settings sz)))
+        withHostTty screen q winched $ \host ->
+          runEff
+            . fmap fst
+            . runHistoryPure []
+            . runCompleterFromHistory
+            . runChildPty (atomically . writeTBQueue q . FromChild)
+            . runGhostty
+            $ withTerminal (terminalConfig grid) (\t -> runHostTty host (eventLoop t (initialModel settings sz)))
 
 -- | Queue what the host sent, each event in a transaction of its own: one
 -- read may decode to more events than the queue holds, and a transaction

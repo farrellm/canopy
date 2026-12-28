@@ -103,13 +103,13 @@ jobs:
         run: >-
           cabal test $CABAL_FLAGS --test-show-details=direct
           ghostty-vt-ffi-test ghostty-effectful-test
-          tree-sitter-ffi-test tree-sitter-effectful-test canopy-test
+          tree-sitter-ffi-test tree-sitter-effectful-test
 
       - name: Test, the suites with properties, at the fixed seed
         run: >-
           cabal test $CABAL_FLAGS --test-show-details=direct
           --test-options="--quickcheck-replay=$QUICKCHECK_SEED"
-          tendril-test
+          tendril-test canopy-test
 
       - name: The committed tree-sitter shims are current (§5A.2)
         run: python3 scripts/gen-ts-shims.py --check

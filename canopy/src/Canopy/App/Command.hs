@@ -8,7 +8,8 @@ module Canopy.App.Command
 where
 
 import Canopy.Child.Model (ChildId, Launch)
-import Canopy.Session.Block (BlockId)
+import Canopy.Session.Block (BlockId, Piece)
+import Canopy.Session.Frame (Slice)
 import Tendril.Editor (HistoryEntry, HistoryQuery, Revision)
 import Tendril.Render.Doc (Doc)
 import Tendril.Term.Input (Size)
@@ -28,15 +29,28 @@ data Command
     -- comes back as 'Canopy.App.Event.Fed'.
     ResizeChild ChildId Size
   | -- | Feed the child's output to its terminal emulator, which reports
-    -- what it found as 'Canopy.App.Event.Fed'.
-    FeedTerminal ChildId ByteString
+    -- what it found as 'Canopy.App.Event.Fed', after the rows it scrolled
+    -- away, if any, as 'Canopy.App.Event.Scrolled'.
+    FeedTerminal ChildId Slice
   | -- | Put the commit watermark at the child's cursor: output starts there
     -- (§7.3).
     MoveWatermark
-  | -- | Capture the block's output, from the watermark to the child's cursor,
-    -- and as plain text too if asked; answered by
-    -- 'Canopy.App.Event.Captured'.
-    CaptureOutput BlockId Bool
+  | -- | Capture the rest of the block's output, from the watermark to the
+    -- child's cursor, print it above the live region, and put the watermark
+    -- at the cursor; answered by 'Canopy.App.Event.Captured'.
+    CaptureOutput BlockId
+  | -- | Print what is from the watermark to the child's cursor, if it is not
+    -- blank, and put the watermark there: output that is no block's, such as
+    -- a banner before the first prompt.
+    CommitLoose
+  | -- | Print captured output above the live region.
+    CommitOutput Piece
+  | -- | Report 'Canopy.App.Event.HoldExpired' with this number once a
+    -- synchronized-output hold that begins now has lasted too long. It
+    -- replaces the last one asked for.
+    LimitHold Word
+  | -- | End the child's synchronized-output hold.
+    EndHold
   | -- | Print documents above the live region, into the host's scrollback
     -- (§5.6).
     CommitDocs [Doc]

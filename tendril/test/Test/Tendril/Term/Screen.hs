@@ -28,6 +28,18 @@ tests =
         release s [line "> ab"]
         draw s (Just (line "> "))
         shown h >>= (@?= ["one", "two", "> ab", ">"]),
+      testCase "what is queued is printed by the next draw, output as it is" $ do
+        (s, h) <- fake
+        draw s (Just (line "> ab"))
+        writeIORef h.written ""
+        enqueue s (Document (line "one"))
+        enqueue s (Output "\ESC[41mtwo\r\n\r\nthree")
+        readIORef h.written >>= (@?= "")
+        draw s (Just (line "> "))
+        shown h >>= (@?= ["one", "two", "", "three", ">"])
+        -- The style it ends in is not the live region's.
+        sent <- readIORef h.written
+        BS.isInfixOf "three\ESC[0m\ESC]8;;\ESC\\\r\n" sent @?= True,
       testCase "nothing is written for a live region already shown, or for none" $ do
         (s, h) <- fake
         draw s Nothing

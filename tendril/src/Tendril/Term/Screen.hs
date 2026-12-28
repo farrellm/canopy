@@ -26,6 +26,8 @@ module Tendril.Term.Screen
     draw,
     commit,
     release,
+    enqueue,
+    Queued (..),
     redraw,
 
     -- * What happened to the host
@@ -38,11 +40,12 @@ where
 import Control.Concurrent.MVar (modifyMVar_, withMVar)
 import Control.Exception (IOException, try)
 import Data.ByteString qualified as BS
+import Data.Sequence qualified as Seq
 import Tendril.Render.Doc (Doc)
 import Tendril.Render.Grid (Grid)
 import Tendril.Render.Layout (layout)
 import Tendril.Term.Input (Size (..), defaultSize, sizeOr)
-import Tendril.Term.Output (Reflow, Region, Sync, frame, region, resized)
+import Tendril.Term.Output (Printed (..), Reflow, Region, Sync, frame, region, resized)
 import Tendril.Term.Output qualified as Output
 import Tendril.Term.Tty (hungUp)
 import Tendril.Text.Units (offset)
@@ -73,16 +76,25 @@ data Contents = Contents
     live :: Maybe Doc,
     -- | the screen's height it was drawn for, which its window depends on
     drawnFor :: Word,
-    -- | documents committed and not yet written
-    unprinted :: [Doc],
+    -- | what was committed and not yet written, oldest first
+    unprinted :: Seq Queued,
     -- | the host's size, as of the last draw or 'resize'
     known :: Size
   }
 
+-- | What waits to be printed above the live region.
+data Queued
+  = -- | a document, laid out at the width the host has when it is printed
+    Document Doc
+  | -- | text in VT, sent as it is ("Tendril.Term.Output"'s 'Verbatim', which
+    -- says what it may hold)
+    Output ByteString
+  deriving stock (Eq, Show)
+
 -- | A screen with nothing drawn on it. The host's cursor is at the start of
 -- a row, and the first draw starts there.
 newScreen :: Display -> IO Screen
-newScreen d = Screen d <$> newMVar Contents {drawn = region, live = Nothing, drawnFor = 0, unprinted = [], known = defaultSize}
+newScreen d = Screen d <$> newMVar Contents {drawn = region, live = Nothing, drawnFor = 0, unprinted = mempty, known = defaultSize}
 
 -- | Make this the live region, or erase it. One already shown is not laid
 -- out again.
@@ -98,6 +110,12 @@ commit s docs = change s Nothing (printing docs) (\d c -> settle d c.live c)
 -- input is done, or the caller is about to draw it as it is after them.
 release :: Screen -> [Doc] -> IO ()
 release s docs = change s Nothing (printing docs) (`settle` Nothing)
+
+-- | Print this with the next draw, above the live region that draw is given.
+-- Nothing is written now, so output that comes faster than the caller draws
+-- is one write for each draw.
+enqueue :: Screen -> Queued -> IO ()
+enqueue (Screen _ var) q = modifyMVar_ var $ \c -> pure $! c {unprinted = c.unprinted Seq.|> q}
 
 -- | Draw the live region again, whole.
 redraw :: Screen -> IO ()
@@ -123,7 +141,7 @@ hostSize (Screen d var) = withMVar var (sizeNow d Nothing)
 
 -- | More documents to print.
 printing :: [Doc] -> Contents -> Contents
-printing docs c = c {unprinted = c.unprinted <> docs}
+printing docs c = c {unprinted = c.unprinted <> Seq.fromList (map Document docs)}
 
 -- | Change what is on the screen and write what that takes, under the lock:
 -- first what is so already, then the host's size, which it may just have
@@ -138,7 +156,7 @@ change (Screen d var) told already f = modifyMVar_ var $ \c0 -> do
   -- Forced, so as not to keep the contents before until the next draw.
   pure $! case sent of
     Right True -> c'
-    Left e | hungUp e -> c' {drawn = region, unprinted = []}
+    Left e | hungUp e -> c' {drawn = region, unprinted = mempty}
     _ -> c' {drawn = region, unprinted = c.unprinted}
 
 -- | The host's size: what it measures, over what it has just told, over what
@@ -165,8 +183,12 @@ settle d new c
 -- was, and this one drawn whole below them.
 whole :: Display -> Maybe Doc -> Contents -> (ByteString, Contents)
 whole d new c =
-  let (bs, r) = Output.commit d.sync (high c) (map (lay d c) c.unprinted) (lay d c <$> new) c.drawn
-   in (bs, c {drawn = r, live = new, drawnFor = high c, unprinted = []})
+  let (bs, r) = Output.commit d.sync (high c) (map printed (toList c.unprinted)) (lay d c <$> new) c.drawn
+   in (bs, c {drawn = r, live = new, drawnFor = high c, unprinted = mempty})
+  where
+    printed = \case
+      Document doc -> Cells (lay d c doc)
+      Output vt -> Verbatim vt
 
 -- | The host is this size now. A new width returns to the live region's
 -- first row, so that the next frame draws whole; a new height only changes

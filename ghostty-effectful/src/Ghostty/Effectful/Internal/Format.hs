@@ -31,6 +31,10 @@ module Ghostty.Effectful.Internal.Format
     -- * Calls
     formatTerminal,
     formatTerminalRange,
+
+    -- * Row ends
+    RowEnd (..),
+    readRowEnd,
   )
 where
 
@@ -38,12 +42,12 @@ import Control.Exception (bracket, finally)
 import Data.ByteString qualified as BS
 import Foreign.C.Types (CBool)
 import Foreign.Marshal.Alloc (alloca)
-import Foreign.Marshal.Utils (fromBool, with)
+import Foreign.Marshal.Utils (fromBool, toBool, with)
 import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import Foreign.Storable (Storable, peek, poke)
 import Ghostty.Effectful.Error (CallSite (..), ResultCode (..))
 import Ghostty.Effectful.Internal.Convert (emptyRef, flagBits, toPoint)
-import Ghostty.Effectful.Internal.Error (expectSuccess, newHandle, optionalVia)
+import Ghostty.Effectful.Internal.Error (expectSuccess, newHandle, optionalVia, outVia)
 import Ghostty.Effectful.Internal.Keys (getData)
 import Ghostty.Effectful.Internal.Terminal (Terminal (..), unlessPastHistory)
 import Ghostty.Effectful.Point (KnownCoord, Point (..))
@@ -75,7 +79,14 @@ import Ghostty.FFI.Formatter
     pattern GhosttyFormatterOptTrim,
     pattern GhosttyFormatterOptUnwrap,
   )
-import Ghostty.FFI.GridRef (GhosttyGridRef)
+import Ghostty.FFI.GridRef (GhosttyGridRef, ghosttyGridRefCell, ghosttyGridRefRow)
+import Ghostty.FFI.Screen
+  ( ghosttyCellGet,
+    ghosttyRowGet,
+    pattern GhosttyCellDataWide,
+    pattern GhosttyCellWideSpacerHead,
+    pattern GhosttyRowDataWrap,
+  )
 import Ghostty.FFI.Selection (GhosttySelection (..))
 import Ghostty.FFI.Terminal (ghosttyTerminalGridRef)
 import Ghostty.FFI.Types
@@ -261,6 +272,32 @@ gridRef t p =
         poke rp emptyRef >> ghosttyTerminalGridRef t.handle pp rp
   where
     point = toPoint p
+
+-- | How a row ends.
+data RowEnd = RowEnd
+  { -- | it is soft-wrapped: its text goes on in the row below
+    softWrapped :: Bool,
+    -- | its last column was left empty for a wide character that did not fit,
+    -- which is at the start of the row below
+    wideNext :: Bool
+  }
+  deriving stock (Eq, Show)
+
+-- | How the row of a point ends; 'Nothing' if the point is outside its
+-- coordinate system. @ghostty_grid_ref_row@ and @ghostty_grid_ref_cell@, of
+-- the row's last cell.
+readRowEnd :: (KnownCoord c) => Terminal s -> Point c -> IO (Maybe RowEnd)
+readRowEnd t p = do
+  cols <- getData t.handle Cols
+  gridRef t (p {col = cols - 1} `asTypeOf` p)
+    >>= traverse
+      ( \ref -> with ref $ \rp -> do
+          row <- outVia (CallSite "ghostty_grid_ref_row") (ghosttyGridRefRow rp)
+          wrap :: CBool <- outVia (CallSite "ghostty_row_get GHOSTTY_ROW_DATA_WRAP") (ghosttyRowGet row GhosttyRowDataWrap . castPtr)
+          cell <- outVia (CallSite "ghostty_grid_ref_cell") (ghosttyGridRefCell rp)
+          wide <- outVia (CallSite "ghostty_cell_get GHOSTTY_CELL_DATA_WIDE") (ghosttyCellGet cell GhosttyCellDataWide . castPtr)
+          pure RowEnd {softWrapped = toBool wrap, wideNext = wide == GhosttyCellWideSpacerHead}
+      )
 
 -- | The library's extras: a bit per field of 'TerminalExtras' and its
 -- 'ScreenExtras'.

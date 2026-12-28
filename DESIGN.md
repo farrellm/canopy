@@ -135,7 +135,9 @@ Feeder threads — the child PTY reader, the host input reader, each language se
 the file watcher — do nothing but turn bytes into `Event`s and push them onto one bounded STM queue.
 **No write blocks the owner either** (D28): bytes for the child or for a language server go to
 a writer thread of that process's, through a queue of its own. An owner blocked writing to a child that
-is itself blocked writing, while the reader waits on the full event queue, is a deadlock.
+is itself blocked writing, while the reader waits on the full event queue, is a deadlock. The host's
+frames are laid out and written by a thread of their own too (D52), so a host that takes no bytes holds
+the owner back only once 4 MiB of output waits for it (§12.2).
 `Command`s are interpreted by effect handlers. This is what makes the core testable as a pure
 function (§11.4), it serialises access to the libghostty handles, which are not thread-safe (§4.6),
 and it gives one place where stale asynchronous results are discarded (§6.4).
@@ -339,8 +341,8 @@ The rules, by module name across all packages:
    (D17); and, from M4.9, the pinned grammars (`scripts/build-grammars.sh`, §9.1), cached by the
    pins table.
 2. `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
-3. `cabal test ghostty-vt-ffi-test ghostty-effectful-test tree-sitter-ffi-test tree-sitter-effectful-test canopy-test`,
-   and the suites with QuickCheck properties (`tendril-test`, from M2.2) in a second invocation with
+3. `cabal test ghostty-vt-ffi-test ghostty-effectful-test tree-sitter-ffi-test tree-sitter-effectful-test`,
+   and the suites with QuickCheck properties (`tendril-test`, from M2.2; `canopy-test`, from M3.6) in a second invocation with
    `--quickcheck-replay=$QUICKCHECK_SEED`, which tasty rejects in a suite without tasty-quickcheck;
    plus `scripts/gen-ts-shims.py --check`, which fails if the committed shims (§5A.2) are not what
    the vendored header generates; `scripts/gen-unicode-tables.py --check`, the same for tendril's
@@ -987,7 +989,7 @@ every signature would hide the errors that matter. The version check in `runGhos
 | `Ghostty.Effectful.Terminal` | new/free/reset/resize, `feed`, typed get/set, scroll viewport, grid refs, tracked refs |
 | `Ghostty.Effectful.Event` | `TerminalEvent` and the values it carries (§4.5) |
 | `Ghostty.Effectful.Render` | render state, frames, dirty rows, cells, cursor, colours, kitty-graphics placements |
-| `Ghostty.Effectful.Format` | plain / VT / HTML formatting of a terminal's active screen (scrollback included), or of a range of it: a span between two points, a block, or whole rows. Each format sets every formatter option (`EMIT`, `UNWRAP`, `TRIM`, `EXTRAS`, `SELECTION`), since a new formatter's defaults are the library's, not canopy's (regression 10) |
+| `Ghostty.Effectful.Format` | plain / VT / HTML formatting of a terminal's active screen (scrollback included), or of a range of it: a span between two points, a block, or whole rows; and how a row ends (`rowEnd`: soft-wrapped, or its last column left empty for a wide character), for a caller that formats a terminal in parts. Each format sets every formatter option (`EMIT`, `UNWRAP`, `TRIM`, `EXTRAS`, `SELECTION`), since a new formatter's defaults are the library's, not canopy's (regression 10) |
 | `Ghostty.Effectful.Encode` | key, mouse, focus, paste, size-report, mode-report and colour-scheme-report encoding, configured from a terminal's modes |
 | `Ghostty.Effectful.Input` | the plain values encoders take: `Key`, `Mods`, `KeyEvent`, `MouseEvent` |
 | `Ghostty.Effectful.Parse` | standalone OSC and SGR parsers |
@@ -1726,7 +1728,9 @@ modes and three threads last as long as `runLineEditor`'s body, not one input:
 - **The screen is behind a lock**, so `Commit` may come from any thread (a timer, a child's
   output). It is `Tendril.Term.Screen` (M3.6), which canopy's host draws through too (D50), as its input
   thread is `Tendril.Term.Tty`'s `listen`; it is given how to write and how to read the size, so a test
-  plays a host that refuses writes. Both open the terminal with `Tendril.Term.Session`'s `withScreen` (raw
+  plays a host that refuses writes. `enqueue` leaves documents, or output already in VT, to be printed by the
+  next draw, in one write with it (M3.6). Such output is written as it is (`Verbatim`), so its caller vouches
+  that it holds only text, styles, links and line breaks. Both open the terminal with `Tendril.Term.Session`'s `withScreen` (raw
   mode, the probe, its modes, and the redraw after a stop). A write refused while the program is stopped leaves the region with
   nothing drawn and the documents it would have printed waiting for the next draw (regression 135), as
   does one that fails, unless the terminal is gone for good (`Tty`'s `hungUp`: `EIO` or `EPIPE`), when no
@@ -2489,8 +2493,16 @@ sends only `A` and `B` (ghci), until the end of the echo can tell (M3.8).
 
 The row misleads after a clear or a cursor movement up, which can put a new prompt at the watermark's row
 or above it. From a REPL that marks only `A` and `B`, inside a shell that marks its output, that prompt is
-taken for the old one: the child stays `Busy`, and inputs queued wait until `C-c`. The clear itself has to
-be seen (`PLAN.md`, M3.6).
+taken for the old one: the child stays `Busy`, and inputs queued wait until `C-c`. So the clear itself is
+seen (M3.6): once the program has erased the screen from above the watermark, the watermark goes to where it
+starts again, and the row no longer says that a prompt is old (regression 143). The exception is a prompt whose
+start is exactly where an erase to the screen's end was made from, which is how zsh draws a prompt again. A
+cursor moved up with nothing erased cannot be told from a redraw, so such a prompt is still taken for the old
+one.
+
+**A `D` that is part of a prompt ends nothing when the prompt is drawn again** (M3.6). A `PS1` may hold the
+mark. While an input has only been sent, the child's last block ended by a prompt, and the cursor is not below
+the watermark's row, a `D` is that prompt's (regression 144).
 
 A shell may mark one prompt's start twice (Ghostty's bash integration sends `A`, then `P;k=i`), and a
 queued input goes out at the first. So from any child, an `A` with no `B` since the last is the same
@@ -2527,6 +2539,10 @@ screen often come in one read, and by the time a feed of the whole read returned
 like at its `D` would be gone. So `Canopy.Session.Frame` finds each mark's end in the bytes, the core
 feeds the terminal up to it, and the commands that mark's event asks for are done before the next slice.
 The finder only decides where to cut, which is harmless anywhere; the terminal still parses the marks.
+A slice also ends (M3.6, D53) before and after a sequence that erases the screen (`ED` 0, 2 and 3, and `RIS`),
+so that what is erased is captured first and the watermark follows; after the start of synchronized output, so
+that the rows to go on showing are known; and at 16,384 bytes, which cannot scroll more rows than the child's
+scrollback holds.
 
 **A block's content is captured as it is committed** (D23). Canopy keeps one tracked grid ref into
 the child terminal (libghostty tracked refs survive scrolling and reflow): the **commit watermark**,
@@ -2534,15 +2550,28 @@ which starts where a block's output starts. Whatever lies between the watermark 
 can no longer change is formatted once, as VT with its soft wraps removed (`UNWRAP`), appended to
 the block in `Canopy.Session.Store`, and committed to the host (§8.3); then the watermark moves.
 While a block runs, what can no longer change is the rows that have scrolled out of the child's
-active area; when it finishes, it is everything up to the cursor. (Until M3.6 commits the running
-block's rows, all of it is captured when the block finishes, so a block longer than the child's
-scrollback loses its start.)
+active area, captured after every slice and every resize; when it finishes, it is everything up to the
+cursor. Each capture is a piece of the block, which knows whether its last row was soft-wrapped, so that the
+next goes on its line; and a column left empty for a wide character is not captured, since the formatter gives
+that character with both rows, though a gap before that column is, as spaces (regression 145). A row with nothing
+in it but that column (the cursor moved to the end of an empty row, then a wide character) may be captured with an
+empty line too many: libghostty-vt 1.0.0 formats it as one and as a wrapped row.
+
+**Rows that scroll out are not always output** (M3.6). From a running block they are stored and printed. While
+an input has only been sent, to a child that marks its output or is drawing its prompt, they may be its echo,
+so they are held until a mark says: dropped at `C`, printed at the block's end otherwise. A prompt's own are
+dropped. What a child writes in no block (a banner before its first prompt, a background job's notice, a
+program that marks nothing) is printed and stored in none, unless it is blank.
 
 The watermark is put at the cursor by each mark up to the output's start: `A`, `B`, then `C`. So a child
 that sends all of them has exactly its output captured, and one that sends no `C` has its echo of the
 input as well, until M3.8. If the watermark's cell is gone (a reset, or pruning), all that the terminal
-holds was written after it, and is captured. If the cursor is before the watermark, the program cleared
-the screen and began again at its top, and so does the capture. While the alternate screen is active,
+holds was written after it, and is captured. If the program erases the screen from above the watermark, the
+capture begins again where it does. If it only moves its cursor above the watermark, what the block is when it
+ends is from the watermark to the last row that holds anything: what it wrote over earlier blocks' rows is
+lost, since those are printed. That rule can take in what an earlier program left below the cursor, and a
+block that ends with its cursor among its own rows keeps those above it only. A few bytes can scroll many rows
+(`CSI S`, `REP`), more than the scrollback holds; what is left of them is captured. While the alternate screen is active,
 the watermark does not move and nothing is captured.
 
 So a finished block is what it looked like when it finished. A later `clear`, a `reset` or the
@@ -2671,12 +2700,19 @@ architecture carries it.
 rule 4, D25):
 
 ```haskell
-view :: Model -> ChildFrame -> Surface
+view :: Model -> ChildFrame -> Maybe Doc
 ```
 
 `ChildFrame` is plain data the shell makes for each frame: the copied `Cell`s of the running block's
-dirty rows (§4.3), and the child terminal's palette, against which the view resolves palette
-colours. It is an argument and not part of the model, so no frame's cells are kept.
+dirty rows (§4.3), and the child terminal's palette, now and as it started. It is an argument and not part of
+the model, so no frame's cells are kept. A palette colour that the child has not changed stays the host's
+palette colour, so the user's theme applies; one it has changed is resolved to its RGB value. Committed output
+keeps palette indexes either way, since the formatter writes them (D53). The result is tendril's `Doc`, as its
+own driver's is, and `Nothing` is no live region.
+
+The live region is the running output, then the inputs that wait for the child, then the editor. An input is
+printed above it once it is sent, not when it is entered, so that it comes after the output of those before it
+(regression 142).
 
 Rows of the *running* block that are still in the child's active area are part of the live region,
 redrawn from the dirty-row set, so a progress bar animates in place. Rows that have scrolled out of
@@ -3178,15 +3214,23 @@ Nightly only, against pinned versions recorded in the suite.
 
 ### 12.2 How
 
-- Child output is fed to libghostty in large chunks; render-state updates and frames are coalesced to
-  the host's refresh (at most one frame per ~8 ms) and suppressed while the child holds synchronized
-  output (`RenderHold`).
+- Child output is fed to libghostty in large chunks: a PTY gives at most 4 KiB a read, so a burst's reads
+  of one child's output are joined (`joinOutput`), and fed in slices of up to 16 KiB (§7.3).
+- Render-state updates and frames are coalesced to the host's refresh (at least 8 ms from the end of one
+  frame to the start of the next; the first change after that is drawn at once). While the child holds
+  synchronized output (`RenderHold`), its rows are drawn as they were when the hold began, for at most a second.
+- Frames are laid out and written by a thread of their own (D52), so the next output is taken in while the host
+  takes the last. At most one frame is under way. Once 4 MiB of output waits for it the loop does too, which
+  holds the child back. The executable runs with three capabilities, for the child's reader, the loop and that
+  thread, and a sequential collector.
 - Only dirty rows are copied out of libghostty (§4.3); only changed host cells are emitted (§5.6).
 - Rows that scroll out of the child's active area are captured after every `feed`, by one formatter
   call from the commit watermark (§7.3), and written to the host with the next frame in one write,
   not cell by cell. A PTY read is fed in slices small enough that one slice cannot scroll more rows
   than the child's scrollback retains (a slice of *n* bytes scrolls at most *n* rows), so nothing
-  is pruned before it is captured.
+  is pruned before it is captured. The scrollback's limit is set in bytes, for 20,000 rows of the terminal's
+  width at 10 bytes a cell, and holds 23,000 or more (measured at 10 to 1,000 columns, 2026-12-28): with a
+  limit in lines, libghostty maps fresh pages where with one in bytes it uses pruned ones again.
 
 ### 12.3 Benchmarks
 
@@ -3209,6 +3253,25 @@ failed on a change that touched no Haskell they run (2026-12-07); with it hidden
 bytes. A per-byte regression on a 1 MiB stream is
 megabytes, and the per-write case still catches 16 bytes a write. Only Haskell allocation is
 counted, so the gate guards the binding's work, not libghostty's.
+
+**Child output throughput (M3.6)**, §12.1's budget, by a script: 100 MB of 60-byte lines written by `cat`,
+framed as one block, through `canopy` at 120×40 on a PTY, whose other end a program reads and drops, against
+`cat` on that PTY. Figures of 2026-12-28 (GHC 9.12.4, one developer machine): raw 1.3–1.4 s; canopy first
+8.0 s (16%), and 2.6–2.8 s (about 50%) after these, in order:
+
+| Change | Time |
+| :--- | :--- |
+| as first built: an event, a feed and a capture for each 4 KiB read | 8.0 s |
+| a burst's output joined, and frames held to a quarter of the time (since dropped, below) | 4.5 s |
+| the scrollback limited in bytes: 51,000 page faults, from 440,000 | 3.9 s |
+| frames laid out and written by their own thread (D52) | 3.4 s |
+| three capabilities, sequential collector | 2.7 s |
+
+With the drawing thread, waiting for a frame to be drawn is pacing enough, so the share of the time was
+dropped. Formatting into a buffer of the binding's own, not one the library allocates, changed nothing and was
+reverted. What is left is on the loop's thread, and about half of the process's samples are in libghostty's
+formatter, so the next gain is in formatting less or on another thread. It is a script and not a gate: it
+depends on the machine's PTYs.
 
 **`feed` (M1.10)**, `ghostty-effectful-bench`: a fresh 80×24 terminal's life (`runGhostty`, open,
 feed, free) on about 1 MiB of plain ASCII, SGR-coloured words, wide and combining text, and a REPL
@@ -3498,6 +3561,8 @@ reading the pinned sources. A ✗ changed the design, in the section named.
 | `unicode-data` provides grapheme-break and width data | ✗ neither, in 0.9.0, and nothing else on Hackage does without ICU; tendril generates its own tables | §5.3 |
 | libghostty-vt's encoders can produce what tendril's decoder reads, so they can be its oracle | ✓ 2026-11-18, 1.0.0: every key encoding the decoder reads (legacy, SS3 and the keypad, modifyOtherKeys, kitty under all 32 flag sets), and SGR and SGR-pixel mouse reports, except media keys, the context-menu key under kitty and buttons 10 and 11, which it never sends (M2.8) | §5.7, §11.2 |
 | unicode.org's UCD files at libghostty-vt's Unicode version are the ones it builds from, and a width rule computed from them agrees with `codepointWidth` | ✓ 2026-11-14, libghostty-vt 1.0.0: its uucode's 18.0.0 copies have the sums the generator pins, and a probe of the generated `width` against `codepointWidth` agreed on all 1,114,112 code points (M2.1; `tendril-test` checks every code point, M2.3) | §5.3 |
+| A block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells | ✓ 2026-12-28, 1.0.0, by property in `canopy-test` (styles, links, wide characters, erased backgrounds), once a row that a wide character did not fit is captured without the column left for it: the formatter gives the character with both rows (regression 145) (M3.6) | §7.3 |
+| A feed slice cannot outrun the scrollback | ✓ 2026-12-28, 1.0.0, for text and line breaks, by property (any chunking of up to 3,000 lines) and a probe (16 KiB of newlines at 10 to 1,000 columns); sequences that scroll or repeat can (`CSI S`, `REP`) (M3.6) | §7.3, §12.2 |
 
 Still open, each to be checked when its milestone starts: the node and julia setups (§7.2); musl
 spawn, by running it, with a replacement for glibc's `addclosefrom_np` (§6.2); clearing `ECHO` and setting `ECHONL` on a cooked child from the master side
@@ -3511,8 +3576,7 @@ editor and glibc's `getpass` (which clears `ISIG` too) but not a child that clea
 python's `getpass` does: its settings are then the write's own. A read and a set are not one step,
 so a change between them is also undone. Restoring once the child has read the text, which M3.8's
 check needs anyway, would close both; python's bootstrap
-reading its submissions from fd 3 (§7.2); that a block's `UNWRAP` capture, fed to a fresh terminal,
-gives back its cells, and that a feed slice cannot outrun the scrollback (§7.3, §12.2); Helix's
+reading its submissions from fd 3 (§7.2); Helix's
 query collection loading under canopy's `inherits` and predicate support (§9.1); HLS type-checking
 a shadow file that is in no component against the project's packages, by a probe before M5 starts
 (§9.2).
@@ -3597,6 +3661,8 @@ input; a per-session toggle hides them.
 | D49 | The child's events reach the application through a sink its interpreter is given, which `runChildPty` calls only from each child's own threads, so it may block on a bounded queue without blocking the owner; a spawn's failure is a value. The plain values are `Canopy.Child.Model`, the one module of the child the pure core may import | §2.6, §6.3 |
 | D50 | The event loop reads its events and draws through a `Host` effect (`Canopy.App.Host`: the next burst, the live region, commits), whose real interpreter reads the bounded queue every feeder writes to and draws through tendril's `Tendril.Term.Screen` as `runLineEditor` does (one module since M3.6, where canopy had a copy), and whose scripted one plays bursts and records what was drawn, so the whole loop runs in a test with a scripted child and no terminal. Commands report what they find as events, which the loop steps before the next it read, never by writing to the queue it drains. The child's terminal emulator lives in `Canopy.App.Interpret`; the loop's row has neither `IOE` nor `Concurrent` (M3.4) | §1.4, §4.6, §11.4 |
 | D51 | The child's output is fed to its terminal in slices, each ending where an OSC 133 mark does, so that what a mark asks for (moving the watermark, capturing a block) is done while the terminal shows what it did at the mark. The core holds the rest of the read and feeds the next slice when the terminal's report on the last comes back. Slicing is canopy's, over plain `feed`: D20 took the stops out of `feed` because each cost its parser a setup, and only a caller that acts at a mark needs one (M3.5) | §7.3 |
+| D52 | Canopy's frames are laid out and written by a drawing thread, one at a time, and what is captured meanwhile waits for the next; the loop waits for that thread only at the session's end or once 4 MiB waits. Drawing on the loop's thread, as M3.4 did, put the host's write in series with the feed and the capture, and a flood ran at a third of raw `cat` with everything else done. It is D28's rule for the host: a slow or stopped one no longer holds back keys and `C-c`. What drawing throws, the loop throws. The executable gets three capabilities for it (M3.6) | §1.4, §12.2, §12.3 |
+| D53 | Output is committed to the host as the VT the formatter captured it as, byte for byte, and not through tendril's cells: it is what the store holds, soft wraps removed so that the host wraps it, and costs one format. The formatter emits only text, styles, links, line breaks, and erasures and movements within a row. What is captured, and when, is decided by the slices (§7.3): they end at the marks (D51), on both sides of an erase, at the start of a hold, and at 16 KiB. So committed output keeps palette indexes, though the child may have changed its palette, where the live region resolves them (M3.6) | §5.8, §7.3, §8.3 |
 
 ### 15.2 Deferred
 

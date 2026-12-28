@@ -16,6 +16,10 @@ module Ghostty.Effectful.Format
     -- * Ranges
     Range (..),
 
+    -- * Row ends
+    RowEnd (..),
+    rowEnd,
+
     -- * Options
     Format (..),
     FormatOptions (..),
@@ -33,6 +37,7 @@ import Ghostty.Effectful.Internal.Format
   ( Format (..),
     FormatOptions (..),
     Range (..),
+    RowEnd (..),
     ScreenExtras (..),
     TerminalExtras (..),
     formatOptions,
@@ -40,9 +45,10 @@ import Ghostty.Effectful.Internal.Format
     formatTerminalRange,
     noScreenExtras,
     noTerminalExtras,
+    readRowEnd,
   )
 import Ghostty.Effectful.Internal.Terminal (Terminal)
-import Ghostty.Effectful.Point (KnownCoord)
+import Ghostty.Effectful.Point (KnownCoord, Point)
 
 -- | The terminal's active screen, scrollback included.
 format :: (Ghostty :> es) => Terminal s -> FormatOptions -> Eff es ByteString
@@ -54,3 +60,14 @@ format t o =
 formatRange :: (Ghostty :> es, KnownCoord c) => Terminal s -> FormatOptions -> Range c -> Eff es (Maybe ByteString)
 formatRange t o r =
   ownedIO "formatRange" (formatTerminalRange t o r)
+
+-- | How the row of a point ends, for a caller that formats a terminal in
+-- parts, a few rows at a time: 'Nothing' if the point is outside its
+-- coordinate system. Two parts are one line if the first ends in a
+-- soft-wrapped row. And a range that ends at a column left empty for a wide
+-- character ('wideNext') has that character, which is in the row below, so
+-- the first part ends a column sooner, or both have it when lines are
+-- unwrapped.
+rowEnd :: (Ghostty :> es, KnownCoord c) => Terminal s -> Point c -> Eff es (Maybe RowEnd)
+rowEnd t p =
+  ownedIO "rowEnd" (readRowEnd t p)

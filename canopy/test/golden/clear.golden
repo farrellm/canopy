@@ -1,0 +1,37 @@
+--- frame 1
+>
+cursor 0 2
+
+--- frame 2
+> a
+>
+cursor 1 2
+
+--- frame 3
+> a
+kept
+>
+cursor 2 2
+
+--- frame 4
+> a
+kept
+> top
+>
+cursor 3 2
+
+--- frame 5
+> a
+kept
+> top
+frame 1
+>
+cursor 4 2
+
+--- frame 6
+> a
+kept
+> top
+frame 2
+>
+cursor 4 2

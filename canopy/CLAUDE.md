@@ -16,14 +16,18 @@ sees only its target, so it names nothing (D48).
   child's terminal emulator is `Canopy.App.Interpret`'s (D25).
 - **The loop is `Canopy.App.Run.eventLoop`**, whose row has neither `IOE` nor `Concurrent` (§4.6):
   keep it so. It reads and draws through `Canopy.App.Host`'s `Host` (D50), which draws through
-  `Tendril.Term.Screen`, as tendril's own driver does; a command reports what
+  `Tendril.Term.Screen`, as tendril's own driver does, on a drawing thread of its own (D52: `Draw` returns
+  before the frame is on the host); a command reports what
   it found by returning events, never by writing to the queue the loop drains, which could block
   the owner. `runHostScripted` with `runChildScripted` runs a whole session in a test
   (`Test.Canopy.App.Run`).
 
 - **Blocks and framing** (§7.3, M3.5). The core feeds the child's terminal a slice at a time, each
-  ending at an OSC 133 mark (`Canopy.Session.Frame.cut`, D51), and the next only on `Fed`: a command a
-  mark asks for sees the terminal as it was at the mark, so never feed a read whole. The commit
+  ending at an OSC 133 mark, around an erase, at a hold's start or at 16 KiB (`Canopy.Session.Frame.cut`, D51,
+  D53), and the next only on `Fed`: a command a mark asks for sees the terminal as it was at the mark, so
+  never feed a read whole. Rows that scroll out are captured after each slice and told as `Scrolled`; the core
+  decides whether they are output. The scrollback limit stays in bytes and above a slice's rows (`holdRows`,
+  §12.2). The commit
   watermark is the one tracked ref, in `Canopy.App.Interpret`'s `State`; the core moves it and captures
   from it by command. A block is a `BlockId` in the model and its content in `Canopy.Session.Store`.
 - **`Canopy.Profile`** (§7.1) gains each field with the step that uses it. A new built-in goes in
@@ -49,6 +53,8 @@ sees only its target, so it names nothing (D48).
   with `send`. A sink that throws closes the child. Its plain values are
   in `Canopy.Child.Model`, the only module of `Canopy.Child.**` the pure core may import.
   `runChildScripted` is pure and fails on anything its script did not expect.
+- `Test.Canopy.App.Screen` draws whole sessions on a headless ghostty host: its goldens, in `test/golden/`, are
+  the host's screen after each frame. It has the capture properties too, so the suite runs at CI's fixed seed.
 - `canopy-fake-repl` (`fake-repl/`) is an echo REPL framed by OSC 133, on `canopy-test`'s `PATH`
   through `build-tool-depends`. A test's text sent to a terminal is echoed by the line discipline
   whenever it reads it, which may be inside the REPL's own writes, so tests do not count

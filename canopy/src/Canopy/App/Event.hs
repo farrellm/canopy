@@ -4,11 +4,13 @@
 module Canopy.App.Event
   ( Event (..),
     Place (..),
+    joinOutput,
   )
 where
 
-import Canopy.Child.Model (ChildEvent, ChildId, SpawnError)
-import Canopy.Session.Block (BlockId)
+import Canopy.Child.Model (ChildEvent (..), ChildId, SpawnError)
+import Canopy.Session.Block (BlockId, Piece)
+import Data.ByteString qualified as BS
 import Ghostty.Effectful.Event (TerminalEvent)
 import Tendril.Editor (Answer, Time)
 import Tendril.Term.Input (InputEvent, Size)
@@ -21,8 +23,9 @@ data Place
     Below
   | -- | on the watermark's row or above it
     NotBelow
-  | -- | on the alternate screen, where there is no watermark to compare with,
-    -- or not looked up
+  | -- | its row says nothing: on the alternate screen, where there is no
+    -- watermark to compare with; after the program erased the watermark's row
+    -- and those above it; or not looked up
     Unplaced
   deriving stock (Eq, Show)
 
@@ -45,9 +48,30 @@ data Event
     -- the rest, in order; and where that left the child's cursor, which is
     -- looked up only if there is a prompt mark, and is otherwise 'Unplaced'.
     Fed ChildId Place [TerminalEvent]
-  | -- | The output captured for a block, as VT, and as plain text if
-    -- 'Canopy.App.Command.CaptureOutput' asked for it (§7.3).
-    Captured BlockId ByteString (Maybe Text)
+  | -- | Rows from the watermark down that scrolled out of the child's active
+    -- area as it took output or a resize, captured, since nothing can change
+    -- them now (§7.3). It comes before that output's 'Fed'.
+    Scrolled ChildId Piece
+  | -- | The rest of a block's output, captured at its end; 'Nothing' if there
+    -- was no more (§7.3).
+    Captured BlockId (Maybe Piece)
+  | -- | The child has held synchronized output for as long as it may, since
+    -- the hold of this number began ('Canopy.App.Command.LimitHold').
+    HoldExpired Word
   | -- | An answer to one of the editor's requests (§5.5).
     EditorAnswer Answer
   deriving stock (Eq, Show)
+
+-- | A burst with each run of one child's output as one event. A child's
+-- terminal gives at most 4 KiB a read, and what each event costs beside its
+-- bytes would be most of what output without end costs (§12.2).
+joinOutput :: [Event] -> [Event]
+joinOutput = \case
+  FromChild (Output c a) : rest
+    | (more@(_ : _), rest') <- run c rest -> FromChild (Output c (BS.concat (a : more))) : joinOutput rest'
+  ev : rest -> ev : joinOutput rest
+  [] -> []
+  where
+    run c = \case
+      FromChild (Output c' b) : rest | c' == c -> first (b :) (run c rest)
+      rest -> ([], rest)

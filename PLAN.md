@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.5, and M3.6's shared screen). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.6). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -641,36 +641,49 @@ budgets met, or each miss recorded (§13).
   while the program is stopped, and a new width after a stop (regressions 135 and 136).
 - `Canopy.App.View`: `view :: Model -> ChildFrame -> Surface`, ghostty cells → tendril `Doc` with
   palette resolution; the running block's active-area rows in the live region (§8.3).
+  **Done**: it returns `Maybe Doc`, tendril's own live region, and a palette colour stays the host's unless the
+  child has changed it.
 - Capture after every feed, from the watermark, committed with the next frame; a PTY read fed in
   slices that cannot outrun the child's scrollback (§12.2). The slices are M3.5's (`feedNext`), given a
   length as well as a mark to end at. Until then a block longer than the scrollback loses its start.
+  **Done** (D53): the capture is committed as the VT it is; what scrolls away before it is known to be output is
+  held (§7.3).
 - A running block that clears the screen and then writes past the watermark's old row loses the rows
   above it: M3.5 starts again from the top only when the cursor is still before the watermark. The
   capture after each feed must see the clear itself. A test: `clear`, then more rows than were above the
   watermark, in one read.
+  **Done**: a slice ends on both sides of an erase, and the watermark goes to where the program starts again.
 - The converse: a running block that moves the cursor above the watermark without clearing has earlier
   blocks' rows captured as its own, since M3.5 takes any cursor before the watermark for a clear. Once
   the clear is seen (`Canopy.Session.Frame` could cut at one, and the watermark go to the top there),
   the cursor's place no longer stands for it. To decide: what such a block's content is; proposed, from
   the watermark to the lowest row written. Found by reading, so the test comes first: with finished
   blocks on the screen, `tput cup 5 0; echo x`.
+  **Done**, as proposed, but to the last row that holds anything, since the rows written are not known.
 - The clear must also reach the prompt rule (§7.3). From a REPL that marks only `A` and `B`, inside a shell
   that has marked its output, a prompt after a clear is at or above the watermark's row, so it is taken for
   the old one, and the child stays `Busy` until C-c. Once the clear is seen, the row no longer says that a
   prompt is old; the same goes for a cursor moved above the input. Tests, with the shell's `C` sent
   first and a second input queued: `ESC[H ESC[J` then `A` and `B`; and `ESC[A ESC[A ESC[J done`, then
   `A` and `B`. Each sends the second input.
+  **Done** for a clear (regression 143). A cursor moved up with nothing erased is still taken for a redraw (§7.3).
 - A prompt string that contains the `D` mark sends it again when the shell redraws the prompt (§7.3 takes
   any `D` as proof of a new one). A redraw before the shell reads an input, as on a resize, then ends that
   input's block with the last command's status, and sends the next queued input early. Proposed, once the
   clear is seen: ignore a `D` on the watermark's row or above it while the submission is only `Sent`.
   Test: `PS1` of `D;$?`, `A`, `$ `, `B`, redrawn on its row with two inputs queued, sends one.
-- Frame coalescing (~8 ms) and `RenderHold` suppression (§12.2).
+  **Done**, and only where the last block ended by a prompt (regression 144).
+- Frame coalescing (~8 ms) and `RenderHold` suppression (§12.2). **Done**; a hold lasts a second at most.
 - Property: a block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells; and a flood
-  of newlines loses no row. Resolves §14.2's two capture checks.
+  of newlines loses no row. Resolves §14.2's two capture checks. **Done** (`Test.Canopy.App.Screen`); the first
+  found regression 145.
 - A throughput spike: 100 MB through the fake REPL, against §12.1's budget, reported in the CR. A
-  large miss changes the design here, before the rest of M3 is built on it.
-- Screen goldens: output while typing; a `\r` progress bar animates in place and is committed once.
+  large miss changes the design here, before the rest of M3 is built on it. **Done**: 16% of raw `cat` as first
+  built, a large miss; about 50% after joining a burst's output, a scrollback
+  limit in bytes, a drawing thread and three capabilities (D52, §12.3). By `cat` in a
+  framed shell, not the fake REPL, which builds its output whole.
+- Screen goldens: output while typing; a `\r` progress bar animates in place and is committed once. **Done**, with
+  scrolling, a clear, a hold, and rows drawn by a cursor that moves up.
 
 ### M3.7 Submission, queueing and input focus
 

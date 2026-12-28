@@ -1,0 +1,45 @@
+--- frame 1
+>
+cursor 0 2
+
+--- frame 2
+> get
+>
+cursor 1 2
+
+--- frame 3
+> get
+[    ]
+>
+cursor 2 2
+
+--- frame 4
+> get
+[#   ]
+>
+cursor 2 2
+
+--- frame 5
+> get
+[##  ]
+>
+cursor 2 2
+
+--- frame 6
+> get
+[### ]
+>
+cursor 2 2
+
+--- frame 7
+> get
+[####]
+>
+cursor 2 2
+
+--- frame 8
+> get
+[####]
+done
+>
+cursor 3 2

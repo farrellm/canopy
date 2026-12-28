@@ -29,8 +29,24 @@ tests =
     "Format"
     [ testGroup "goldens" goldens,
       testGroup "ranges" ranges,
+      testGroup "row ends" rowEnds,
       testGroup "options" options
     ]
+
+-- * Row ends
+
+-- | On rows of 4 columns: one that wraps, one that ends in a line break, one
+-- that a wide character did not fit, and a point off the grid.
+rowEnds :: [TestTree]
+rowEnds =
+  [ testCase "a row says whether it wraps, and whether a wide character did not fit" $ do
+      let g = grid 4 5
+      r <- withConfig (terminalConfig g) $ \t -> do
+        _ <- feed t (encodeUtf8 @Text "abcdef\r\nxyz\20363")
+        (,) <$> traverse (\y -> rowEnd t (Point 0 y :: Point 'Active)) [0, 1, 2, 3, 9] <*> formatRange t (formatOptions Plain) {unwrap = True} (WholeRows @'Active 2 2)
+      -- Unwrapped, the character is formatted with the row it did not fit.
+      r @?= ([Just (RowEnd True False), Just (RowEnd False False), Just (RowEnd True True), Just (RowEnd False False), Nothing], Just (encodeUtf8 @Text "xyz\20363"))
+  ]
 
 -- * Goldens
 

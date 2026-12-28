@@ -8,15 +8,20 @@
 -- A block's content is what the child's terminal shows at the mark that ends
 -- it, and the bytes after that mark, which may clear the screen, often come
 -- in the same read. So output is fed to the terminal in slices that end where
--- a mark does, and what a mark asks for is done before the next slice.
+-- a mark does, and what a mark asks for is done before the next slice. A
+-- slice also ends on both sides of what erases the screen, so that what was
+-- there is captured and where the output starts again is seen.
 --
 -- Only 'cut' decides where a slice ends; the terminal parses the marks. A cut
 -- anywhere is harmless, since a sequence may be split across feeds (§4.5), so
 -- one made at bytes that only look like a mark costs a feed and no more.
 module Canopy.Session.Frame
-  ( -- * Cutting at marks
+  ( -- * Cutting
     Scan,
     scanStart,
+    Slice (..),
+    Erased (..),
+    sliceLimit,
     cut,
 
     -- * What the marks have said
@@ -31,16 +36,23 @@ module Canopy.Session.Frame
     marksOutput,
     samePrompt,
     withinPrompt,
+    drawingPrompt,
   )
 where
 
 import Data.ByteString qualified as BS
 import Optics (makeFieldLabelsNoPrefix, (%~), (.~))
 
--- | How much of a mark the output so far ends with, since a read may end
--- inside one.
+-- | Where the output so far leaves the search, since a read may end inside a
+-- sequence.
 data Scan
-  = -- | this many bytes of a mark's introducer
+  = -- | in no sequence it knows
+    Ground
+  | -- | after an ESC
+    Escaped
+  | -- | in a CSI sequence, with these parameters so far
+    Control ByteString
+  | -- | this many bytes into a mark's introducer
     Introducer Int
   | -- | the introducer, and not yet the mark's end
     InMark
@@ -48,40 +60,100 @@ data Scan
 
 -- | At the start of the child's output.
 scanStart :: Scan
-scanStart = Introducer 0
+scanStart = Ground
+
+-- | What the child erased, where that moves the start of what it is writing
+-- (§7.3).
+data Erased
+  = -- | the whole screen: @ED 2@, or a full reset
+    Screenful
+  | -- | from the cursor to the screen's end: @ED 0@
+    BelowCursor
+  deriving stock (Eq, Show)
+
+-- | A slice of output, to be fed to the child's terminal before the next.
+data Slice = Slice
+  { -- | its bytes
+    bytes :: ByteString,
+    -- | what its end erased, if it did: the slice is then that sequence, or
+    -- the last of it
+    erased :: Maybe Erased
+  }
+  deriving stock (Eq, Show)
+
+-- | The most bytes in a slice. A slice of so many scrolls at most as many
+-- rows, so what it scrolls away can be captured after it, if the child's
+-- scrollback holds more (§12.2).
+sliceLimit :: Int
+sliceLimit = 16384
 
 -- | What a mark starts with.
 introducer :: ByteString
 introducer = "\ESC]133;"
 
--- | The output up to and including the first mark's end, or all of it if no
--- mark ends in it; what is left; and the scan to go on with.
+-- | The next slice, what is left, and the scan to go on with. A slice ends
+-- after the first of:
+--
+-- * an OSC 133 mark;
+-- * a sequence that erases the screen, or the scrollback, or resets the
+--   terminal, which is also a slice of its own, so that what it erases is
+--   captured before it;
+-- * the start of synchronized output, whose frame is what is on the screen
+--   there;
+-- * 'sliceLimit' bytes.
 --
 -- >>> let (a, b, _) = cut scanStart "1\r\n\ESC]133;D;0\a\ESC[2J" in (a, b)
--- ("1\r\n\ESC]133;D;0\a","\ESC[2J")
-cut :: Scan -> ByteString -> (ByteString, ByteString, Scan)
-cut s0 bs = go s0 0
+-- (Slice {bytes = "1\r\n\ESC]133;D;0\a", erased = Nothing},"\ESC[2J")
+-- >>> let (a, b, _) = cut scanStart "1\r\n\ESC[2J2" in (a, b)
+-- (Slice {bytes = "1\r\n", erased = Nothing},"\ESC[2J2")
+-- >>> let (a, b, _) = cut scanStart "\ESC[2J2" in (a, b)
+-- (Slice {bytes = "\ESC[2J", erased = Just Screenful},"2")
+cut :: Scan -> ByteString -> (Slice, ByteString, Scan)
+cut s0 whole = go s0 0
   where
+    bs = BS.take sliceLimit whole
+    -- Nothing in it to stop at.
+    out s = (Slice bs Nothing, BS.drop (BS.length bs) whole, s)
+    -- The sequence that ends before this byte ends the slice.
+    after end er s = let (now, rest) = BS.splitAt end whole in (Slice now er, rest, s)
+    -- It is of these bytes, unless a read before had its start. What comes
+    -- before it is a slice first.
+    alone len end er
+      | end > len = let (now, rest) = BS.splitAt (end - len) whole in (Slice now Nothing, rest, Ground)
+      | otherwise = after end er Ground
     go s i = case s of
+      Ground -> case BS.elemIndex esc (BS.drop i bs) of
+        Nothing -> out Ground
+        Just n -> go Escaped (i + n + 1)
+      Escaped -> next i s $ \case
+        0x5B -> go (Control "") (i + 1)
+        0x5D -> go (Introducer 2) (i + 1)
+        0x63 -> alone 2 (i + 1) (Just Screenful)
+        b -> other b i
+      Control ps -> next i s $ \case
+        0x4A
+          | ps `elem` ["", "0"] -> clears ps i (Just BelowCursor)
+          | ps == "2" -> clears ps i (Just Screenful)
+          -- Of the scrollback alone, which the watermark is not in once what
+          -- came before is captured.
+          | ps == "3" -> clears ps i Nothing
+        0x68 | ps == "?2026" -> after (i + 1) Nothing Ground
+        b
+          | b >= 0x30 && b < 0x40 && BS.length ps < 5 -> go (Control (BS.snoc ps b)) (i + 1)
+          | otherwise -> other b i
       -- The terminal ends the sequence, and reports the mark, at the first
       -- of these. For ST that is its ESC, which may start the next mark too.
       InMark -> case BS.findIndex (`BS.elem` "\a\ESC\CAN\SUB") (BS.drop i bs) of
-        Nothing -> (bs, "", InMark)
-        Just n ->
-          let end = i + n + 1
-              (now, rest) = BS.splitAt end bs
-           in (now, rest, Introducer (if BS.isSuffixOf "\ESC" now then 1 else 0))
-      Introducer 0 -> case BS.elemIndex esc (BS.drop i bs) of
-        Nothing -> (bs, "", scanStart)
-        Just n -> go (Introducer 1) (i + n + 1)
+        Nothing -> out InMark
+        Just n -> let end = i + n + 1 in after end Nothing (if BS.isSuffixOf "\ESC" (BS.take end bs) then Escaped else Ground)
       Introducer n
         | n == BS.length introducer -> go InMark i
-        | otherwise -> case BS.indexMaybe bs i of
-            Nothing -> (bs, "", s)
-            Just b
-              | Just b == BS.indexMaybe introducer n -> go (Introducer (n + 1)) (i + 1)
-              | b == esc -> go (Introducer 1) (i + 1)
-              | otherwise -> go scanStart (i + 1)
+        | otherwise -> next i s $ \b ->
+            if Just b == BS.indexMaybe introducer n then go (Introducer (n + 1)) (i + 1) else other b i
+    next i s f = maybe (out s) f (BS.indexMaybe bs i)
+    -- Not a sequence to stop at, but this byte may start one.
+    other b i = go (if b == esc then Escaped else Ground) (i + 1)
+    clears ps i = alone (3 + BS.length ps) (i + 1)
     esc = 0x1B
 
 -- | What is known of whether the child marks a primary prompt's end (@B@),
@@ -165,3 +237,9 @@ samePrompt notBelow k = k.drawing && (notBelow || k.promptEnd == Marked)
 -- prompt being drawn.
 withinPrompt :: Marks -> Bool
 withinPrompt k = k.drawing && k.promptEnd /= Omitted
+
+-- | Whether the child is drawing a primary prompt, as far as its marks say:
+-- what it writes is then the prompt's text. From a child that marks no
+-- prompt's end, that is until it goes on from it.
+drawingPrompt :: Marks -> Bool
+drawingPrompt = (.drawing)

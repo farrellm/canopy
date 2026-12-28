@@ -15,6 +15,7 @@ module Tendril.Term.Output
     frame,
 
     -- * Commits
+    Printed (..),
     commit,
 
     -- * Resizes
@@ -137,6 +138,17 @@ synchronized sync content
   where
     sent = B.toLazyByteString content
 
+-- | What is printed above the live region, once.
+data Printed
+  = -- | rows of cells, laid out at the host's width
+    Cells Grid
+  | -- | text in VT, sent to the host as it is, a line break after it. It
+    -- starts in the plain style at the first column of a row. Its writer
+    -- vouches for it: styles, links and line breaks only, nothing that moves
+    -- the cursor up or changes a mode
+    Verbatim ByteString
+  deriving stock (Eq, Show)
+
 -- | Grids committed above the live region (DESIGN.md §5.6): the region
 -- erased, each grid's rows printed whole where it was, each row ended by a
 -- line break, so they go into the host's scrollback as output does and are
@@ -157,10 +169,10 @@ synchronized sync content
 -- >>> let line t = [Cell (Narrow (one c)) plain | c <- toString (t :: Text)]
 -- >>> let live = grid Clusters (offset 8) [line "> ab"] (Just (GridPos 0 (offset 4)))
 -- >>> let (_, r) = frame Synchronized 10 live region
--- >>> fst (commit Unsynchronized 10 [grid Clusters (offset 8) [line "out"] Nothing] (Just live) r)
+-- >>> fst (commit Unsynchronized 10 [Cells (grid Clusters (offset 8) [line "out"] Nothing)] (Just live) r)
 -- "\ESC[?25l\r\ESC[J\ESC[0m\ESC]8;;\ESC\\out\ESC[K\r\n\ESC[0m\ESC]8;;\ESC\\> ab\ESC[K\ESC[?25h"
-commit :: Sync -> Word -> [Grid] -> Maybe Grid -> Region -> (ByteString, Region)
-commit sync height gs live r = (synchronized sync (hide <> erased <> printed <> drawn), r')
+commit :: Sync -> Word -> [Printed] -> Maybe Grid -> Region -> (ByteString, Region)
+commit sync height ps live r = (synchronized sync (hide <> erased <> printed <> drawn), r')
   where
     hiding = sync == Unsynchronized && r.visible /= Just False
     hide = if hiding then "\ESC[?25l" else mempty
@@ -170,8 +182,14 @@ commit sync height gs live r = (synchronized sync (hide <> erased <> printed <> 
       | isJust r.shown_ = fst (moveTo 0 0 r) <> "\ESC[J"
       | otherwise = mempty
     printed
-      | null gs = mempty
-      | otherwise = "\ESC[0m" <> osc8 Nothing <> foldMap (\g -> foldMap (\cs -> drawRow (fromOffset g.width) cs <> "\r\n") g.rows) gs
+      | null ps = mempty
+      | otherwise = plainly <> foldMap printedAs ps
+    printedAs = \case
+      Cells g -> foldMap (\cs -> drawRow (fromOffset g.width) cs <> "\r\n") g.rows
+      -- Plain before the line break, which would fill a new row with the
+      -- background left on.
+      Verbatim bs -> B.byteString bs <> plainly <> "\r\n"
+    plainly = "\ESC[0m" <> osc8 Nothing
     -- The live region starts again on the row after the commits, with
     -- nothing drawn and the cursor hidden, if it was.
     fresh = region {visible = if hiding then Just False else r.visible}

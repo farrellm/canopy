@@ -1,0 +1,26 @@
+--- frame 1
+>
+cursor 0 2
+
+--- frame 2
+> s
+>
+cursor 1 2
+
+--- frame 3
+> s
+frame 1
+>
+cursor 2 2
+
+--- frame 4
+> s
+frame 1
+> x
+cursor 2 3
+
+--- frame 5
+> s
+frame 2
+> x
+cursor 2 3
