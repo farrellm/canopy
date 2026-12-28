@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.5). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.5, and M3.6's shared screen). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -634,7 +634,11 @@ budgets met, or each miss recorded (§13).
 
 - First, in a CR of its own: `Canopy.App.Host`'s screen (the region, the reflow after a resize, a
   failed write) and `Canopy.App.Run`'s input thread are copies of `Tendril.Run`'s, as `validity` is of
-  its verdict. One module of tendril's holds each, and `Tendril.Run` and canopy both use it.
+  its verdict. One module of tendril's holds each, and `Tendril.Run` and canopy both use it. **Done**:
+  `Tendril.Term.Screen` (`draw`, `commit`, `release`, `redraw`, `overdrawn`, `resize`), given its write and
+  size as functions; `Tendril.Term.Tty`'s `listen`; `Tendril.Editor`'s `verdict`; and `defaultSize` and
+  `sizeOr` beside `Size`. The copies differed in two places, where canopy's was right: a commit refused
+  while the program is stopped, and a new width after a stop (regressions 135 and 136).
 - `Canopy.App.View`: `view :: Model -> ChildFrame -> Surface`, ghostty cells → tendril `Doc` with
   palette resolution; the running block's active-area rows in the live region (§8.3).
 - Capture after every feed, from the watermark, committed with the next frame; a PTY read fed in

@@ -27,7 +27,7 @@ import System.Timeout (timeout)
 import Tendril.Keymap (Key (..), key)
 import Tendril.Term.Caps (Caps (..), Modes (..), queries)
 import Tendril.Term.Input (InputEvent (..), KeyEvent (..), Size (..), TerminalReply (..), decoder)
-import Tendril.Term.Tty
+import Tendril.Term.Tty hiding (now)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
 import Test.Tendril.Term.Pty (c_set_size, hostSend, tty, withPty)

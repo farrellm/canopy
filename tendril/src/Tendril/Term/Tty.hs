@@ -40,6 +40,8 @@ module Tendril.Term.Tty
     -- * Bytes
     Received (..),
     receive,
+    listen,
+    now,
 
     -- * Probing
     probe,
@@ -83,8 +85,9 @@ import System.Posix.Terminal
   )
 import System.Posix.Types (Fd (..))
 import System.Timeout (timeout)
+import Tendril.Edit.Undo (Time, millis)
 import Tendril.Term.Caps (Caps, Modes (..), complete, heard, queries, unknown)
-import Tendril.Term.Input (Decoder, InputEvent (..), Size (..), decode)
+import Tendril.Term.Input (Decoder, InputEvent (..), Size (..), decode, expire, waiting)
 
 -- | The terminal's two ends: where its input is read, and where output is
 -- written. Usually one device, open twice.
@@ -378,6 +381,28 @@ receive t limit = do
   where
     Errno hangup = eIO
 
+-- | Read and decode the terminal until it is gone, and then return: a
+-- driver's input thread. Each read's events are handed over with when they
+-- were read. Bytes that may start a longer sequence wait this many
+-- microseconds for the rest, and are then read as keys (D37).
+listen :: Tty -> Int -> (Time -> [InputEvent] -> IO ()) -> Decoder -> IO ()
+listen t escapeTimeout tell = go
+  where
+    go dec =
+      try @IOException (receive t (if waiting dec then Just escapeTimeout else Nothing)) >>= \case
+        Right (Bytes bs) -> next (decode bs dec)
+        Right Quiet -> next (expire dec)
+        Right Closed -> pass
+        Left _ -> pass
+    next (es, dec') = do
+      at <- now
+      tell at es
+      go dec'
+
+-- | Now, as the editor counts time: milliseconds on the monotonic clock.
+now :: IO Time
+now = millis . (`div` 1_000_000) <$> getMonotonicTimeNSec
+
 -- | Probe the host ("Tendril.Term.Caps"): send the queries, and read until
 -- DA1's reply comes or this many microseconds pass. Gives what the replies
 -- said, every other event read meanwhile (keys typed ahead, and replies
@@ -391,12 +416,12 @@ probe r limit d0 = do
   let t = r.tty
       deadline = start + (if sent then fromIntegral (max 0 limit) * 1000 else 0)
       go caps evs d = do
-        now <- getMonotonicTimeNSec
+        at <- getMonotonicTimeNSec
         let done = pure (caps, reverse evs, d)
-        if complete caps || now >= deadline
+        if complete caps || at >= deadline
           then done
           else
-            receive t (Just (fromIntegral ((deadline - now) `div` 1000))) >>= \case
+            receive t (Just (fromIntegral ((deadline - at) `div` 1000))) >>= \case
               Bytes bs -> do
                 let (es, d') = decode bs d
                     (caps', evs') = foldl' take1 (caps, evs) es

@@ -107,8 +107,10 @@ over that driver, and M2 is complete.
   text has no trailing blank rows, so count by the cursor's row, not by lines.
 - **The driver steps the editor on one thread** (D45): `Tendril.Run`'s editor thread alone calls
   `step`; the input thread only decodes, and the completer thread only answers, both by putting
-  events on the queue. Anything drawn goes through `draw`, under the screen lock, since a commit
-  may come from any thread. A `Completer` interpreter runs on the completer thread, so state it
+  events on the queue. Anything drawn goes through
+  `Tendril.Term.Screen`, under its lock, since a commit may come from any thread. Canopy's host draws
+  through it too, so a change there changes both. It is given its write and size as functions, and
+  `Test.Tendril.Term.Screen` plays a host that refuses writes. A `Completer` interpreter runs on the completer thread, so state it
   shares with the editor's thread is shared state, never `Effectful.State.Static.Local`.
   `Test.Tendril.Run` plays the host on a pseudo-terminal and reads the screen through libghostty;
   it does not answer the probe, so keys there are legacy bytes.

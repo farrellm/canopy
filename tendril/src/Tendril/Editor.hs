@@ -45,6 +45,7 @@ module Tendril.Editor
     Span (..),
     Spans,
     Validity (..),
+    verdict,
     Indent (..),
     Diag (..),
 
@@ -144,6 +145,13 @@ data Validity
     -- 'Validated' says.
     NotReady
   deriving stock (Eq, Show)
+
+-- | The validator's answer to 'WantValidity' from a driver that cannot wait
+-- for it: one still 'NotReady' when asked again is taken as 'Complete'.
+verdict :: Plugins -> Revision -> Buffer -> Validity
+verdict p rev b = case p.validate rev b of
+  NotReady -> Complete
+  said -> said
 
 -- | The indentation a new line starts with.
 newtype Indent = Indent Text

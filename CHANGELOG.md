@@ -285,6 +285,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M2: tendril
 
+- `Tendril.Term.Screen` (M3.6, DESIGN.md §5.8, D50): what a driver has drawn on the host, behind a lock.
+  `Tendril.Run` and canopy's host both draw through it, where canopy had a copy. They also share
+  `Tendril.Term.Tty`'s `listen`, the input thread's loop, and `Tendril.Editor`'s `verdict`.
+  - A commit made while the program is being stopped is printed on the return, where it was lost
+    (regression 135).
+  - Back from a stop in which the host's width changed, the shell's output above the cursor is no longer
+    erased (regression 136).
 - `scripts/gen-unicode-tables.py` writes `Tendril.Text.Unicode.Tables` from the UCD at 18.0.0,
   libghostty-vt 1.0.0's version (its uucode's copies are byte-identical to unicode.org's, whose sums
   the script pins): each code point's `Grapheme_Cluster_Break`, `Indic_Conjunct_Break`,
