@@ -8,8 +8,8 @@
 --   @Concurrent@, so nothing in it can fork, or carry 'Ghostty' to another
 --   thread (§4.6): that guarantee is its signature.
 -- * __The feeders__ ('runSession') are threads that only turn bytes into
---   events on one bounded queue: the host's input thread (decoder and escape
---   timeout, as "Tendril.Run"'s), and each child's reader and writers, whose
+--   events on one bounded queue: the host's input thread
+--   ("Tendril.Term.Tty"'s @listen@), and each child's reader and writers, whose
 --   sink is the queue (D49). The @SIGWINCH@ handler only sets a flag, and the
 --   loop's host reads the size. They start before
 --   'Ghostty' does, so none can reach it; and no write blocks the loop, so
@@ -29,7 +29,7 @@ import Canopy.App.Command (Command)
 import Canopy.App.Event (Event (..))
 import Canopy.App.Host (Host, HostTty (..), draw, nextEvents, runHostTty)
 import Canopy.App.Interpret (command, gridSize, runWatermark)
-import Canopy.App.Model (Model (..), Settings (..), defaultSize, initialModel, sizeOr)
+import Canopy.App.Model (Model (..), Settings (..), initialModel)
 import Canopy.App.Update (update)
 import Canopy.App.View (live)
 import Canopy.Child (Child, runChildPty)
@@ -37,22 +37,22 @@ import Canopy.Child.Model (Launch)
 import Canopy.Profile (Profile)
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.STM (TBQueue, newTBQueueIO, writeTBQueue)
-import Control.Exception (IOException, bracket, throwIO, try)
+import Control.Exception (bracket, throwIO)
 import Effectful (Eff, runEff, (:>))
-import GHC.Clock (getMonotonicTimeNSec)
 import Ghostty.Effectful (Ghostty, runGhostty)
 import Ghostty.Effectful.Error (VersionMismatch)
 import Ghostty.Effectful.Terminal (Terminal, terminalConfig, withTerminal)
 import System.IO.Error (userError)
-import Tendril.Editor (Time, defaultPlugins, millis)
+import Tendril.Editor (Time, defaultPlugins)
 import Tendril.Editor.View (defaultTheme)
 import Tendril.Effect (Completer, History, runCompleterFromHistory, runHistoryPure)
 import Tendril.Run qualified as Tendril (Settings (..), defaultSettings)
-import Tendril.Term.Caps (modes)
 import Tendril.Term.Caps qualified as Caps
-import Tendril.Term.Input (Decoder, InputEvent, decode, decoder, expire, waiting)
+import Tendril.Term.Input (InputEvent)
 import Tendril.Term.Output (Reflow)
-import Tendril.Term.Tty (Received (..), Tty, onResize, probe, receive, size, useModes, withRaw)
+import Tendril.Term.Screen qualified as Screen
+import Tendril.Term.Session (withScreen)
+import Tendril.Term.Tty (Tty, listen, now, onResize)
 
 -- | Run the loop from a model and the commands it starts with, until the
 -- session is over or no more events will come; the model it ends with.
@@ -121,26 +121,23 @@ session p l =
 runSession :: Session -> IO (Either VersionMismatch Model)
 runSession s = do
   q <- newTBQueueIO s.queueSize
-  overdrawn <- newTVarIO False
   winched <- newTVarIO False
-  -- Back from a stop, the shell has drawn over the live region. The size may
-  -- have changed too, and that wakes the loop, which draws.
-  let resumed = atomically (writeTVar overdrawn True >> writeTVar winched True)
-  withRaw s.tty resumed $ \raw -> do
-    (caps, early, dec) <- probe raw s.probeTimeout decoder
-    useModes raw (modes caps)
+  -- The size may have changed while canopy was stopped, or while the loop was
+  -- not looking, which the child is to hear of from the loop.
+  let resized = atomically (writeTVar winched True)
+  withScreen s.tty s.probeTimeout s.reflow resized $ \caps screen early dec -> do
     t0 <- now
     -- The handler first, so that no change of size falls between the size the
     -- child starts with and the first one told.
-    onResize (atomically (writeTVar winched True)) $ do
+    onResize resized $ do
       -- With 80 by 24 for what the terminal does not say, it has a grid.
-      sz <- maybe defaultSize (sizeOr defaultSize) <$> size s.tty
+      sz <- Screen.hostSize screen
       grid <- maybe (throwIO (userError "canopy: no grid for the host's size")) pure (gridSize sz)
       let settings = Settings {profile = s.profile, launch = s.launch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Caps.widthMode caps}
-          host = HostTty {tty = s.tty, raw, events = q, winched, overdrawn, widthMode = Caps.widthMode caps, sync = Caps.sync caps, reflow = s.reflow}
+          host = HostTty {screen, events = q, winched}
       -- What was typed ahead of the probe's end goes from the input thread too:
       -- it may be more than the queue holds, and the loop has not started.
-      bracket (forkIO (tellInput q t0 early >> inputThread s q dec)) killThread $ \_ ->
+      bracket (forkIO (tellInput q t0 early >> listen s.tty s.escapeTimeout (tellInput q) dec >> atomically (writeTBQueue q HostGone))) killThread $ \_ ->
         runEff
           . fmap fst
           . runHistoryPure []
@@ -149,27 +146,8 @@ runSession s = do
           . runGhostty
           $ withTerminal (terminalConfig grid) (\t -> runHostTty host (eventLoop t (initialModel settings sz)))
 
--- | Read and decode the host until it is gone, stamping each event with
--- when it was read.
-inputThread :: Session -> TBQueue Event -> Decoder -> IO ()
-inputThread s q = go
-  where
-    go dec =
-      try @IOException (receive s.tty (if waiting dec then Just s.escapeTimeout else Nothing)) >>= \case
-        Right (Bytes bs) -> next (decode bs dec)
-        Right Quiet -> next (expire dec)
-        _ -> atomically (writeTBQueue q HostGone)
-    next (es, dec') = do
-      t <- now
-      tellInput q t es
-      go dec'
-
 -- | Queue what the host sent, each event in a transaction of its own: one
 -- read may decode to more events than the queue holds, and a transaction
 -- that writes them all could then never commit.
 tellInput :: TBQueue Event -> Time -> [InputEvent] -> IO ()
 tellInput q t = traverse_ (atomically . writeTBQueue q . HostInput t)
-
--- | Now, as the editor counts time: milliseconds on the monotonic clock.
-now :: IO Time
-now = millis . (`div` 1_000_000) <$> getMonotonicTimeNSec

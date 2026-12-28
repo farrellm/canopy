@@ -2,8 +2,8 @@
 
 -- | The host terminal as a device (DESIGN.md §5.7, §5.8): raw mode, its size
 -- and its changes, reading and writing its bytes, and probing what it can
--- do. The one IO module of T5; everything it reads is decoded by
--- "Tendril.Term.Input" and everything it writes made by
+-- do. The one module that touches the terminal; everything it reads is
+-- decoded by "Tendril.Term.Input" and everything it writes made by
 -- "Tendril.Term.Output" and "Tendril.Term.Caps".
 --
 -- __Raw mode never outlives the program.__ 'withRaw' enters it under
@@ -40,18 +40,21 @@ module Tendril.Term.Tty
     -- * Bytes
     Received (..),
     receive,
+    listen,
+    now,
+    hungUp,
 
     -- * Probing
     probe,
   )
 where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (modifyMVar, modifyMVar_, withMVar)
 import Control.Exception (bracket, finally, onException, throwIO, try)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString qualified as BS
-import Foreign.C.Error (Errno (..), eIO)
+import Foreign.C.Error (Errno (..), eIO, ePIPE)
 import Foreign.C.Types (CInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Conc (threadWaitRead)
@@ -83,8 +86,9 @@ import System.Posix.Terminal
   )
 import System.Posix.Types (Fd (..))
 import System.Timeout (timeout)
+import Tendril.Edit.Undo (Time, millis)
 import Tendril.Term.Caps (Caps, Modes (..), complete, heard, queries, unknown)
-import Tendril.Term.Input (Decoder, InputEvent (..), Size (..), decode)
+import Tendril.Term.Input (Decoder, InputEvent (..), Size (..), decode, expire, waiting)
 
 -- | The terminal's two ends: where its input is read, and where output is
 -- written. Usually one device, open twice.
@@ -119,7 +123,9 @@ data RawState = RawState
     modes :: Modes,
     -- | 'Entered' while the body runs, 'Stopped' between a stop and the
     -- return, 'Done' once 'withRaw' has put the terminal back
-    phase :: Phase
+    phase :: Phase,
+    -- | how many times the program has returned from a stop
+    returns :: Word
   }
 
 -- | Where raw mode is.
@@ -137,7 +143,7 @@ data Phase = Entered | Stopped | Done
 withRaw :: Tty -> IO () -> (Raw -> IO a) -> IO a
 withRaw t onResume body = do
   cooked <- getTerminalAttributes t.input
-  st <- newMVar RawState {modes = mempty, phase = Entered}
+  st <- newMVar RawState {modes = mempty, phase = Entered, returns = 0}
   let r = Raw {tty = t, cooked, rawAttributes = makeRaw cooked, resumed = onResume, state = st}
   bracket (enter r) (leave r) (const (body r))
   where
@@ -223,23 +229,29 @@ stop :: Raw -> IO ()
 stop r = do
   -- The default action is installed under the lock too, and not once
   -- 'withRaw' has put the handler before back, which it would overwrite.
-  modifyMVar_ r.state $ \s -> do
+  before <- modifyMVar r.state $ \s -> do
     when (s.phase /= Done) (void (installHandler sigTSTP Default Nothing))
-    if s.phase == Entered
-      then s {phase = Stopped} <$ restore r s.modes
-      else pure s
+    s' <- if s.phase == Entered then s {phase = Stopped} <$ restore r s.modes else pure s
+    pure (s', s.returns)
   raiseSignal sigTSTP
-  -- Back from the stop, or from none: a stop to an orphaned process group
-  -- (a program its terminal started, with no shell's job control) is
-  -- discarded, and no SIGCONT follows, so raw mode is entered again here if
-  -- 'continue' has not. The handler is put back under the lock, so that
-  -- 'withRaw' cannot have put the one before back first.
-  back <- modifyMVar r.state $ \s -> do
+  -- Back from the stop, or from none. The handler is put back under the
+  -- lock, so that 'withRaw' cannot have put the one before back first.
+  withMVar r.state $ \s ->
     when (s.phase /= Done) (void (installHandler sigTSTP (Catch (stop r)) Nothing))
-    case s.phase of
-      Stopped -> reenter r s
-      _ -> pure (s, False)
+  -- A stop to an orphaned process group (a program its terminal started, with
+  -- no shell's job control) is discarded, and no SIGCONT follows, so raw mode
+  -- is entered again here if 'continue' has not. It is given the time to: if
+  -- both did, the caller would redraw twice, the second over the first. A
+  -- later stop, after a return, is not this one's to end.
+  threadDelay continueWait
+  back <- modifyMVar r.state $ \s ->
+    if s.phase == Stopped && s.returns == before then reenter r s else pure (s, False)
   when back r.resumed
+
+-- | How long a stop waits for the @SIGCONT@ that ended it to be handled, in
+-- microseconds, before it is taken to have been discarded.
+continueWait :: Int
+continueWait = 50_000
 
 -- | @SIGCONT@: enter raw mode again after a stop. After a stop the program
 -- could not catch (@SIGSTOP@) the terminal is put in raw mode again too, in
@@ -258,7 +270,7 @@ reenter :: Raw -> RawState -> IO (RawState, Bool)
 reenter r s = do
   rawAgain r
   send r.tty s.modes.on
-  pure (s {phase = Entered}, True)
+  pure (s {phase = Entered, returns = s.returns + 1}, True)
 
 -- | Put the terminal in raw mode.
 rawAgain :: Raw -> IO ()
@@ -373,10 +385,36 @@ receive t limit = do
       try @IOException (fdRead t.input 4096) >>= \case
         Right bs | not (BS.null bs) -> pure (Bytes bs)
         Right _ -> pure Closed
-        Left e | e.ioe_errno == Just hangup -> pure Closed
+        Left e | hungUp e -> pure Closed
         Left e -> throwIO e
+
+-- | Whether a read or a write failed because the terminal is gone for good:
+-- it hung up (@EIO@), or nothing reads the pipe that stands in for it
+-- (@EPIPE@). After any other error a later write may succeed.
+hungUp :: IOException -> Bool
+hungUp e = e.ioe_errno `elem` map (\(Errno n) -> Just n) [eIO, ePIPE]
+
+-- | Read and decode the terminal until it is gone, and then return: a
+-- driver's input thread. Each read's events are handed over with when they
+-- were read. Bytes that may start a longer sequence wait this many
+-- microseconds for the rest, and are then read as keys (D37).
+listen :: Tty -> Int -> (Time -> [InputEvent] -> IO ()) -> Decoder -> IO ()
+listen t escapeTimeout tell = go
   where
-    Errno hangup = eIO
+    go dec =
+      try @IOException (receive t (if waiting dec then Just escapeTimeout else Nothing)) >>= \case
+        Right (Bytes bs) -> next (decode bs dec)
+        Right Quiet -> next (expire dec)
+        Right Closed -> pass
+        Left _ -> pass
+    next (es, dec') = do
+      at <- now
+      tell at es
+      go dec'
+
+-- | Now, as the editor counts time: milliseconds on the monotonic clock.
+now :: IO Time
+now = millis . (`div` 1_000_000) <$> getMonotonicTimeNSec
 
 -- | Probe the host ("Tendril.Term.Caps"): send the queries, and read until
 -- DA1's reply comes or this many microseconds pass. Gives what the replies
@@ -391,12 +429,12 @@ probe r limit d0 = do
   let t = r.tty
       deadline = start + (if sent then fromIntegral (max 0 limit) * 1000 else 0)
       go caps evs d = do
-        now <- getMonotonicTimeNSec
+        at <- getMonotonicTimeNSec
         let done = pure (caps, reverse evs, d)
-        if complete caps || now >= deadline
+        if complete caps || at >= deadline
           then done
           else
-            receive t (Just (fromIntegral ((deadline - now) `div` 1000))) >>= \case
+            receive t (Just (fromIntegral ((deadline - at) `div` 1000))) >>= \case
               Bytes bs -> do
                 let (es, d') = decode bs d
                     (caps', evs') = foldl' take1 (caps, evs) es

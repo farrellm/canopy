@@ -27,12 +27,11 @@ import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import Ghostty.Effectful.Event (PromptKind (..), PromptMark (..), PromptStep (..), TerminalEvent (..))
 import Optics ((%), (%~), (.~), (?~), _1)
-import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Plugins (..), Request (..), Revision, Time, Validity (..), millis)
+import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Request (..), Time, millis, verdict)
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (submitted)
 import Tendril.Render.Doc (doc, text)
-import Tendril.Term.Input (InputEvent (..), Size)
-import Tendril.Text.Buffer (Buffer)
+import Tendril.Term.Input (InputEvent (..), Size, sizeOr)
 
 -- | The model after an event, and what it asks to be done, in order.
 update :: Event -> Model -> (Model, [Command])
@@ -365,8 +364,9 @@ requests t before (r : more) m = case r of
   WantHint rev b -> also (AskHint rev b)
   WantHistory q -> also (AskHistory q)
   Record e -> also (Remember e)
+  -- Until the tree behind the validator can be waited for (M4.15).
   WantValidity rev b ->
-    let (s', rs') = Editor.step m.settings.plugins t (Answer (Validated rev (validity m.settings.plugins rev b))) m.editor
+    let (s', rs') = Editor.step m.settings.plugins t (Answer (Validated rev (verdict m.settings.plugins rev b))) m.editor
      in requests t before (more <> rs') (m & #editor .~ s')
   Submit txt ->
     let shown = CommitDocs [submitted m.settings.widthMode m.settings.plugins m.settings.theme before]
@@ -380,16 +380,6 @@ requests t before (r : more) m = case r of
   where
     next = requests t before more
     also c = second (c :) (next m)
-
--- | A validator's verdict, as Enter asks for it. One still 'NotReady' when
--- asked again is taken as 'Complete' until the tree behind it can be waited
--- for (M4.15).
-validity :: Plugins -> Revision -> Buffer -> Validity
-validity p rev b = case p.validate rev b of
-  NotReady -> Complete
-  Complete -> Complete
-  Incomplete i -> Incomplete i
-  Invalid d -> Invalid d
 
 -- | A submitted input: sent if the child is at a prompt, queued otherwise.
 submit :: Text -> Model -> (Model, [Command])

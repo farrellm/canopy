@@ -52,6 +52,19 @@ tests =
           waitFor p "\ESC]8;;"
           resize p (Size 100 30 0 0)
           exitsWith p 7,
+      -- Regression 138 (DESIGN.md §5.8, D50): the report reached the child and
+      -- not the screen, which wrapped the input at 80 columns.
+      testCase "regression 138: a size only the host's own report says is the screen's and the child's" $ do
+        l <- hostLaunch [] (child "canopy" ["sh", "-c", "until [ \"$(stty size)\" = '30 100' ]; do sleep 0.05; done; exit 7"])
+        withHostOf (Size 0 0 0 0) l $ \p -> do
+          waitFor p "\ESC]8;;"
+          -- Wrapped at 80 columns, and whole at 100.
+          let input = BS.replicate 90 0x78
+          writeAll p ("\ESC[200~" <> input <> "\ESC[201~")
+          waitFor p (BS.replicate 70 0x78)
+          writeAll p "\ESC[48;30;100;0;0t"
+          shown <- exitsShowing p 7
+          input `BS.isInfixOf` shown @?= True,
       testCase "regression 114: a submitted input is drawn once" $
         withCanopy [] ["canopy-fake-repl"] $ \p -> do
           waitFor p "> "
@@ -90,7 +103,11 @@ hostLaunch env l = do
 
 -- | Run the test with this on a terminal.
 withHost :: Launch -> (Pty -> Assertion) -> Assertion
-withHost l f = withPty l size f >>= either (assertFailure . show) pure
+withHost = withHostOf size
+
+-- | 'withHost', on a terminal of this size.
+withHostOf :: Size -> Launch -> (Pty -> Assertion) -> Assertion
+withHostOf sz l f = withPty l sz f >>= either (assertFailure . show) pure
 
 -- | Read what canopy writes until the bytes appear in it.
 waitFor :: Pty -> ByteString -> Assertion

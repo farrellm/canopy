@@ -1032,7 +1032,7 @@ makes the history file's directories, its owner's alone (§5.5), so the demo doe
 | T2 modes | `Tendril.Keymap`, `Tendril.Keymap.Emacs`, `.Vi`, `.Helix` | no |
 | T3 widgets | `Tendril.Widget.Menu`, `.Hint`, `.Popup`, `.Prompt`, `.Search` | no |
 | T4 layout | `Tendril.Render.Style`, `.Doc`, `.Layout`, `.Grid`, `.Diff` | no |
-| T5 terminal | `Tendril.Term.Input` (decoder), `.Output` (VT emitter), `.Tty` (raw mode, size, SIGWINCH), `.Caps` (capability probing) | decoder, emitter and `.Caps` no; `.Tty` yes |
+| T5 terminal | `Tendril.Term.Input` (decoder), `.Output` (VT emitter), `.Tty` (raw mode, size, SIGWINCH), `.Caps` (capability probing), `.Screen` (what is drawn, behind a lock), `.Session` (a terminal opened with a screen on it) | decoder, emitter and `.Caps` no; the others yes |
 | T6 driver | `Tendril.Editor` (`EditorState`, `step`; §5.8), `Tendril.Editor.View` (`view`, the renderer), `Tendril.Effect`, `Tendril.Run` | `.Editor` and `.Editor.View` no; the others yes |
 
 Each layer imports only those below it, except that the widgets (T3) build their documents with
@@ -1582,14 +1582,14 @@ them reset;
 bracketed paste is set unless the host reported it set already or does not know it, and a host
 that does not answer DECRQM gets it anyway. A mode already set is left alone, and so left set.
 
-`Tendril.Term.Tty` is the one IO module of T5 (M2.13, D42): a `Tty` is the input and output
+`Tendril.Term.Tty` is the one module that touches the terminal (M2.13, D42): a `Tty` is the input and output
 descriptors. `withRaw` enters raw mode (no echo, no canonical input, no signals or flow control
 from keys, CR not made LF, a read that returns at one byte; output processing kept, as
 prompt_toolkit keeps it) under `bracket`, after installing handlers that put the terminal back
 around a stop (a signal that was ignored stays ignored): on `SIGTSTP` the `Modes` are sent off and the cooked attributes restored before the
 program stops itself with the default action, and on `SIGCONT` raw mode and the modes return and
 the caller's action runs, to redraw; a stop the kernel discards (an orphaned process group) returns
-the same way. Putting the terminal back also shows the cursor, which a frame may have hidden.
+the same way, 50 ms later, once no `SIGCONT` has come, so that a return runs the action once (regression 137). Putting the terminal back also shows the cursor, which a frame may have hidden.
 `SIGHUP`, `SIGTERM` and `SIGQUIT` put the terminal back and then kill as the signal would have. A
 host that reads nothing (a frozen terminal, a stalled ssh link) blocks a write holding the lock, and
 putting the terminal back would wait for the lock and then block on its own write; so a fatal signal
@@ -1724,7 +1724,13 @@ modes and three threads last as long as `runLineEditor`'s body, not one input:
   event), and draws one frame for the burst. A validator still `NotReady` when asked again is
   taken as `Complete`, since standalone nothing would make it ready.
 - **The screen is behind a lock**, so `Commit` may come from any thread (a timer, a child's
-  output); a write refused while the program is stopped leaves the region with nothing drawn, and
+  output). It is `Tendril.Term.Screen` (M3.6), which canopy's host draws through too (D50), as its input
+  thread is `Tendril.Term.Tty`'s `listen`; it is given how to write and how to read the size, so a test
+  plays a host that refuses writes. Both open the terminal with `Tendril.Term.Session`'s `withScreen` (raw
+  mode, the probe, its modes, and the redraw after a stop). A write refused while the program is stopped leaves the region with
+  nothing drawn and the documents it would have printed waiting for the next draw (regression 135), as
+  does one that fails, unless the terminal is gone for good (`Tty`'s `hungUp`: `EIO` or `EPIPE`), when no
+  draw will print them and they are dropped (regression 141); and
   the return from a stop draws whole where the cursor is.
 - **A resize** (`SIGWINCH`, or the host's in-band report) wakes the editor's thread, which reads
   the size; a new width goes through `Output.resized` under the `reflow` setting and a frame
@@ -1732,6 +1738,10 @@ modes and three threads last as long as `runLineEditor`'s body, not one input:
   resize. Every draw also reads the size under the screen lock, and takes a new one first, so a
   commit from another thread between the host's resize and the editor's thread reading it is drawn
   at the new width, from where the host's reflow put the region (D43). That is one `ioctl` a draw.
+  What is read wins over the host's in-band report, which may be older and fills in only what the
+  terminal does not say (regression 139), its pixels among them while the columns and rows agree
+  (regression 140). `Tendril.Term.Screen` holds the one size (`hostSize`), and
+  canopy's `Host` tells its loop, and so the child, that one (regression 138).
 - **The input ends** drawn as it was submitted, highlighted, without its cursor, hint, menu or
   message, with its prompt's `afterSubmit` below it in the same draw (D46), and `release`d; the
   `afterSubmit` is evaluated whole (a `Doc` is `NFData`) before the editor's state moves, so one
@@ -3585,7 +3595,7 @@ input; a per-session toggle hides them.
 | D47 | tendril's layers (§5.2) are a lint rule (§2.6, rule 8): each of T1–T6 is imported only by its own layer, those above it, and what is outside tendril's library (`Main` included, since a consumer may use any public module). The widgets (T3) use layout (T4), as they did from M2.12, and layout never uses a widget; the order is kept, and its one exception stated, so that the layer numbers cited elsewhere stay put (refactor review) | §2.6, §5.2 |
 | D48 | `canopy` compiles with `effectful-plugin`, so `use #count` finds its state in the row, as mtl's functional dependency would (effectful's `:>` has none, and a label cannot say). The plugin commits as soon as one candidate's other constraints can be met, and it runs before a label's type is solved: inside a zoom whose action's row held the outer state as well, a bare `get` was given the outer state, because the inner one's label was not yet solved and so did not "fit". So `zoomMaybe`'s action is rank-2, `forall es'. State a :> es' => Eff es' r`: it sees only its target, so the plugin has one candidate and nothing is named, and it cannot write the target through the whole state only to be overwritten. The price is that it can use no other effect and cannot change the whole state. `zoomMaybe'` keeps the action that can, with both `State`s in its row: it takes its state's type as a required argument, which makes the plugin's choices there either right or ambiguous, and in its action each operation names its state. It stayed until M3.4's `update` showed whether a zoomed action needs the whole state (a transition, §6.4), and went there: `update` is a pure function of its model, not an action in `State`, so nothing zooms in it. The plugin's cost is the `ghc` library in canopy's build plan; no package already in the plan moved (M3.1) | §2.4, §2.7 |
 | D49 | The child's events reach the application through a sink its interpreter is given, which `runChildPty` calls only from each child's own threads, so it may block on a bounded queue without blocking the owner; a spawn's failure is a value. The plain values are `Canopy.Child.Model`, the one module of the child the pure core may import | §2.6, §6.3 |
-| D50 | The event loop reads its events and draws through a `Host` effect (`Canopy.App.Host`: the next burst, the live region, commits), whose real interpreter reads the bounded queue every feeder writes to and draws through tendril's `Output` as `runLineEditor` does, and whose scripted one plays bursts and records what was drawn, so the whole loop runs in a test with a scripted child and no terminal. Commands report what they find as events, which the loop steps before the next it read, never by writing to the queue it drains. The child's terminal emulator lives in `Canopy.App.Interpret`; the loop's row has neither `IOE` nor `Concurrent` (M3.4) | §1.4, §4.6, §11.4 |
+| D50 | The event loop reads its events and draws through a `Host` effect (`Canopy.App.Host`: the next burst, the live region, commits), whose real interpreter reads the bounded queue every feeder writes to and draws through tendril's `Tendril.Term.Screen` as `runLineEditor` does (one module since M3.6, where canopy had a copy), and whose scripted one plays bursts and records what was drawn, so the whole loop runs in a test with a scripted child and no terminal. Commands report what they find as events, which the loop steps before the next it read, never by writing to the queue it drains. The child's terminal emulator lives in `Canopy.App.Interpret`; the loop's row has neither `IOE` nor `Concurrent` (M3.4) | §1.4, §4.6, §11.4 |
 | D51 | The child's output is fed to its terminal in slices, each ending where an OSC 133 mark does, so that what a mark asks for (moving the watermark, capturing a block) is done while the terminal shows what it did at the mark. The core holds the rest of the read and feeds the next slice when the terminal's report on the last comes back. Slicing is canopy's, over plain `feed`: D20 took the stops out of `feed` because each cost its parser a setup, and only a caller that acts at a mark needs one (M3.5) | §7.3 |
 
 ### 15.2 Deferred

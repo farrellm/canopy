@@ -15,7 +15,8 @@ sees only its target, so it names nothing (D48).
   tendril's `step` and turns each `Request` into a `Command`. The model holds no handle; the
   child's terminal emulator is `Canopy.App.Interpret`'s (D25).
 - **The loop is `Canopy.App.Run.eventLoop`**, whose row has neither `IOE` nor `Concurrent` (§4.6):
-  keep it so. It reads and draws through `Canopy.App.Host`'s `Host` (D50); a command reports what
+  keep it so. It reads and draws through `Canopy.App.Host`'s `Host` (D50), which draws through
+  `Tendril.Term.Screen`, as tendril's own driver does; a command reports what
   it found by returning events, never by writing to the queue the loop drains, which could block
   the owner. `runHostScripted` with `runChildScripted` runs a whole session in a test
   (`Test.Canopy.App.Run`).

@@ -26,8 +26,9 @@
 --   time, in order, steps the editor through each, answers 'WantHistory',
 --   'Record' and 'WantValidity' at once, and draws one frame for the burst.
 -- * __A commit__ ('Tendril.Effect.commit') may come from any thread: the
---   screen is behind a lock, and a commit erases the live region, prints
---   above it and draws it again ("Tendril.Term.Output"'s @commit@).
+--   screen ("Tendril.Term.Screen") is behind a lock, and a commit erases the
+--   live region, prints above it and draws it again
+--   ("Tendril.Term.Output"'s @commit@).
 -- * __A resize__ (@SIGWINCH@, or the host's own report where it has one)
 --   wakes the editor's thread, which reads the size, returns to the live
 --   region's first row with "Tendril.Term.Output"'s @resized@ under the
@@ -50,30 +51,26 @@ module Tendril.Run
 where
 
 import Control.Concurrent (forkIO, killThread)
-import Control.Concurrent.MVar (modifyMVar_)
 import Control.Concurrent.STM (TQueue, flushTQueue, newTQueueIO, readTQueue, retry, unGetTQueue, writeTQueue)
-import Control.Exception (IOException, SomeAsyncException, bracket, evaluate, mask_, throwIO, try)
-import Data.ByteString qualified as BS
+import Control.Exception (SomeAsyncException, bracket, evaluate, mask_, throwIO, try)
 import Effectful (Eff, IOE, Limit (..), Persistence (..), UnliftStrategy (..), withEffToIO, (:>))
 import Effectful.Dispatch.Dynamic (interpret)
 import Effectful.Exception (onException)
-import GHC.Clock (getMonotonicTimeNSec)
-import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Plugins (..), Request (..), Revision, Time, Validity (..), defaultPlugins, editor, millis, step)
+import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Plugins (..), Request (..), Revision, Time, defaultPlugins, editor, step, verdict)
 import Tendril.Editor.View (Theme (..), defaultTheme, submitted, view)
 import Tendril.Editor.View qualified as View
 import Tendril.Effect (Completer, History, LineEditor (..), PromptSpec (..), ReadResult (..), completions, recall, remember, suggestion)
 import Tendril.Keymap.Emacs (emacs)
 import Tendril.Render.Doc (Doc)
-import Tendril.Render.Grid (Grid)
-import Tendril.Render.Layout (layout)
-import Tendril.Term.Caps (modes, widthMode)
 import Tendril.Term.Caps qualified as Caps
-import Tendril.Term.Input (Decoder, InputEvent (..), Size (..), decode, decoder, expire, waiting)
-import Tendril.Term.Output (Reflow (..), Region, Sync, frame, region, resized)
-import Tendril.Term.Output qualified as Output
-import Tendril.Term.Tty (Raw, Received (..), Tty, onResize, probe, receive, size, stdTty, useModes, withRaw, write)
+import Tendril.Term.Input (InputEvent (..))
+import Tendril.Term.Output (Reflow (..))
+import Tendril.Term.Screen (Screen)
+import Tendril.Term.Screen qualified as Screen
+import Tendril.Term.Session (withScreen)
+import Tendril.Term.Tty (Tty, listen, now, onResize, stdTty)
 import Tendril.Text.Buffer (Buffer)
-import Tendril.Text.Units (Offset, Unit (..), offset)
+import Tendril.Text.Units (Offset, Unit (..))
 import Tendril.Text.Width (WidthMode)
 
 -- | How the editor runs.
@@ -136,26 +133,13 @@ data Wanted = Wanted
 nothingWanted :: Wanted
 nothingWanted = Wanted {wantedCompletion = Nothing, wantedHint = Nothing}
 
--- | What is on the host, behind the lock.
-data Screen = Screen
-  { -- | what has been drawn of the live region
-    drawn :: Region,
-    -- | the live region, while an input is read
-    live :: Maybe Doc,
-    -- | the host's width and height
-    wide :: Word,
-    high :: Word
-  }
-
 -- | The editor's world.
 data Driver = Driver
-  { raw :: Raw,
-    settings :: Settings,
+  { settings :: Settings,
     mode :: WidthMode,
-    sync :: Sync,
     events :: TQueue Event,
     wanted :: TVar Wanted,
-    screen :: MVar Screen,
+    screen :: Screen,
     -- | the editor between inputs
     editorState :: IORef (EditorState Void),
     -- | the input being read: the editor as of the events not yet stepped,
@@ -177,57 +161,32 @@ runLineEditor :: (IOE :> es, Completer :> es, History :> es) => Settings -> Eff 
 runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unlift -> do
   events <- newTQueueIO
   wanted <- newTVarIO nothingWanted
-  sz <- size cfg.tty
-  screen <- newMVar Screen {drawn = region, live = Nothing, wide = maybe 80 (known 80 . (.columns)) sz, high = maybe 24 (known 24 . (.rows)) sz}
   editorState <- newIORef cfg.initial
   reading <- newIORef Nothing
-  resume <- newIORef pass
-  withRaw cfg.tty (join (readIORef resume)) $ \raw -> do
-    (caps, early, dec) <- probe raw cfg.probeTimeout decoder
-    useModes raw (modes caps)
+  withScreen cfg.tty cfg.probeTimeout cfg.reflow pass $ \caps screen early dec -> do
     let d =
           Driver
-            { raw,
-              settings = cfg,
-              mode = widthMode caps,
-              sync = Caps.sync caps,
+            { settings = cfg,
+              mode = Caps.widthMode caps,
               events,
               wanted,
               screen,
               editorState,
               reading
             }
-    writeIORef resume (resumed d)
     t0 <- now
-    atomically (traverse_ (writeTQueue events . Input t0) early)
-    bracket (forkIO (inputThread d dec)) killThread $ \_ ->
+    let tell t = atomically . traverse_ (writeTQueue events . Input t)
+    tell t0 early
+    bracket (forkIO (listen cfg.tty cfg.escapeTimeout tell dec >> atomically (writeTQueue events Gone))) killThread $ \_ ->
       bracket (forkIO (completerThread d unlift)) killThread $ \_ ->
         onResize (atomically (writeTQueue events Winch)) $
           unlift $
             (`interpret` action) $ \_ -> \case
               ReadInput spec -> readInput d cfg.theme {View.prompt = spec.prompt} spec.afterSubmit
-              Commit doc -> liftIO (commitDoc d doc)
-              Redraw -> liftIO (redrawLive d)
-
--- | Now, as the editor counts time: milliseconds on the monotonic clock.
-now :: IO Time
-now = millis . (`div` 1_000_000) <$> getMonotonicTimeNSec
+              Commit doc -> liftIO (Screen.commit d.screen [doc])
+              Redraw -> liftIO (Screen.redraw d.screen)
 
 -- * Threads
-
--- | Read and decode the terminal until it is gone.
-inputThread :: Driver -> Decoder -> IO ()
-inputThread d = go
-  where
-    go dec =
-      try @IOException (receive d.settings.tty (if waiting dec then Just d.settings.escapeTimeout else Nothing)) >>= \case
-        Right (Bytes bs) -> next (decode bs dec)
-        Right Quiet -> next (expire dec)
-        _ -> atomically (writeTQueue d.events Gone)
-    next (es, dec') = do
-      t <- now
-      atomically (traverse_ (writeTQueue d.events . Input t) es)
-      go dec'
 
 -- | Answer the completer's requests, the newest of each kind, completions
 -- first; the editor's thread drops one whose text has since changed. An
@@ -259,7 +218,6 @@ completerThread d unlift = forever $ do
 -- draw (D46).
 readInput :: (IOE :> es, History :> es) => Driver -> Theme -> (Text -> Maybe Doc) -> Eff es ReadResult
 readInput d th after = do
-  liftIO (resizeFromTty d)
   s0 <- readIORef d.editorState
   writeIORef d.reading (Just (s0, []))
   (liftIO (showLive d th s0) >> waitFor s0) `onException` liftIO (interrupted d)
@@ -291,8 +249,9 @@ readInput d th after = do
         -- Gone stays on the queue: the input thread has ended, so every
         -- input after this one ends at once too.
         Gone -> finish s s Eof (Gone : es)
-        Winch -> liftIO (resizeFromTty d) >> burst s es
-        Input _ (Resize sz) -> liftIO (resizeTo d sz) >> burst s es
+        -- It only wakes the loop: the draw after the burst reads the size.
+        Winch -> burst s es
+        Input _ (Resize sz) -> liftIO (Screen.resize d.screen sz) >> burst s es
         Input t ev -> stepped t s (Host ev) es
         Answered a -> liftIO now >>= \t -> stepped t s (Answer a) es
     stepped t s i es = let (s', rs) = step p t i s in requests s s' rs es
@@ -309,11 +268,7 @@ readInput d th after = do
         WantHistory q -> do
           hs <- recall q
           answerNow before s (Recalled q hs) more es
-        WantValidity rev b ->
-          let v = case p.validate rev b of
-                NotReady -> Complete
-                other -> other
-           in answerNow before s (Validated rev v) more es
+        WantValidity rev b -> answerNow before s (Validated rev (verdict p rev b)) more es
         WantCompletion rev b at -> do
           liftIO (atomically (modifyTVar' d.wanted (\w -> w {wantedCompletion = Just (rev, b, at)})))
           requests before s more es
@@ -346,7 +301,7 @@ readInput d th after = do
       -- than the screen is too: a frame would draw only the window it is
       -- scrolled to. What the prompt prints after a submitted input is in
       -- the same draw, under the lock, so no commit comes between (D46).
-      draw d (commitScreen d (submitted d.mode p th before : below) Nothing)
+      Screen.release d.screen (submitted d.mode p th before : below)
       pure result
 
 -- | A read an exception ended: the editor as of the events it had not
@@ -363,89 +318,8 @@ interrupted d = mask_ $ do
       )
   writeIORef d.reading Nothing
   atomically (writeTVar d.wanted nothingWanted)
-  draw d (whenLive (\_ -> commitScreen d [] Nothing))
-
--- * The screen
+  Screen.draw d.screen Nothing
 
 -- | Draw the live region as the editor's state shows it.
 showLive :: Driver -> Theme -> EditorState Void -> IO ()
-showLive d th s = draw d $ \sc -> frameLive d sc {live = Just (view d.mode d.settings.plugins th s)}
-
--- | Change the screen and write what that takes, under the lock. The
--- terminal's size is read first, and a new one taken ('resizeScreen'), so
--- that a draw from any thread (a commit) is at the width the host has now,
--- even before the editor's thread has seen the resize. If the bytes cannot
--- be written (the program is stopped, or the terminal is gone), the region
--- is taken to have nothing drawn, and the next frame draws whole. A
--- terminal that is gone is the input thread's to report, so its write's
--- error is not thrown here.
-draw :: Driver -> (Screen -> (ByteString, Screen)) -> IO ()
-draw d f = modifyMVar_ d.screen $ \sc0 -> do
-  sz <- size d.settings.tty
-  let (gone, sc) = maybe ("", sc0) (resizeScreen d sc0) sz
-      (bs, sc') = f sc
-      out = gone <> bs
-  ok <- if BS.null out then pure True else fromRight False <$> try @IOException (write d.raw out)
-  pure (if ok then sc' else sc' {drawn = region})
-
--- | A document laid out at the screen's width.
-lay :: Driver -> Screen -> Doc -> Grid
-lay d sc = layout d.mode (offset sc.wide)
-
--- | Draw over what has been drawn of the live region: the bytes, and the
--- screen with the region they leave.
-onRegion :: (Region -> (ByteString, Region)) -> Screen -> (ByteString, Screen)
-onRegion f sc = let (bs, r) = f sc.drawn in (bs, sc {drawn = r})
-
--- | Documents printed above the live region ("Tendril.Term.Output"'s
--- @commit@), and then a live document drawn whole below them, if there is
--- one, which the screen then holds as its live region.
-commitScreen :: Driver -> [Doc] -> Maybe Doc -> Screen -> (ByteString, Screen)
-commitScreen d docs live sc = onRegion (Output.commit d.sync sc.high (map (lay d sc) docs) (lay d sc <$> live)) sc {live = live}
-
--- | A draw of the live region, or nothing if there is none.
-whenLive :: (Doc -> Screen -> (ByteString, Screen)) -> Screen -> (ByteString, Screen)
-whenLive f sc = maybe ("", sc) (`f` sc) sc.live
-
--- | The live region's frame, if there is one.
-frameLive :: Driver -> Screen -> (ByteString, Screen)
-frameLive d = whenLive (\doc sc -> onRegion (frame d.sync sc.high (lay d sc doc)) sc)
-
--- | Print a document above the live region, or where the cursor is.
-commitDoc :: Driver -> Doc -> IO ()
-commitDoc d doc = draw d $ \sc -> commitScreen d [doc] sc.live sc
-
--- | Draw the live region again, whole.
-redrawLive :: Driver -> IO ()
-redrawLive d = draw d (whenLive (commitScreen d [] . Just))
-
--- | The host is this size now. A new width returns to the live region's
--- first row, wherever the host's reflow put it, so that the next frame
--- draws whole; a new height only changes the window the next frame draws.
--- A size of 0 is one the terminal does not say, and keeps the one before.
-resizeScreen :: Driver -> Screen -> Size -> (ByteString, Screen)
-resizeScreen d sc sz =
-  let sc' = sc {wide = known sc.wide sz.columns, high = known sc.high sz.rows}
-   in case sc.live of
-        Just _ | sc'.wide /= sc.wide -> onRegion (resized d.settings.reflow sc'.wide) sc'
-        _ -> ("", sc')
-
--- | Take a size the host reported in band ('resizeScreen'). It does not
--- draw: 'readInput' draws a frame after each burst.
-resizeTo :: Driver -> Size -> IO ()
-resizeTo d sz = draw d (\sc -> resizeScreen d sc sz)
-
--- | Read the terminal's size, and take it if it says one: 'draw' does, with
--- nothing else to draw.
-resizeFromTty :: Driver -> IO ()
-resizeFromTty d = draw d ("",)
-
--- | A width or height the terminal reports, or this one where it reports 0,
--- as a pseudo-terminal nobody has sized does.
-known :: (Integral n) => Word -> n -> Word
-known fallback n = if n == 0 then fallback else fromIntegral n
-
--- | Back from a stop: the shell has drawn where the live region was, so it
--- is drawn whole where the cursor is.
-resumed :: Driver -> IO ()
-resumed d = draw d $ \sc -> frameLive d sc {drawn = region}
+showLive d th s = Screen.draw d.screen (Just (view d.mode d.settings.plugins th s))

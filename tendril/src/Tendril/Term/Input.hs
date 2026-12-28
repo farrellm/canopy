@@ -57,6 +57,8 @@ module Tendril.Term.Input
     MouseButton (..),
     MousePosition (..),
     Size (..),
+    defaultSize,
+    sizeOr,
 
     -- * Replies
     TerminalReply (..),
@@ -246,6 +248,29 @@ data Size = Size
     height :: Int
   }
   deriving stock (Eq, Show)
+
+-- | The size of a terminal that has never said its own: 80 by 24.
+defaultSize :: Size
+defaultSize = Size 80 24 0 0
+
+-- | The size the terminal told, after this one. A width or height of 0 is
+-- one it does not say, as a pseudo-terminal nobody has sized does not, and
+-- keeps the one before; one that says neither says nothing of its pixels.
+-- Pixels of 0 by 0 keep the ones before while the columns and rows are the
+-- same, and are unknown once those change.
+--
+-- >>> sizeOr defaultSize (Size 100 0 0 0)
+-- Size {columns = 100, rows = 24, width = 0, height = 0}
+-- >>> sizeOr (Size 100 30 900 600) (Size 100 30 0 0)
+-- Size {columns = 100, rows = 30, width = 900, height = 600}
+sizeOr :: Size -> Size -> Size
+sizeOr before told
+  | told.columns == 0 && told.rows == 0 = before
+  | cells == (before.columns, before.rows) && told.width == 0 && told.height == 0 = before
+  | otherwise = told {columns = fst cells, rows = snd cells}
+  where
+    cells = (known before.columns told.columns, known before.rows told.rows)
+    known old new = if new == 0 then old else new
 
 -- * Replies
 

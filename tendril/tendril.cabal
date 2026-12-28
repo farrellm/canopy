@@ -54,6 +54,8 @@ library
     Tendril.Term.Caps
     Tendril.Term.Input
     Tendril.Term.Output
+    Tendril.Term.Screen
+    Tendril.Term.Session
     Tendril.Term.Tty
     Tendril.Text.Buffer
     Tendril.Text.Grapheme
@@ -155,6 +157,7 @@ test-suite tendril-test
     Test.Tendril.Term.Input
     Test.Tendril.Term.Pty
     Test.Tendril.Term.Roundtrip
+    Test.Tendril.Term.Screen
     Test.Tendril.Term.Tty
     Test.Tendril.Text.Buffer
     Test.Tendril.Text.Gen

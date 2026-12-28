@@ -27,7 +27,7 @@ import System.Timeout (timeout)
 import Tendril.Keymap (Key (..), key)
 import Tendril.Term.Caps (Caps (..), Modes (..), queries)
 import Tendril.Term.Input (InputEvent (..), KeyEvent (..), Size (..), TerminalReply (..), decoder)
-import Tendril.Term.Tty
+import Tendril.Term.Tty hiding (now)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
 import Test.Tendril.Term.Pty (c_set_size, hostSend, tty, withPty)
@@ -87,6 +87,31 @@ tests =
         expect master ("<on><off>" <> shown)
         after <- modesOf slave
         after @?= before,
+      testCase "regression 137: a return from a stop redraws once" $ withPty $ \master slave -> do
+        -- Regression 137 (DESIGN.md §5.7, D42): the stop's handler and
+        -- SIGCONT's both redrew, the second over the first.
+        pid <- forkProcess $ do
+          closeFd master
+          _ <- getProcessID >>= createProcessGroupFor
+          redraws <- newIORef (0 :: Int)
+          withRaw (tty slave) (atomicModifyIORef'_ redraws (+ 1)) $ \r -> do
+            useModes r (Modes "<on>" "<off>")
+            -- Long enough for the stop, and for both handlers after it.
+            let settled n = do
+                  threadDelay 300_000
+                  now <- readIORef redraws
+                  if now > 0 || n == (0 :: Int) then pass else settled (n - 1)
+            settled 15
+            threadDelay 300_000
+          n <- readIORef redraws
+          exitImmediately (if n == 1 then ExitSuccess else ExitFailure (n + 1))
+        expect master "<on>"
+        signalProcess sigTSTP pid
+        st <- waitFor pid
+        st @?= Just (Stopped sigTSTP)
+        signalProcess sigCONT pid
+        end <- waitFor pid
+        end @?= Just (Exited ExitSuccess),
       testCase "regression 69: a stop that is discarded enters raw mode again" $ withPty $ \master slave -> do
         -- Regression 69 (DESIGN.md §5.7, D42): a stop to an orphaned
         -- process group is discarded, and the editor went on in a cooked

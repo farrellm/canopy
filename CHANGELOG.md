@@ -285,6 +285,25 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M2: tendril
 
+- `Tendril.Term.Screen` (M3.6, DESIGN.md §5.8, D50): what a driver has drawn on the host, behind a lock.
+  `Tendril.Run` and canopy's host both draw through it, where canopy had a copy. They also share
+  `Tendril.Term.Tty`'s `listen`, the input thread's loop, `Tendril.Term.Session`'s `withScreen`, which
+  opens the terminal, and `Tendril.Editor`'s `verdict`.
+  - A commit made while the program is being stopped is printed on the return, where it was lost
+    (regression 135).
+  - Back from a stop in which the host's width changed, the shell's output above the cursor is no longer
+    erased (regression 136).
+  - Back from a stop, the live region is drawn once, where the handlers of the stop and of `SIGCONT` each
+    drew it, the second after the first on the same row (regression 137).
+  - A size only the host's in-band report says reached canopy's child and not its screen, which stayed at
+    80 by 24. `Screen`'s `hostSize` is now the one size, and canopy tells its child that (regression 138).
+  - An in-band report older than the size the terminal has now was taken over it until the next draw, which
+    erased the live region to draw it at the old width. What is measured now wins, and a report fills in
+    only what is not (regression 139).
+  - A size measured in cells alone keeps the pixels the in-band report gave for the same columns and rows,
+    which canopy's child was told as 0 (regression 140).
+  - A commit to a terminal that is gone (`EIO`, `EPIPE`) is dropped, where each was kept and laid out again
+    by every later one, so a program that outlived its terminal grew without bound (regression 141).
 - `scripts/gen-unicode-tables.py` writes `Tendril.Text.Unicode.Tables` from the UCD at 18.0.0,
   libghostty-vt 1.0.0's version (its uucode's copies are byte-identical to unicode.org's, whose sums
   the script pins): each code point's `Grapheme_Cluster_Break`, `Indic_Conjunct_Break`,

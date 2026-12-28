@@ -18,6 +18,7 @@ import Test.Tendril.Run qualified
 import Test.Tendril.Term.Caps qualified
 import Test.Tendril.Term.Input qualified
 import Test.Tendril.Term.Roundtrip qualified
+import Test.Tendril.Term.Screen qualified
 import Test.Tendril.Term.Tty qualified
 import Test.Tendril.Text.Buffer qualified
 import Test.Tendril.Text.Grapheme qualified
@@ -55,6 +56,7 @@ main =
         Test.Tendril.Render.tests,
         Test.Tendril.Render.Diff.tests,
         Test.Tendril.Widget.tests,
+        Test.Tendril.Term.Screen.tests,
         Test.Tendril.Run.tests,
         Test.Tendril.Demo.tests
       ]
