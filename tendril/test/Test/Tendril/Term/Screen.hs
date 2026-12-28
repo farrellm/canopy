@@ -92,7 +92,17 @@ tests =
         writeIORef h.size (Just (Size 0 0 0 0))
         hostSize s >>= (@?= Size 100 30 900 600)
         writeIORef h.size (Just (Size 0 40 0 0))
-        hostSize s >>= (@?= Size 100 40 0 0)
+        hostSize s >>= (@?= Size 100 40 0 0),
+      -- Regression 140 (DESIGN.md §5.8): a terminal measured in cells alone
+      -- lost the pixels the host's report gave for that same size.
+      testCase "regression 140: a report's pixels are kept where only the cells are measured" $ do
+        (s, h) <- fake
+        resize s (Size 20 24 180 480)
+        hostSize s >>= (@?= Size 20 24 180 480)
+        draw s (Just (line "> ab"))
+        hostSize s >>= (@?= Size 20 24 180 480)
+        writeIORef h.size (Just (Size 30 24 0 0))
+        hostSize s >>= (@?= Size 30 24 0 0)
     ]
   where
     line t = doc [Doc.text t] :: Doc

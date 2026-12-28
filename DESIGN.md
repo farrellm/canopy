@@ -1737,7 +1737,8 @@ modes and three threads last as long as `runLineEditor`'s body, not one input:
   commit from another thread between the host's resize and the editor's thread reading it is drawn
   at the new width, from where the host's reflow put the region (D43). That is one `ioctl` a draw.
   What is read wins over the host's in-band report, which may be older and fills in only what the
-  terminal does not say (regression 139). `Tendril.Term.Screen` holds the one size (`hostSize`), and
+  terminal does not say (regression 139), its pixels among them while the columns and rows agree
+  (regression 140). `Tendril.Term.Screen` holds the one size (`hostSize`), and
   canopy's `Host` tells its loop, and so the child, that one (regression 138).
 - **The input ends** drawn as it was submitted, highlighted, without its cursor, hint, menu or
   message, with its prompt's `afterSubmit` below it in the same draw (D46), and `release`d; the
