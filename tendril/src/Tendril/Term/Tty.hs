@@ -48,7 +48,7 @@ module Tendril.Term.Tty
   )
 where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (modifyMVar, modifyMVar_, withMVar)
 import Control.Exception (bracket, finally, onException, throwIO, try)
 import Data.Bits (shiftR, (.&.))
@@ -122,7 +122,9 @@ data RawState = RawState
     modes :: Modes,
     -- | 'Entered' while the body runs, 'Stopped' between a stop and the
     -- return, 'Done' once 'withRaw' has put the terminal back
-    phase :: Phase
+    phase :: Phase,
+    -- | how many times the program has returned from a stop
+    returns :: Word
   }
 
 -- | Where raw mode is.
@@ -140,7 +142,7 @@ data Phase = Entered | Stopped | Done
 withRaw :: Tty -> IO () -> (Raw -> IO a) -> IO a
 withRaw t onResume body = do
   cooked <- getTerminalAttributes t.input
-  st <- newMVar RawState {modes = mempty, phase = Entered}
+  st <- newMVar RawState {modes = mempty, phase = Entered, returns = 0}
   let r = Raw {tty = t, cooked, rawAttributes = makeRaw cooked, resumed = onResume, state = st}
   bracket (enter r) (leave r) (const (body r))
   where
@@ -226,23 +228,29 @@ stop :: Raw -> IO ()
 stop r = do
   -- The default action is installed under the lock too, and not once
   -- 'withRaw' has put the handler before back, which it would overwrite.
-  modifyMVar_ r.state $ \s -> do
+  before <- modifyMVar r.state $ \s -> do
     when (s.phase /= Done) (void (installHandler sigTSTP Default Nothing))
-    if s.phase == Entered
-      then s {phase = Stopped} <$ restore r s.modes
-      else pure s
+    when (s.phase == Entered) (restore r s.modes)
+    pure (if s.phase == Entered then s {phase = Stopped} else s, s.returns)
   raiseSignal sigTSTP
-  -- Back from the stop, or from none: a stop to an orphaned process group
-  -- (a program its terminal started, with no shell's job control) is
-  -- discarded, and no SIGCONT follows, so raw mode is entered again here if
-  -- 'continue' has not. The handler is put back under the lock, so that
-  -- 'withRaw' cannot have put the one before back first.
-  back <- modifyMVar r.state $ \s -> do
+  -- Back from the stop, or from none. The handler is put back under the
+  -- lock, so that 'withRaw' cannot have put the one before back first.
+  withMVar r.state $ \s ->
     when (s.phase /= Done) (void (installHandler sigTSTP (Catch (stop r)) Nothing))
-    case s.phase of
-      Stopped -> reenter r s
-      _ -> pure (s, False)
+  -- A stop to an orphaned process group (a program its terminal started, with
+  -- no shell's job control) is discarded, and no SIGCONT follows, so raw mode
+  -- is entered again here if 'continue' has not. It is given the time to: if
+  -- both did, the caller would redraw twice, the second over the first. A
+  -- later stop, after a return, is not this one's to end.
+  threadDelay continueWait
+  back <- modifyMVar r.state $ \s ->
+    if s.phase == Stopped && s.returns == before then reenter r s else pure (s, False)
   when back r.resumed
+
+-- | How long a stop waits for the @SIGCONT@ that ended it to be handled, in
+-- microseconds, before it is taken to have been discarded.
+continueWait :: Int
+continueWait = 50_000
 
 -- | @SIGCONT@: enter raw mode again after a stop. After a stop the program
 -- could not catch (@SIGSTOP@) the terminal is put in raw mode again too, in
@@ -261,7 +269,7 @@ reenter :: Raw -> RawState -> IO (RawState, Bool)
 reenter r s = do
   rawAgain r
   send r.tty s.modes.on
-  pure (s {phase = Entered}, True)
+  pure (s {phase = Entered, returns = s.returns + 1}, True)
 
 -- | Put the terminal in raw mode.
 rawAgain :: Raw -> IO ()

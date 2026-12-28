@@ -292,6 +292,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
     (regression 135).
   - Back from a stop in which the host's width changed, the shell's output above the cursor is no longer
     erased (regression 136).
+  - Back from a stop, the live region is drawn once, where the handlers of the stop and of `SIGCONT` each
+    drew it, the second after the first on the same row (regression 137).
 - `scripts/gen-unicode-tables.py` writes `Tendril.Text.Unicode.Tables` from the UCD at 18.0.0,
   libghostty-vt 1.0.0's version (its uucode's copies are byte-identical to unicode.org's, whose sums
   the script pins): each code point's `Grapheme_Cluster_Break`, `Indic_Conjunct_Break`,

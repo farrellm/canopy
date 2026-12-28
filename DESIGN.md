@@ -1589,7 +1589,7 @@ prompt_toolkit keeps it) under `bracket`, after installing handlers that put the
 around a stop (a signal that was ignored stays ignored): on `SIGTSTP` the `Modes` are sent off and the cooked attributes restored before the
 program stops itself with the default action, and on `SIGCONT` raw mode and the modes return and
 the caller's action runs, to redraw; a stop the kernel discards (an orphaned process group) returns
-the same way. Putting the terminal back also shows the cursor, which a frame may have hidden.
+the same way, 50 ms later, once no `SIGCONT` has come, so that a return runs the action once (regression 137). Putting the terminal back also shows the cursor, which a frame may have hidden.
 `SIGHUP`, `SIGTERM` and `SIGQUIT` put the terminal back and then kill as the signal would have. A
 host that reads nothing (a frozen terminal, a stalled ssh link) blocks a write holding the lock, and
 putting the terminal back would wait for the lock and then block on its own write; so a fatal signal
