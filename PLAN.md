@@ -656,6 +656,11 @@ budgets met, or each miss recorded (§13).
   prompt is old; the same goes for a cursor moved above the input. Tests, with the shell's `C` sent
   first and a second input queued: `ESC[H ESC[J` then `A` and `B`; and `ESC[A ESC[A ESC[J done`, then
   `A` and `B`. Each sends the second input.
+- A prompt string that contains the `D` mark sends it again when the shell redraws the prompt (§7.3 takes
+  any `D` as proof of a new one). A redraw before the shell reads an input, as on a resize, then ends that
+  input's block with the last command's status, and sends the next queued input early. Proposed, once the
+  clear is seen: ignore a `D` on the watermark's row or above it while the submission is only `Sent`.
+  Test: `PS1` of `D;$?`, `A`, `$ `, `B`, redrawn on its row with two inputs queued, sends one.
 - Frame coalescing (~8 ms) and `RenderHold` suppression (§12.2).
 - Property: a block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells; and a flood
   of newlines loses no row. Resolves §14.2's two capture checks.
@@ -674,6 +679,13 @@ budgets met, or each miss recorded (§13).
   that has marked a continuation prompt, as holding it would hang one that does not; each new primary
   prompt counts off a line, and C-c clears the count. Tests: `a\nb` pasted and `later` queued, each
   status in its own block; and a child with unmarked continuation prompts does not hang.
+- An input submitted at a primary prompt while the child has pasted lines left to read drops their count
+  (regression 130 kept it at a continuation prompt only), so the input's own output can be in no block, and
+  C-c may not reach it. Proposed: carry the count into the new submission, apart from the count that
+  decides whether a continuation prompt asks for more, since a program that reads the pasted lines itself
+  would otherwise hang an unfinished input. Tests: from a child that marks only `A` and `B`, `a\nb` pasted
+  and `c` submitted at the prompt after `a`, each output in a block; and pasted lines that `read` or `cat`
+  takes, then an unfinished `for`, which gets its next line.
 - Inputs typed before bash's first prompt, with Ghostty's integration and a slow prompt (30 ms), have
   each one's output in the next one's block: the second start mark comes a row lower, before any `B` has
   shown that the child sends one (§7.3). To decide: how to tell before the first `B`; proposed, hold the
