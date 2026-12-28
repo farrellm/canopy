@@ -177,7 +177,7 @@ primaryPrompt :: ChildId -> Place -> Model -> (Model, [Command])
 primaryPrompt c at m = case m.child of
   Starting _ -> atPrompt 0 m
   Ready p
-    | p.unreadAtPrompt > 0 && at == Below && not samePrompt -> uncurry ends (laterLine p "" m)
+    | p.unreadAtPrompt > 0 && at /= NotBelow && not samePrompt -> uncurry ends (laterLine p "" m)
     | otherwise -> (m, [MoveWatermark])
   Busy sub _
     | sub.progress == Sent && (samePrompt || (at == NotBelow && Frame.marksOutput m.marks && sub.endedBy == NewPrompt)) -> (m, [MoveWatermark])
@@ -198,9 +198,10 @@ primaryPrompt c at m = case m.child of
 -- Shells mark the later lines of a primary prompt the same way, as they draw
 -- it, and bash draws only its last line again. So one between a primary
 -- prompt's marks, or at a primary prompt when the child has read every line,
--- is part of that prompt (regression 122). So is one not known to be below the
--- watermark, which the line it would continue ends above (regression 126),
--- unless it answers a C-d, which ends no line.
+-- is part of that prompt (regression 122). So is one on the watermark's row or
+-- above it, since the line it would continue ends above it (regression 126),
+-- unless it answers a C-d, which ends no line. On the alternate screen the row
+-- says nothing, and it is taken for a continuation prompt (regression 134).
 --
 -- A child that never marks a prompt's end, as kitty's shell integration does
 -- not, always seems to be drawing one. From it, one that is below is taken for
@@ -209,7 +210,7 @@ continuationPrompt :: ChildId -> Place -> Model -> (Model, [Command])
 continuationPrompt c at m = case m.child of
   Busy sub focus
     | sub.progress /= Sent -> (m, [])
-    | inPrimary || (at /= Below && sub.endedBy /= AnyPrompt) -> (m, [MoveWatermark])
+    | inPrimary || (at == NotBelow && sub.endedBy /= AnyPrompt) -> (m, [MoveWatermark])
     | sub.unread > 1 -> (m & #child .~ Busy (sub & #unread %~ lineRead) focus, [MoveWatermark])
     | otherwise -> asks sub m
   -- A later line of an input of several, which was taken to have ended at
@@ -225,7 +226,7 @@ continuationPrompt c at m = case m.child of
   Exited _ -> (m, [])
   where
     -- It follows a line, and is no part of a primary prompt.
-    continues = not inPrimary && at == Below
+    continues = not inPrimary && at /= NotBelow
     inPrimary = Frame.withinPrompt m.marks
     asks sub m' = second (MoveWatermark :) (nextQueued c (Continuing (sub & #unread %~ lineRead)) m')
 

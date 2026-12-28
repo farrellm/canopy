@@ -2323,8 +2323,10 @@ that only if such lines are left. Shells mark the later lines of a primary promp
 as they draw it and, in bash, when they draw its last line again. So a continuation prompt between a
 primary prompt's `A` and `B`, or while `Ready` with no line left to read, is part of the primary prompt
 (regression 122). So is one on the watermark's row or above it (§7.3), since a line that is continued ends
-above its continuation prompt (regression 126). From a child known to send no `B`, "between `A` and `B`"
-says nothing, and only the row and the lines left decide (regression 132, §7.3).
+above its continuation prompt (regression 126). On the alternate screen the row says nothing, and one
+that is not part of a primary prompt is a continuation prompt's (regression 134). From a child known to
+send no `B`, "between `A` and `B`" says nothing, and only the row and the lines left decide (regression
+132, §7.3).
 
 A C-d queued behind an unfinished input goes out at its continuation prompt, and ends the submission. So
 the inputs queued behind the C-d wait for the child's next prompt, of either kind and on any row, rather

@@ -86,6 +86,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
     (regression 132).
   - An input queued after C-d is no longer sent with it at a continuation prompt, and recorded as more of
     the input that the C-d ended: it waits for the child's next prompt (regression 133).
+  - An unfinished input's next line is sent at a continuation prompt on the alternate screen, which a
+    killed program can leave on, where it waited until C-c (regression 134).
 - The child's arguments and environment are bytes (M3.5, DESIGN.md §6.3): `Launch` holds them as
   `ByteString`, and `Canopy.Cli` reads both raw. A byte that is not UTF-8 reached the child as
   U+FFFD; it now reaches it unchanged (regression 118).

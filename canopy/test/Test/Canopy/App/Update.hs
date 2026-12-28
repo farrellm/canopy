@@ -228,6 +228,15 @@ tests =
         let (m2, cs2) = continue m [ctrl 'c']
         filter (== InterruptChild c0) cs2 @?= [InterruptChild c0]
         m2.queued @?= mempty,
+      testCase "regression 134: an unfinished input is continued on the alternate screen" $ do
+        -- Where a killed program left it on, and the row says nothing.
+        let (m, _) = run (atPrompt <> [marks ran] <> typed ["for x", "done"])
+            (m1, cs1) = continue m [marksUnplaced more]
+        filter isSend cs1 @?= [SendChild c0 "done\n"]
+        inputs m1 @?= ["", "for x\ndone"]
+        -- And the lines of an input of several are counted there.
+        let (m2, _) = run (atPrompt <> pasted "# a\n# b\nfor x\ndo y" <> [marksUnplaced (prompted <> prompted <> more <> more)])
+        m2.child @?= Continuing (sent 2) {unread = 0},
       testCase "a queued C-d that is not sent holds nothing back" $ do
         let noEnd = FromChild (TermiosChanged c0 cooked {endOfFile = Nothing})
             (_, cs) = run (atPrompt <> [noEnd] <> typed ["if x"] <> typed ["y"] <> [ctrl 'd'] <> typed ["z"] <> [marks [PromptStart SecondaryPrompt], marks [PromptStart SecondaryPrompt]])
@@ -337,6 +346,10 @@ tests =
     marks = Fed c0 Below . map mark
     -- Marks no lower than the watermark: a prompt drawn where it was.
     marksAgain = Fed c0 NotBelow . map mark
+    -- Marks on the alternate screen.
+    marksUnplaced = Fed c0 Unplaced . map mark
+    -- A primary prompt's.
+    prompted = [primary, InputStart]
     -- Each input typed and entered.
     typed = concatMap (\t -> keys t <> [enter])
     -- A submission of one line, of the block with this number.

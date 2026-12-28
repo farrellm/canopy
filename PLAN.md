@@ -682,6 +682,13 @@ budgets met, or each miss recorded (§13).
 - `InputFocus` (§6.4, D26): the quiet timer and its termios read; `ToProgram` on a cursor left
   mid-row, `Masked` when the child cleared `ECHO`; the focus in the prompt and its toggle key;
   masked input kept out of history.
+- C-d at a continuation prompt, in zsh: zsh answers it at `for>` with a list of completions and no
+  mark, and goes on waiting there, so what is queued behind it waits until C-c (§6.4). To decide: a way out that
+  needs no mark; proposed, the quiet timer releases the queue, without undoing regression 133. The same
+  answer decides an input entered just after a C-d that was sent at once: the state stays `Continuing`,
+  so the input goes out as more of what the C-d ended. Going `Busy` there, as the queue does, closes
+  that race but holds the input in zsh, so it waits for the way out. Tests: `if x`, C-d, `later`, from a
+  child that answers the C-d with a primary prompt, and from one that prints text and no mark.
 - Scripted-child tests: a program that reads a line in the middle of a block; a password prompt.
 
 ### M3.8 Echo suppression
