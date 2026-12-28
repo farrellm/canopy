@@ -9,11 +9,12 @@
 --   new width it returns to the live region's first row, wherever the host's
 --   reflow put it ("Tendril.Term.Output"'s @resized@, D43), so a draw is at
 --   the width the host has now even if nobody has heard of the resize.
--- * __A write may be refused__ (the program is stopped, or the terminal is
---   gone). The region is then taken to have nothing drawn, so the next draw
---   draws whole, and the documents the write would have printed wait for it.
---   A terminal that is gone is its reader's to report, so a write's error is
---   not thrown here.
+-- * __A write may be refused__ (the program is stopped) __or fail__. The
+--   region is then taken to have nothing drawn, so the next draw draws whole,
+--   and the documents the write would have printed wait for it, unless the
+--   terminal is gone for good ("Tendril.Term.Tty"'s @hungUp@): no draw will
+--   print them, so they are dropped. That it is gone is its reader's to
+--   report, so a write's error is not thrown here.
 --
 -- It touches no terminal itself: its 'Display' says how.
 module Tendril.Term.Screen
@@ -43,6 +44,7 @@ import Tendril.Render.Layout (layout)
 import Tendril.Term.Input (Size (..), defaultSize, sizeOr)
 import Tendril.Term.Output (Reflow, Region, Sync, frame, region, resized)
 import Tendril.Term.Output qualified as Output
+import Tendril.Term.Tty (hungUp)
 import Tendril.Text.Units (offset)
 import Tendril.Text.Width (WidthMode)
 
@@ -132,9 +134,12 @@ change (Screen d var) told already f = modifyMVar_ var $ \c0 -> do
   let (gone, c) = resizeTo d sz (already c0)
       (bs, c') = f d c
       out = gone <> bs
-  ok <- if BS.null out then pure True else fromRight False <$> try @IOException (d.send out)
+  sent <- if BS.null out then pure (Right True) else try @IOException (d.send out)
   -- Forced, so as not to keep the contents before until the next draw.
-  pure $! if ok then c' else c' {drawn = region, unprinted = c.unprinted}
+  pure $! case sent of
+    Right True -> c'
+    Left e | hungUp e -> c' {drawn = region, unprinted = []}
+    _ -> c' {drawn = region, unprinted = c.unprinted}
 
 -- | The host's size: what it measures, over what it has just told, over what
 -- was known.

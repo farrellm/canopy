@@ -1728,7 +1728,9 @@ modes and three threads last as long as `runLineEditor`'s body, not one input:
   thread is `Tendril.Term.Tty`'s `listen`; it is given how to write and how to read the size, so a test
   plays a host that refuses writes. Both open the terminal with `Tendril.Term.Session`'s `withScreen` (raw
   mode, the probe, its modes, and the redraw after a stop). A write refused while the program is stopped leaves the region with
-  nothing drawn and the documents it would have printed waiting for the next draw (regression 135), and
+  nothing drawn and the documents it would have printed waiting for the next draw (regression 135), as
+  does one that fails, unless the terminal is gone for good (`Tty`'s `hungUp`: `EIO` or `EPIPE`), when no
+  draw will print them and they are dropped (regression 141); and
   the return from a stop draws whole where the cursor is.
 - **A resize** (`SIGWINCH`, or the host's in-band report) wakes the editor's thread, which reads
   the size; a new width goes through `Output.resized` under the `reflow` setting and a frame

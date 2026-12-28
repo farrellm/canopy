@@ -42,6 +42,7 @@ module Tendril.Term.Tty
     receive,
     listen,
     now,
+    hungUp,
 
     -- * Probing
     probe,
@@ -53,7 +54,7 @@ import Control.Concurrent.MVar (modifyMVar, modifyMVar_, withMVar)
 import Control.Exception (bracket, finally, onException, throwIO, try)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString qualified as BS
-import Foreign.C.Error (Errno (..), eIO)
+import Foreign.C.Error (Errno (..), eIO, ePIPE)
 import Foreign.C.Types (CInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Conc (threadWaitRead)
@@ -384,10 +385,14 @@ receive t limit = do
       try @IOException (fdRead t.input 4096) >>= \case
         Right bs | not (BS.null bs) -> pure (Bytes bs)
         Right _ -> pure Closed
-        Left e | e.ioe_errno == Just hangup -> pure Closed
+        Left e | hungUp e -> pure Closed
         Left e -> throwIO e
-  where
-    Errno hangup = eIO
+
+-- | Whether a read or a write failed because the terminal is gone for good:
+-- it hung up (@EIO@), or nothing reads the pipe that stands in for it
+-- (@EPIPE@). After any other error a later write may succeed.
+hungUp :: IOException -> Bool
+hungUp e = e.ioe_errno `elem` map (\(Errno n) -> Just n) [eIO, ePIPE]
 
 -- | Read and decode the terminal until it is gone, and then return: a
 -- driver's input thread. Each read's events are handed over with when they

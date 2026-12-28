@@ -302,6 +302,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
     only what is not (regression 139).
   - A size measured in cells alone keeps the pixels the in-band report gave for the same columns and rows,
     which canopy's child was told as 0 (regression 140).
+  - A commit to a terminal that is gone (`EIO`, `EPIPE`) is dropped, where each was kept and laid out again
+    by every later one, so a program that outlived its terminal grew without bound (regression 141).
 - `scripts/gen-unicode-tables.py` writes `Tendril.Text.Unicode.Tables` from the UCD at 18.0.0,
   libghostty-vt 1.0.0's version (its uucode's copies are byte-identical to unicode.org's, whose sums
   the script pins): each code point's `Grapheme_Cluster_Break`, `Indic_Conjunct_Break`,

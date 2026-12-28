@@ -3,7 +3,9 @@
 -- as a libghostty terminal shows it.
 module Test.Tendril.Term.Screen (tests) where
 
+import Control.Exception (IOException, throwIO)
 import Data.ByteString qualified as BS
+import Foreign.C.Error (Errno, eINTR, eIO, ePIPE, errnoToIOError)
 import Tendril.Render.Doc (Doc, doc)
 import Tendril.Render.Doc qualified as Doc
 import Tendril.Term.Input (Size (..))
@@ -102,10 +104,34 @@ tests =
         draw s (Just (line "> ab"))
         hostSize s >>= (@?= Size 20 24 180 480)
         writeIORef h.size (Just (Size 30 24 0 0))
-        hostSize s >>= (@?= Size 30 24 0 0)
+        hostSize s >>= (@?= Size 30 24 0 0),
+      -- Regression 141 (DESIGN.md §5.8): documents committed once the
+      -- terminal was gone were all kept, and laid out again by each commit.
+      testCase "regression 141: a commit to a terminal that is gone is not kept" $
+        for_ [eIO, ePIPE] $ \e -> do
+          (s, h) <- fake
+          draw s (Just (line "> ab"))
+          writeIORef h.failing (Just (failure e))
+          commit s [line "one"]
+          commit s [line "two"]
+          writeIORef h.failing Nothing
+          writeIORef h.written ""
+          commit s [line "three"]
+          shown h >>= (@?= ["three", "> ab"]),
+      testCase "a commit whose write fails otherwise is printed by the next draw" $ do
+        (s, h) <- fake
+        draw s (Just (line "> ab"))
+        writeIORef h.failing (Just (failure eINTR))
+        commit s [line "one"]
+        writeIORef h.failing Nothing
+        writeIORef h.written ""
+        commit s [line "two"]
+        shown h >>= (@?= ["one", "two", "> ab"])
     ]
   where
     line t = doc [Doc.text t] :: Doc
+    failure :: Errno -> IOException
+    failure e = errnoToIOError "write" e Nothing Nothing
 
 -- | A host the test plays.
 data Fake = Fake
@@ -113,6 +139,8 @@ data Fake = Fake
     size :: IORef (Maybe Size),
     -- | whether it refuses what is written
     stopped :: IORef Bool,
+    -- | what a write to it throws, if it fails
+    failing :: IORef (Maybe IOException),
     -- | what was written to it
     written :: IORef ByteString
   }
@@ -120,12 +148,13 @@ data Fake = Fake
 -- | A screen on a host the test plays.
 fake :: IO (Screen, Fake)
 fake = do
-  h <- Fake <$> newIORef (Just (Size 20 24 0 0)) <*> newIORef False <*> newIORef ""
+  h <- Fake <$> newIORef (Just (Size 20 24 0 0)) <*> newIORef False <*> newIORef Nothing <*> newIORef ""
   s <-
     newScreen
       Display
         { measure = readIORef h.size,
           send = \bs -> do
+            readIORef h.failing >>= traverse_ throwIO
             refused <- readIORef h.stopped
             unless refused (modifyIORef' h.written (<> bs))
             pure (not refused),
