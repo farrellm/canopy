@@ -22,6 +22,8 @@ module Canopy.App.Model
     StartupProgress (..),
     PromptInfo (..),
     Submission (..),
+    Progress (..),
+    EndedBy (..),
     Queued (..),
     InputFocus (..),
     Echo (..),
@@ -31,6 +33,11 @@ where
 
 import Canopy.App.Command (Command (..))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
+import Canopy.Profile (Profile)
+import Canopy.Session.Block (BlockId)
+import Canopy.Session.Frame (Marks, Scan, noMarks, scanStart)
+import Canopy.Session.Store (Store)
+import Canopy.Session.Store qualified as Store
 import Optics (makeFieldLabelsNoPrefix)
 import System.Posix.Process (ProcessStatus)
 import Tendril.Editor (EditorState, Plugins)
@@ -42,7 +49,9 @@ import Tendril.Text.Width (WidthMode)
 
 -- | What the session was started with, which does not change.
 data Settings = Settings
-  { -- | the child to run
+  { -- | how to drive the child
+    profile :: Profile,
+    -- | the child to run
     launch :: Launch,
     -- | the editor's fast plug-ins
     plugins :: Plugins,
@@ -62,20 +71,57 @@ data StartupProgress
   deriving stock (Eq, Show)
 
 -- | The child at a prompt.
-newtype PromptInfo = PromptInfo
+data PromptInfo = PromptInfo
   { -- | the child
-    childId :: ChildId
+    childId :: ChildId,
+    -- | the lines sent that the child had still to read when the prompt came:
+    -- only one of them can be continued there, or run with no mark of its own
+    unreadAtPrompt :: Word
   }
+  deriving stock (Eq, Show)
+
+-- | How far the child has said it is with a submission, by its marks (§7.3).
+data Progress
+  = -- | nothing yet
+    Sent
+  | -- | it runs: the child marked its output's start (@C@)
+    Running
+  | -- | it finished: the child marked its end (@D@), and its block has ended
+    Finished
+  deriving stock (Eq, Show)
+
+-- | Which prompt ends a submission that the child has marked no output of,
+-- from a child that marks its output. A prompt known to be a new one always
+-- does (§7.3).
+data EndedBy
+  = -- | only a new one
+    NewPrompt
+  | -- | a primary one, wherever it is drawn: the input was blank or
+    -- interrupted, for which a shell may send neither @C@ nor @D@
+    AnyPrimary
+  | -- | one of either kind, wherever it is drawn: a queued C-d went out after
+    -- the input, at its continuation prompt. The child's next prompt answers
+    -- that, and what is queued behind the C-d waits for it
+    AnyPrompt
   deriving stock (Eq, Show)
 
 -- | An input sent to the child, which it is running.
 data Submission = Submission
   { -- | the child
     childId :: ChildId,
-    -- | what was submitted
-    input :: Text
+    -- | the block it opened, which holds the input
+    block :: BlockId,
+    -- | how far the child is with it
+    progress :: Progress,
+    -- | the lines sent that no continuation prompt has followed yet. The
+    -- child asks for more only at the prompt after the last
+    unread :: Word,
+    -- | which prompt ends it with no other mark
+    endedBy :: EndedBy
   }
   deriving stock (Eq, Show)
+
+makeFieldLabelsNoPrefix ''Submission
 
 -- | What waits for the child's next prompt.
 data Queued
@@ -121,6 +167,9 @@ data ChildState
     Ready PromptInfo
   | -- | running a submission
     Busy Submission InputFocus
+  | -- | at a continuation prompt: the submission is unfinished, and the next
+    -- input goes straight out as more of it
+    Continuing Submission
   | -- | gone
     Exited ExitStatus
   deriving stock (Eq, Show)
@@ -132,6 +181,15 @@ data Model = Model
     child :: ChildState,
     -- | its terminal's settings, once it has reported them
     termios :: Maybe Termios,
+    -- | what its marks have said of how it draws its prompts (§7.3)
+    marks :: Marks,
+    -- | where the child's output so far leaves the search for marks
+    scan :: Scan,
+    -- | output the child wrote after the slice its terminal was last fed
+    -- (§7.3); fed, a slice at a time, before the loop reads its next event
+    unfed :: ByteString,
+    -- | the session's blocks
+    store :: Store,
     -- | the line editor (§5.8). The application binds none of its own
     -- commands yet.
     editor :: EditorState Void,
@@ -154,6 +212,10 @@ initialModel s sz =
       { settings = s,
         child = Starting Spawning,
         termios = Nothing,
+        marks = noMarks,
+        scan = scanStart,
+        unfed = "",
+        store = Store.noBlocks,
         editor = Editor.editor emacs,
         queued = mempty,
         hostSize = sz,
@@ -180,4 +242,5 @@ liveChild = \case
   Starting (Started c) -> Just c
   Ready p -> Just p.childId
   Busy sub _ -> Just sub.childId
+  Continuing sub -> Just sub.childId
   Exited _ -> Nothing

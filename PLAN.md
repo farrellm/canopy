@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.4, and M3.5's first CR). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.5). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -595,12 +595,13 @@ budgets met, or each miss recorded (§13).
 - `Canopy.Profile` type (§7.1) and `Canopy.Profile.Builtin.Generic`; `Detector`s, and choosing a
   profile from the command and the project in `Canopy.Cli`.
 - A block's status, from `D` or a profile's recogniser, `Unknown` otherwise (§7.3, D32).
-- `Canopy.Session.Frame`, `.Block`, `.Store`, `.Transcript`: the commit watermark, one tracked ref;
+- `Canopy.Session.Frame`, `.Block`, `.Store`: the commit watermark, one tracked ref;
   a block's content captured as it is committed (§7.3, D23). `C` and `D` are taken from a child that
   sends them and derived otherwise; deriving `C` from the echo is finished in M3.8.
 - A repeated `A` is not a new prompt: a shell sends it again when it redraws one, and M3.4 takes any
   primary `A` from a busy child as the next, so a queued input can go out early. For a child that
-  has sent a `C` or a `D`, a busy child's `A` counts only after a `C` or `D` since the submission.
+  has sent a `C` or a `D`, a busy child's `A` counts only after a `C` or `D` since the submission, or on
+  a row below the commit watermark (regression 123).
   M3.4's rule stays until M3.8's echo for a child that has sent only `A` and `B` (ghci), and for an
   empty submission, for which a shell may send neither. A test: from a child that has sent a `C`,
   `A` twice with two inputs queued sends one.
@@ -616,6 +617,18 @@ budgets met, or each miss recorded (§13).
   is sent; and C-c at the continuation prompt interrupts the child.
 - Scripted-child tests: blocks delimited correctly across chunk boundaries; a finished block is
   unchanged by a later `clear`, a `reset` and the scrollback's pruning.
+- Output is fed in slices that end at each mark, from `Canopy.Session.Frame`'s `cut`, so a block is
+  captured before the bytes after its `D`, which may clear the screen, are fed (D51). A `Submission`
+  names its block, and says how far its marks put it (`Sent`, `Running`, `Finished`), how many of its
+  lines wait for a continuation prompt, and whether any prompt ends it (a blank or interrupted one).
+  The model gains `Continuing`. There is no `.Transcript`: the store is the blocks in order, and what
+  M3.13 draws from it is the view's.
+- `Profile` has its name, `detect`, `command`, `launch` and `recognise`; each other field of §7.1 comes
+  with its step. The command alone selects a profile when there is one; `canopy` with no command asks
+  the project, which selects none until M3.9's profiles.
+- The repeated prompt and the continuation prompt are regressions 119 and 120. Each guard's test fails
+  with the guard taken out. Checked by hand on a pseudo-terminal: bash with marked `PS1` and `PS2`, a
+  loop typed over three lines. **Done.**
 
 ### M3.6 View
 
@@ -625,7 +638,29 @@ budgets met, or each miss recorded (§13).
 - `Canopy.App.View`: `view :: Model -> ChildFrame -> Surface`, ghostty cells → tendril `Doc` with
   palette resolution; the running block's active-area rows in the live region (§8.3).
 - Capture after every feed, from the watermark, committed with the next frame; a PTY read fed in
-  slices that cannot outrun the child's scrollback (§12.2).
+  slices that cannot outrun the child's scrollback (§12.2). The slices are M3.5's (`feedNext`), given a
+  length as well as a mark to end at. Until then a block longer than the scrollback loses its start.
+- A running block that clears the screen and then writes past the watermark's old row loses the rows
+  above it: M3.5 starts again from the top only when the cursor is still before the watermark. The
+  capture after each feed must see the clear itself. A test: `clear`, then more rows than were above the
+  watermark, in one read.
+- The converse: a running block that moves the cursor above the watermark without clearing has earlier
+  blocks' rows captured as its own, since M3.5 takes any cursor before the watermark for a clear. Once
+  the clear is seen (`Canopy.Session.Frame` could cut at one, and the watermark go to the top there),
+  the cursor's place no longer stands for it. To decide: what such a block's content is; proposed, from
+  the watermark to the lowest row written. Found by reading, so the test comes first: with finished
+  blocks on the screen, `tput cup 5 0; echo x`.
+- The clear must also reach the prompt rule (§7.3). From a REPL that marks only `A` and `B`, inside a shell
+  that has marked its output, a prompt after a clear is at or above the watermark's row, so it is taken for
+  the old one, and the child stays `Busy` until C-c. Once the clear is seen, the row no longer says that a
+  prompt is old; the same goes for a cursor moved above the input. Tests, with the shell's `C` sent
+  first and a second input queued: `ESC[H ESC[J` then `A` and `B`; and `ESC[A ESC[A ESC[J done`, then
+  `A` and `B`. Each sends the second input.
+- A prompt string that contains the `D` mark sends it again when the shell redraws the prompt (§7.3 takes
+  any `D` as proof of a new one). A redraw before the shell reads an input, as on a resize, then ends that
+  input's block with the last command's status, and sends the next queued input early. Proposed, once the
+  clear is seen: ignore a `D` on the watermark's row or above it while the submission is only `Sent`.
+  Test: `PS1` of `D;$?`, `A`, `$ `, `B`, redrawn on its row with two inputs queued, sends one.
 - Frame coalescing (~8 ms) and `RenderHold` suppression (§12.2).
 - Property: a block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells; and a flood
   of newlines loses no row. Resolves §14.2's two capture checks.
@@ -638,9 +673,34 @@ budgets met, or each miss recorded (§13).
 - `SubmitStyle`: `Channel` (one frame on fd 3), `Lines`, `Bracketed` (auto when child set 2004, via
   the paste encoder), `Wrapped`, `BlankLineTerminated`, `Custom` (§7.5).
 - Input queued in `Starting`/`Busy` as type-ahead, shown dimmed.
+- An input queued behind one of several lines goes out at the prompt after the first line, so its block
+  gets a later line's output and status. `Bracketed` should avoid most of it (to be checked: the marks
+  bash sends for such an input). For `Lines`, hold the queue while lines are unread, only for a child
+  that has marked a continuation prompt, as holding it would hang one that does not; each new primary
+  prompt counts off a line, and C-c clears the count. Tests: `a\nb` pasted and `later` queued, each
+  status in its own block; and a child with unmarked continuation prompts does not hang.
+- An input submitted at a primary prompt while the child has pasted lines left to read drops their count
+  (regression 130 kept it at a continuation prompt only), so the input's own output can be in no block, and
+  C-c may not reach it. Proposed: carry the count into the new submission, apart from the count that
+  decides whether a continuation prompt asks for more, since a program that reads the pasted lines itself
+  would otherwise hang an unfinished input. Tests: from a child that marks only `A` and `B`, `a\nb` pasted
+  and `c` submitted at the prompt after `a`, each output in a block; and pasted lines that `read` or `cat`
+  takes, then an unfinished `for`, which gets its next line.
+- Inputs typed before bash's first prompt, with Ghostty's integration and a slow prompt (30 ms), have
+  each one's output in the next one's block: the second start mark comes a row lower, before any `B` has
+  shown that the child sends one (§7.3). To decide: how to tell before the first `B`; proposed, hold the
+  second queued input until the first prompt's `B` or the first input's `C` or `D`, without hanging a
+  child that sends only `A`. Test: regression 125's transcript, with the inputs queued in `Starting`.
 - `InputFocus` (§6.4, D26): the quiet timer and its termios read; `ToProgram` on a cursor left
   mid-row, `Masked` when the child cleared `ECHO`; the focus in the prompt and its toggle key;
   masked input kept out of history.
+- C-d at a continuation prompt, in zsh: zsh answers it at `for>` with a list of completions and no
+  mark, and goes on waiting there, so what is queued behind it waits until C-c (§6.4). To decide: a way out that
+  needs no mark; proposed, the quiet timer releases the queue, without undoing regression 133. The same
+  answer decides an input entered just after a C-d that was sent at once: the state stays `Continuing`,
+  so the input goes out as more of what the C-d ended. Going `Busy` there, as the queue does, closes
+  that race but holds the input in zsh, so it waits for the way out. Tests: `if x`, C-d, `later`, from a
+  child that answers the C-d with a primary prompt, and from one that prints text and no mark.
 - Scripted-child tests: a program that reads a line in the middle of a block; a password prompt.
 
 ### M3.8 Echo suppression

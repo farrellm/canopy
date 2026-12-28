@@ -48,6 +48,46 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- Profiles, framing and blocks (M3.5, DESIGN.md §6.4, §7.1, §7.3, D51): `Canopy.Profile` (what selects a
+  profile, what it starts, how it reads a block's status) and the generic one;
+  `Canopy.Session.Block` and `.Store`, a session's blocks, each with its input, its output captured
+  from the child's terminal and its status; and `Canopy.Session.Frame`, which cuts the child's output at
+  its OSC 133 marks, so that a block is captured as it was at its end whatever follows in the same read.
+  `canopy` with no program runs the project's REPL, once a built-in profile has one.
+  - A prompt that a shell draws again no longer sends a queued input early, from a child that marks its
+    output (regression 119).
+  - An unfinished input's next line is sent at the continuation prompt, where it waited for a primary
+    prompt that could not come, and C-c there interrupts the child (regression 120).
+  - `HasFile "*.cabal"` no longer matches a directory's `.cabal`, which would have made every directory
+    under a cabal user's home a cabal project (regression 121).
+  - The later lines of a shell's primary prompt, which bash and zsh mark as they do a continuation
+    prompt, no longer make the next input the end of an unfinished one (regression 122).
+  - A comment or a syntax error, for which a shell that marks its output marks none, no longer leaves
+    the child busy and later inputs unsent: a prompt on a later row is a new one (regression 123).
+  - A prompt whose start is marked twice, as Ghostty's bash integration does, no longer ends the block
+    of an input queued before it and sends the next one early (regression 124).
+  - Nor does it when the terminal echoes that input between the two marks, which puts the second on a
+    lower row (regression 125).
+  - The last line of a shell's primary prompt, drawn again just after an input was sent, no longer asks
+    for more of that input and sends the next one as part of it (regression 126).
+  - The later lines of an input of several have their output kept where the child does not mark its
+    start: it was in no block (regression 127).
+  - C-c reaches a child that asks for more of the last line of an input of several, where an earlier line
+    was continued too, and a last line that marks no start has its block there (regression 128).
+  - Nor is the output lost of a later line that the child exits in, where it does not mark its start
+    (regression 129).
+  - An input submitted at a continuation prompt, while the child has lines of an earlier one to read, no
+    longer makes it forget them: the next input went out early, as more of the same one, and C-c did not
+    reach a last line that was unfinished (regression 130).
+  - A comment or a syntax error no longer leaves the child busy, and later inputs unsent, after a program
+    killed on the alternate screen left it on (regression 131).
+  - An unfinished input sent from the queue no longer hangs a child that never marks a prompt's end, as
+    kitty's shell integration does not: its continuation prompt was taken for part of the primary one
+    (regression 132).
+  - An input queued after C-d is no longer sent with it at a continuation prompt, and recorded as more of
+    the input that the C-d ended: it waits for the child's next prompt (regression 133).
+  - An unfinished input's next line is sent at a continuation prompt on the alternate screen, which a
+    killed program can leave on, where it waited until C-c (regression 134).
 - The child's arguments and environment are bytes (M3.5, DESIGN.md §6.3): `Launch` holds them as
   `ByteString`, and `Canopy.Cli` reads both raw. A byte that is not UTF-8 reached the child as
   U+FFFD; it now reaches it unchanged (regression 118).

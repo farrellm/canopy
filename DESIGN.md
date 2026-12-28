@@ -2096,7 +2096,7 @@ names, fallbacks from `function.builtin` to `function`) is the application's.
 | :--- | :--- | :--- |
 | C0 | `Canopy.Optics`, `Canopy.Units`, `Canopy.Config.Codec` | Shared vocabulary |
 | C1 engines | `Canopy.Child`, `Canopy.Child.Model`, `Canopy.Child.Pty`, `Canopy.Child.Process`, `Canopy.Ffi.Pty`; `Canopy.Syntax.GrammarStore`, `Canopy.Syntax.Grammars` (the known grammars' splices); `Canopy.Lsp.Transport`, `.Client`, `.Capabilities`; `Canopy.Watch` | Talk to the outside world; each also exposes a pure model module |
-| C2 domain | `Canopy.Profile.*`, `Canopy.Session.Frame`, `.Block`, `.Store`, `.Transcript`, `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
+| C2 domain | `Canopy.Profile`, `Canopy.Profile.Builtin.*`, `Canopy.Session.Frame`, `.Block`, `.Store` (the transcript: the blocks in order), `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
 | C3 app core | `Canopy.App.Model`, `.Event`, `.Command`, `.Update`, `.View` | The state machine and the view; pure (§2.6 rule 4) |
 | C4 shell | `Canopy.App.Run`, `Canopy.App.Interpret`, `Canopy.App.Host`, `Canopy.Cli`, `Main` | Wire effects, threads and interpreters. `Main` only calls into `Canopy.Cli`: lint trusts no `Main` (§2.6) |
 
@@ -2292,7 +2292,8 @@ data ChildState
   = Starting  StartupProgress      -- running the profile's setup (§7.2); input is queued
   | Ready     PromptInfo           -- at a prompt; submissions go straight out
   | Querying  HiddenQuery PromptInfo  -- at a prompt, a hidden query out (§9.3); a submission waits
-  | Busy      Submission BlockId InputFocus   -- evaluating; typed input goes where the focus says
+  | Busy      Submission InputFocus   -- evaluating; typed input goes where the focus says
+  | Continuing Submission          -- at a continuation prompt; the next input goes straight out
   | Paging    Screen               -- child is full-screen or raw; host input passes through (§8.6)
                                    -- Alternate: mirrored; Primary: the display stays inline
   | Exited    ExitStatus           -- offer restart; transcript survives
@@ -2305,9 +2306,37 @@ data Echo = Visible | Masked
 ```
 
 Transitions are driven by framing events (§7.3), termios changes (§6.2) and process exit. Sending a
-submission is a `Command` that `update` only emits from `Ready`; in other states it is queued in the
+submission is a `Command` that `update` only emits from `Ready` or `Continuing`; in other states it is queued in the
 model. The constructors carry what each state needs, so "the current block while busy" is a field of
-`Busy`, not a `Maybe` on the model that might be `Nothing` at the wrong time.
+`Busy`'s `Submission`, not a `Maybe` on the model that might be `Nothing` at the wrong time.
+
+**A continuation prompt is a state, `Continuing`** (M3.5). A child at one is not `Ready`: C-c must
+still interrupt it, and what is submitted is more of the same submission, so it is added to that
+block's input. It is not `Busy` either: an input queued there would wait for a primary prompt that
+cannot come (regression 120). An input of several lines gets a continuation prompt after each line but
+the last, so a `Submission` counts the lines no such prompt has followed, and the child asks for more
+only once there are none. A continuation prompt while `Ready` is a later line's of an input that seemed
+to end at the prompt after an earlier one, and opens a block of its own, as a `C` there does. The
+lines after that one are still counted, so that the last of them can be continued too (regression 128), and
+an input submitted before they are read adds its own lines to them (regression 130). It is
+that only if such lines are left. Shells mark the later lines of a primary prompt the same way (`k=s`),
+as they draw it and, in bash, when they draw its last line again. So a continuation prompt between a
+primary prompt's `A` and `B`, or while `Ready` with no line left to read, is part of the primary prompt
+(regression 122). So is one on the watermark's row or above it (§7.3), since a line that is continued ends
+above its continuation prompt (regression 126). On the alternate screen the row says nothing, and one
+that is not part of a primary prompt is a continuation prompt's (regression 134). From a child known to
+send no `B`, "between `A` and `B`" says nothing, and only the row and the lines left decide (regression
+132, §7.3).
+
+A C-d queued behind an unfinished input goes out at its continuation prompt, and ends the submission. So
+the inputs queued behind the C-d wait for the child's next prompt, of either kind and on any row, rather
+than go out as more of what has ended (regression 133). A child that ignores the C-d and prompts again
+gets them then. One that ignores it and prints nothing leaves them waiting until `C-c`.
+
+A later line that ran with no `C` of its own (every line, from a child that sends only `A` and `B`; a
+syntax error, from a shell) ends at its `D`, the next prompt or the child's exit. Any of them while
+`Ready`, with lines left to read, gives it a block, with no input as `C` does when it names none
+(regressions 127 and 129).
 
 **A busy child may be reading its terminal** — python's `input()`, a `getLine`, a debugger, a y/n
 question — and nothing tells canopy that a process is blocked in a read. Queueing what the user
@@ -2360,6 +2389,18 @@ data Profile = Profile
   , pastePrompts :: [PromptPattern]       -- prompts to strip from pasted transcripts (§8.5)
   }
 ```
+
+A field arrives with the step that uses it (PLAN.md). M3.5 has the name, `detect`, `launch`, the
+block-status recogniser (§7.3), and `command`. `launch` is a function, `Launch -> Launch`, from what
+canopy's command line asked for to what is started, so that a bootstrap can wrap the user's own
+arguments.
+
+**A command or a project selects the profile.** `canopy python3 -q` is matched by the program's file
+name, with or without a version after it (`RunsProgram "python"`), and never by the project: a
+bootstrap must not be put around an unrelated program because of where it was run. `canopy` alone is
+matched by the files in the working directory and then in each directory above it (`HasFile "*.cabal"`),
+the nearest match deciding, and starts that profile's `command`. A program that no profile knows is
+driven by `Generic`.
 
 **Built-in profiles are Haskell values** (`Canopy.Profile.Builtin.Ghci`, `.Python`, `.Node`, `.Julia`,
 `.Utop`, `.Generic`), so they are type-checked with the program. **User profiles are TOML**, decoded
@@ -2422,13 +2463,77 @@ start, `D[;exit]` command finished. Most REPL prompts give only `A` and `B`; can
 "first byte after the echoed submission" (§7.4) and `D` as the next `A`. A bootstrap that reads from
 a side channel (§7.5) sends all four itself, `D` with a status: 0, 1 when the input raised, 2 when it did not compile.
 
+**A prompt is a new one only if something ran, or it is on a later row** (M3.5). A shell sends `A`
+again when it redraws its prompt, and a queued input must not go out at the old one (regression 119).
+From a child that has ever sent `C` or `D`, either of them since the submission says that the prompt is
+new. Neither does not say that it is old: bash sends neither for a comment or a syntax error, and a REPL
+that marks only `A` and `B` may run inside a shell that marks all four (regression 123). So the row
+decides then. A prompt is redrawn where it was, and a new one is below the input's row, which is the
+commit watermark's (below). A mark's own row is the active area's, which scrolls, so
+`Canopy.App.Interpret` compares the cursor with the watermark after each slice that has a mark, and `Fed`
+carries the answer to the core. A prompt redrawn lower down (zsh does so after a background job's notice) is taken as
+new, and a queued input goes out early: that is type-ahead to the shell, where the other mistake never
+sends it. For the same reason an `A` on the alternate screen, which a killed program can leave on and where
+the row says nothing, is a new prompt's (regression 131). A blank input and an interrupted one end at any `A`. So does any submission to a child that
+sends only `A` and `B` (ghci), until the end of the echo can tell (M3.8).
+
+The row misleads after a clear or a cursor movement up, which can put a new prompt at the watermark's row
+or above it. From a REPL that marks only `A` and `B`, inside a shell that marks its output, that prompt is
+taken for the old one: the child stays `Busy`, and inputs queued wait until `C-c`. The clear itself has to
+be seen (`PLAN.md`, M3.6).
+
+A shell may mark one prompt's start twice (Ghostty's bash integration sends `A`, then `P;k=i`), and a
+queued input goes out at the first. So from any child, an `A` with no `B` since the last is the same
+prompt's (regression 124). From a child that has never sent `B`, one on a later row is a new prompt's. From
+one that has, the row says nothing: bash sends the first mark before readline takes the terminal over, so
+the line discipline echoes the queued input there, and the second mark is a row lower (regression 125).
+
+Some children never send `B`: kitty's bash, zsh and fish integrations send only `A`, `C` and `D`, with
+`k=s` for bash's and zsh's continuation prompts. Such a child would always seem to be drawing its prompt,
+and an unfinished input sent from the queue would wait for good (regression 132). So once it has gone on
+from a prompt (a `C`, a `D`, or an input typed at it) with no `B` ever sent, a `k=s` below the watermark
+is a continuation prompt's.
+
+That leaves five limits:
+
+- Until a child's first `B` it cannot be told, so inputs queued before its first prompt may still go out
+  together. Each one's output is then in the next one's block: bash with a slow prompt does this (`PLAN.md`,
+  M3.7).
+- What a child has marked is kept for the session, not for each program in it. In a shell that sends `B`,
+  a REPL that sends only `A` has its next prompt taken for the same one, so a second queued input can wait
+  until `C-c`.
+- From a child that sends no `B`, the later lines of a primary prompt of several look like a continuation
+  prompt. An input queued behind the one sent at its `A` then goes out early, as more of the same block.
+  The other mistake never sends it.
+- That a child sends no `B` is known only after its first prompt. An unfinished input sent from the queue
+  at that prompt still waits until `C-c`, as does one in a shell that sends none inside one that does.
+- An input entered between a prompt's two start marks, while a slow prompt is drawn, has its block ended by
+  the second, which its echo put a row lower. The block has only the echo, and the output goes to one with
+  no input. Waiting for the `B` wherever the child has sent one would avoid it, but would hang the REPL
+  above that sends only `A`.
+
+**Output is fed to the child terminal in slices that end at the marks** (D51). A `D` and a clear of the
+screen often come in one read, and by the time a feed of the whole read returned, what the block looked
+like at its `D` would be gone. So `Canopy.Session.Frame` finds each mark's end in the bytes, the core
+feeds the terminal up to it, and the commands that mark's event asks for are done before the next slice.
+The finder only decides where to cut, which is harmless anywhere; the terminal still parses the marks.
+
 **A block's content is captured as it is committed** (D23). Canopy keeps one tracked grid ref into
 the child terminal (libghostty tracked refs survive scrolling and reflow): the **commit watermark**,
 which starts where a block's output starts. Whatever lies between the watermark and the end of what
 can no longer change is formatted once, as VT with its soft wraps removed (`UNWRAP`), appended to
 the block in `Canopy.Session.Store`, and committed to the host (§8.3); then the watermark moves.
 While a block runs, what can no longer change is the rows that have scrolled out of the child's
-active area; when it finishes, it is everything up to the cursor.
+active area; when it finishes, it is everything up to the cursor. (Until M3.6 commits the running
+block's rows, all of it is captured when the block finishes, so a block longer than the child's
+scrollback loses its start.)
+
+The watermark is put at the cursor by each mark up to the output's start: `A`, `B`, then `C`. So a child
+that sends all of them has exactly its output captured, and one that sends no `C` has its echo of the
+input as well, until M3.8. If the watermark's cell is gone (a reset, or pruning), all that the terminal
+holds was written after it, and is captured. If the cursor is before the watermark, the program cleared
+the screen and began again at its top, and so does the capture. While the alternate screen is active,
+the watermark does not move and nothing is captured.
 
 So a finished block is what it looked like when it finished. A later `clear`, a `reset` or the
 scrollback's pruning cannot reach it, it re-wraps at any width, and the child terminal holds no
@@ -3481,6 +3586,7 @@ input; a per-session toggle hides them.
 | D48 | `canopy` compiles with `effectful-plugin`, so `use #count` finds its state in the row, as mtl's functional dependency would (effectful's `:>` has none, and a label cannot say). The plugin commits as soon as one candidate's other constraints can be met, and it runs before a label's type is solved: inside a zoom whose action's row held the outer state as well, a bare `get` was given the outer state, because the inner one's label was not yet solved and so did not "fit". So `zoomMaybe`'s action is rank-2, `forall es'. State a :> es' => Eff es' r`: it sees only its target, so the plugin has one candidate and nothing is named, and it cannot write the target through the whole state only to be overwritten. The price is that it can use no other effect and cannot change the whole state. `zoomMaybe'` keeps the action that can, with both `State`s in its row: it takes its state's type as a required argument, which makes the plugin's choices there either right or ambiguous, and in its action each operation names its state. It stayed until M3.4's `update` showed whether a zoomed action needs the whole state (a transition, §6.4), and went there: `update` is a pure function of its model, not an action in `State`, so nothing zooms in it. The plugin's cost is the `ghc` library in canopy's build plan; no package already in the plan moved (M3.1) | §2.4, §2.7 |
 | D49 | The child's events reach the application through a sink its interpreter is given, which `runChildPty` calls only from each child's own threads, so it may block on a bounded queue without blocking the owner; a spawn's failure is a value. The plain values are `Canopy.Child.Model`, the one module of the child the pure core may import | §2.6, §6.3 |
 | D50 | The event loop reads its events and draws through a `Host` effect (`Canopy.App.Host`: the next burst, the live region, commits), whose real interpreter reads the bounded queue every feeder writes to and draws through tendril's `Output` as `runLineEditor` does, and whose scripted one plays bursts and records what was drawn, so the whole loop runs in a test with a scripted child and no terminal. Commands report what they find as events, which the loop steps before the next it read, never by writing to the queue it drains. The child's terminal emulator lives in `Canopy.App.Interpret`; the loop's row has neither `IOE` nor `Concurrent` (M3.4) | §1.4, §4.6, §11.4 |
+| D51 | The child's output is fed to its terminal in slices, each ending where an OSC 133 mark does, so that what a mark asks for (moving the watermark, capturing a block) is done while the terminal shows what it did at the mark. The core holds the rest of the read and feeds the next slice when the terminal's report on the last comes back. Slicing is canopy's, over plain `feed`: D20 took the stops out of `feed` because each cost its parser a setup, and only a caller that acts at a mark needs one (M3.5) | §7.3 |
 
 ### 15.2 Deferred
 

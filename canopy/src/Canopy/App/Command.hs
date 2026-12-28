@@ -8,6 +8,7 @@ module Canopy.App.Command
 where
 
 import Canopy.Child.Model (ChildId, Launch)
+import Canopy.Session.Block (BlockId)
 import Tendril.Editor (HistoryEntry, HistoryQuery, Revision)
 import Tendril.Render.Doc (Doc)
 import Tendril.Term.Input (Size)
@@ -29,6 +30,13 @@ data Command
   | -- | Feed the child's output to its terminal emulator, which reports
     -- what it found as 'Canopy.App.Event.Fed'.
     FeedTerminal ChildId ByteString
+  | -- | Put the commit watermark at the child's cursor: output starts there
+    -- (§7.3).
+    MoveWatermark
+  | -- | Capture the block's output, from the watermark to the child's cursor,
+    -- and as plain text too if asked; answered by
+    -- 'Canopy.App.Event.Captured'.
+    CaptureOutput BlockId Bool
   | -- | Print documents above the live region, into the host's scrollback
     -- (§5.6).
     CommitDocs [Doc]

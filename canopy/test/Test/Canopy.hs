@@ -22,5 +22,5 @@ tests =
         parseArgs ["--", "--version"] @?= Run "--version" []
         parseArgs ["--version"] @?= Version
         parseArgs ["-x"] @?= Usage
-        parseArgs [] @?= Usage
+        parseArgs [] @?= RunProject
     ]

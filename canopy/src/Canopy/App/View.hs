@@ -20,5 +20,6 @@ live m
       Starting _ -> shown
       Ready _ -> shown
       Busy _ _ -> shown
+      Continuing _ -> shown
   where
     shown = Just (view m.settings.widthMode m.settings.plugins m.settings.theme m.editor)
