@@ -31,7 +31,7 @@ data Event
   = -- | What the host sent, stamped with when its feeder read it, for the
     -- editor's undo coalescing (§5.8).
     HostInput Time InputEvent
-  | -- | The host's size, read after @SIGWINCH@.
+  | -- | The host's size, after @SIGWINCH@ or its own report.
     HostResized Size
   | -- | The host terminal is gone: the session ends.
     HostGone

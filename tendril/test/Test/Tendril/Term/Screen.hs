@@ -37,9 +37,9 @@ tests =
       testCase "a new height draws a live region already shown in its window" $ do
         (s, h) <- fake
         let tall = doc [Doc.text "1\n2\n3\n4"]
-        writeIORef h.size (Size 20 2 0 0)
+        writeIORef h.size (Just (Size 20 2 0 0))
         draw s (Just tall)
-        writeIORef h.size (Size 20 6 0 0)
+        writeIORef h.size (Just (Size 20 6 0 0))
         draw s (Just tall)
         shown h >>= (@?= ["1", "2", "3", "4"]),
       -- Regression 135 (DESIGN.md §5.8): a commit whose write was refused,
@@ -69,19 +69,38 @@ tests =
         draw s (Just (doc [Doc.text "> ab\ncd\nef"]))
         modifyIORef' h.written (<> "\r\nshell 1\r\nshell 2\r\n")
         before <- readIORef h.written
-        writeIORef h.size (Size 10 24 0 0)
+        writeIORef h.size (Just (Size 10 24 0 0))
         overdrawn s
         after <- BS.drop (BS.length before) <$> readIORef h.written
         r <- hostResized Clusters 20 24 before 10 after
-        screenLines r @?= ["> ab", "cd", "ef", "shell 1", "shell 2", "> ab", "cd", "ef"]
+        screenLines r @?= ["> ab", "cd", "ef", "shell 1", "shell 2", "> ab", "cd", "ef"],
+      -- Regression 139 (DESIGN.md §5.8): a report older than the measured
+      -- size was taken over it until the next draw, erasing the live region.
+      testCase "regression 139: a size the host tells does not replace the one it measures" $ do
+        (s, h) <- fake
+        draw s (Just (line "> ab"))
+        writeIORef h.written ""
+        resize s (Size 10 5 0 0)
+        readIORef h.written >>= (@?= "")
+        hostSize s >>= (@?= Size 20 24 0 0),
+      testCase "a size the host tells is for what it does not measure" $ do
+        (s, h) <- fake
+        writeIORef h.size Nothing
+        hostSize s >>= (@?= Size 80 24 0 0)
+        resize s (Size 100 30 900 600)
+        hostSize s >>= (@?= Size 100 30 900 600)
+        writeIORef h.size (Just (Size 0 0 0 0))
+        hostSize s >>= (@?= Size 100 30 900 600)
+        writeIORef h.size (Just (Size 0 40 0 0))
+        hostSize s >>= (@?= Size 100 40 0 0)
     ]
   where
     line t = doc [Doc.text t] :: Doc
 
 -- | A host the test plays.
 data Fake = Fake
-  { -- | its size, 20 by 24 at first
-    size :: IORef Size,
+  { -- | the size it measures, 20 by 24 at first
+    size :: IORef (Maybe Size),
     -- | whether it refuses what is written
     stopped :: IORef Bool,
     -- | what was written to it
@@ -91,11 +110,11 @@ data Fake = Fake
 -- | A screen on a host the test plays.
 fake :: IO (Screen, Fake)
 fake = do
-  h <- Fake <$> newIORef (Size 20 24 0 0) <*> newIORef False <*> newIORef ""
+  h <- Fake <$> newIORef (Just (Size 20 24 0 0)) <*> newIORef False <*> newIORef ""
   s <-
     newScreen
       Display
-        { measure = Just <$> readIORef h.size,
+        { measure = readIORef h.size,
           send = \bs -> do
             refused <- readIORef h.stopped
             unless refused (modifyIORef' h.written (<> bs))

@@ -635,7 +635,7 @@ budgets met, or each miss recorded (§13).
 - First, in a CR of its own: `Canopy.App.Host`'s screen (the region, the reflow after a resize, a
   failed write) and `Canopy.App.Run`'s input thread are copies of `Tendril.Run`'s, as `validity` is of
   its verdict. One module of tendril's holds each, and `Tendril.Run` and canopy both use it. **Done**:
-  `Tendril.Term.Screen` (`draw`, `commit`, `release`, `redraw`, `overdrawn`, `resize`), given its write and
+  `Tendril.Term.Screen` (`draw`, `commit`, `release`, `redraw`, `overdrawn`, `resize`, `hostSize`), given its write and
   size as functions; `Tendril.Term.Tty`'s `listen`; `Tendril.Term.Session`'s `withScreen`; `Tendril.Editor`'s `verdict`; and `defaultSize` and
   `sizeOr` beside `Size`. The copies differed in two places, where canopy's was right: a commit refused
   while the program is stopped, and a new width after a stop (regressions 135 and 136).

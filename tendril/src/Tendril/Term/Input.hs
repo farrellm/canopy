@@ -255,12 +255,14 @@ defaultSize = Size 80 24 0 0
 
 -- | The size the terminal told, after this one. A width or height of 0 is
 -- one it does not say, as a pseudo-terminal nobody has sized does not, and
--- keeps the one before.
+-- keeps the one before; one that says neither says nothing of its pixels.
 --
 -- >>> sizeOr defaultSize (Size 100 0 0 0)
 -- Size {columns = 100, rows = 24, width = 0, height = 0}
 sizeOr :: Size -> Size -> Size
-sizeOr before told = told {columns = known before.columns told.columns, rows = known before.rows told.rows}
+sizeOr before told
+  | told.columns == 0 && told.rows == 0 = before
+  | otherwise = told {columns = known before.columns told.columns, rows = known before.rows told.rows}
   where
     known old new = if new == 0 then old else new
 

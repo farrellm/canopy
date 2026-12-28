@@ -295,6 +295,11 @@ Written as changes land, not at release (DESIGN.md §2.9).
     erased (regression 136).
   - Back from a stop, the live region is drawn once, where the handlers of the stop and of `SIGCONT` each
     drew it, the second after the first on the same row (regression 137).
+  - A size only the host's in-band report says reached canopy's child and not its screen, which stayed at
+    80 by 24. `Screen`'s `hostSize` is now the one size, and canopy tells its child that (regression 138).
+  - An in-band report older than the size the terminal has now was taken over it until the next draw, which
+    erased the live region to draw it at the old width. What is measured now wins, and a report fills in
+    only what is not (regression 139).
 - `scripts/gen-unicode-tables.py` writes `Tendril.Text.Unicode.Tables` from the UCD at 18.0.0,
   libghostty-vt 1.0.0's version (its uucode's copies are byte-identical to unicode.org's, whose sums
   the script pins): each code point's `Grapheme_Cluster_Break`, `Indic_Conjunct_Break`,

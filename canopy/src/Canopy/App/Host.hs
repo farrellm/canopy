@@ -34,10 +34,9 @@ import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.State.Static.Local (modify, runState, state)
 import Effectful.TH (makeEffect)
 import Tendril.Render.Doc (Doc)
-import Tendril.Term.Input (Size (..))
+import Tendril.Term.Input (InputEvent (..))
 import Tendril.Term.Screen (Screen)
 import Tendril.Term.Screen qualified as Screen
-import Tendril.Term.Tty (Tty, size)
 
 -- | The host terminal.
 data Host :: Effect where
@@ -58,8 +57,7 @@ makeEffect ''Host
 
 -- | A host terminal in raw mode, and the queue its feeders write to.
 data HostTty = HostTty
-  { tty :: Tty,
-    -- | what is drawn on it
+  { -- | what is drawn on it, and its size
     screen :: Screen,
     events :: TBQueue Event,
     -- | set when the host's size may have changed: the next burst ends with
@@ -81,9 +79,9 @@ runHostTty h = interpret $ \_ -> \case
 
 -- | The events that have come, waiting for at least one, and the host's size
 -- after them if it may have changed. The flag is cleared before the size is
--- read, so a change after the read is told by the next burst. An output that
--- is no terminal has no size, and tells one of 0, which keeps the one before:
--- no events at all would say that no more will come.
+-- read, so a change after the read is told by the next burst. A size the host
+-- reports in its input is given to the screen and told as the screen has it,
+-- so that the child and what is drawn agree on one.
 burst :: HostTty -> IO [Event]
 burst h = do
   (resizing, evs) <- atomically $ do
@@ -91,9 +89,15 @@ burst h = do
     evs <- flushTBQueue h.events
     when (not resizing && null evs) retry
     pure (resizing, evs)
-  if resizing
-    then (\sz -> evs <> [HostResized (fromMaybe (Size 0 0 0 0) sz)]) <$> size h.tty
-    else pure evs
+  let (told, others) = partitionEithers (map reported evs)
+  traverse_ (Screen.resize h.screen) told
+  if resizing || not (null told)
+    then (\sz -> others <> [HostResized sz]) <$> Screen.hostSize h.screen
+    else pure others
+  where
+    reported = \case
+      HostInput _ (Resize sz) -> Left sz
+      ev -> Right ev
 
 -- * Scripted
 

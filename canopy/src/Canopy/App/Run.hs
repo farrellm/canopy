@@ -48,10 +48,11 @@ import Tendril.Editor.View (defaultTheme)
 import Tendril.Effect (Completer, History, runCompleterFromHistory, runHistoryPure)
 import Tendril.Run qualified as Tendril (Settings (..), defaultSettings)
 import Tendril.Term.Caps qualified as Caps
-import Tendril.Term.Input (InputEvent, defaultSize, sizeOr)
+import Tendril.Term.Input (InputEvent)
 import Tendril.Term.Output (Reflow)
+import Tendril.Term.Screen qualified as Screen
 import Tendril.Term.Session (withScreen)
-import Tendril.Term.Tty (Tty, listen, now, onResize, size)
+import Tendril.Term.Tty (Tty, listen, now, onResize)
 
 -- | Run the loop from a model and the commands it starts with, until the
 -- session is over or no more events will come; the model it ends with.
@@ -130,10 +131,10 @@ runSession s = do
     -- child starts with and the first one told.
     onResize resized $ do
       -- With 80 by 24 for what the terminal does not say, it has a grid.
-      sz <- maybe defaultSize (sizeOr defaultSize) <$> size s.tty
+      sz <- Screen.hostSize screen
       grid <- maybe (throwIO (userError "canopy: no grid for the host's size")) pure (gridSize sz)
       let settings = Settings {profile = s.profile, launch = s.launch, plugins = defaultPlugins, theme = defaultTheme, widthMode = Caps.widthMode caps}
-          host = HostTty {tty = s.tty, screen, events = q, winched}
+          host = HostTty {screen, events = q, winched}
       -- What was typed ahead of the probe's end goes from the input thread too:
       -- it may be more than the queue holds, and the loop has not started.
       bracket (forkIO (tellInput q t0 early >> listen s.tty s.escapeTimeout (tellInput q) dec >> atomically (writeTBQueue q HostGone))) killThread $ \_ ->

@@ -30,10 +30,11 @@ module Tendril.Term.Screen
     -- * What happened to the host
     overdrawn,
     resize,
+    hostSize,
   )
 where
 
-import Control.Concurrent.MVar (modifyMVar_)
+import Control.Concurrent.MVar (modifyMVar_, withMVar)
 import Control.Exception (IOException, try)
 import Data.ByteString qualified as BS
 import Tendril.Render.Doc (Doc)
@@ -72,59 +73,73 @@ data Contents = Contents
     drawnFor :: Word,
     -- | documents committed and not yet written
     unprinted :: [Doc],
-    hostSize :: Size
+    -- | the host's size, as of the last draw or 'resize'
+    known :: Size
   }
 
 -- | A screen with nothing drawn on it. The host's cursor is at the start of
 -- a row, and the first draw starts there.
 newScreen :: Display -> IO Screen
-newScreen d = Screen d <$> newMVar Contents {drawn = region, live = Nothing, drawnFor = 0, unprinted = [], hostSize = defaultSize}
+newScreen d = Screen d <$> newMVar Contents {drawn = region, live = Nothing, drawnFor = 0, unprinted = [], known = defaultSize}
 
 -- | Make this the live region, or erase it. One already shown is not laid
 -- out again.
 draw :: Screen -> Maybe Doc -> IO ()
-draw s new = change s id (`settle` new)
+draw s new = change s Nothing id (`settle` new)
 
 -- | Print documents above the live region, which is drawn again below them
 -- in the same write.
 commit :: Screen -> [Doc] -> IO ()
-commit s docs = change s (printing docs) (\d c -> settle d c.live c)
+commit s docs = change s Nothing (printing docs) (\d c -> settle d c.live c)
 
 -- | Print documents in place of the live region, which is no longer one: its
 -- input is done, or the caller is about to draw it as it is after them.
 release :: Screen -> [Doc] -> IO ()
-release s docs = change s (printing docs) (`settle` Nothing)
+release s docs = change s Nothing (printing docs) (`settle` Nothing)
 
 -- | Draw the live region again, whole.
 redraw :: Screen -> IO ()
-redraw s = change s id (\d c -> if isJust c.live then whole d c.live c else settle d Nothing c)
+redraw s = change s Nothing id (\d c -> if isJust c.live then whole d c.live c else settle d Nothing c)
 
 -- | Something else has drawn over the live region (a shell, while the program
 -- was stopped): draw it whole where the cursor is, after what could not be
 -- printed meanwhile.
 overdrawn :: Screen -> IO ()
-overdrawn s = change s (\c -> c {drawn = region}) (\d c -> settle d c.live c)
+overdrawn s = change s Nothing (\c -> c {drawn = region}) (\d c -> settle d c.live c)
 
--- | Take a size the host told, where 'measure' does not say one. It draws
--- nothing: the next draw is at that size.
+-- | Take a size the host told, for what 'measure' does not say: a report may
+-- be older than what is measured now. It draws nothing: the next draw is at
+-- that size.
 resize :: Screen -> Size -> IO ()
-resize s sz = change s id (`resizeTo` sz)
+resize s told = change s (Just told) id (const ("",))
+
+-- | The host's size now, which the next draw is at: what 'measure' says, for
+-- what it does not say what the host told ('resize'), and 80 by 24 for what
+-- neither has.
+hostSize :: Screen -> IO Size
+hostSize (Screen d var) = withMVar var (sizeNow d Nothing)
 
 -- | More documents to print.
 printing :: [Doc] -> Contents -> Contents
 printing docs c = c {unprinted = c.unprinted <> docs}
 
 -- | Change what is on the screen and write what that takes, under the lock:
--- first what is so already, then the host's size, then the drawing.
-change :: Screen -> (Contents -> Contents) -> (Display -> Contents -> (ByteString, Contents)) -> IO ()
-change (Screen d var) already f = modifyMVar_ var $ \c0 -> do
-  sz <- d.measure
-  let (gone, c) = maybe ("",) (resizeTo d) sz (already c0)
+-- first what is so already, then the host's size, which it may just have
+-- told, then the drawing.
+change :: Screen -> Maybe Size -> (Contents -> Contents) -> (Display -> Contents -> (ByteString, Contents)) -> IO ()
+change (Screen d var) told already f = modifyMVar_ var $ \c0 -> do
+  sz <- sizeNow d told c0
+  let (gone, c) = resizeTo d sz (already c0)
       (bs, c') = f d c
       out = gone <> bs
   ok <- if BS.null out then pure True else fromRight False <$> try @IOException (d.send out)
   -- Forced, so as not to keep the contents before until the next draw.
   pure $! if ok then c' else c' {drawn = region, unprinted = c.unprinted}
+
+-- | The host's size: what it measures, over what it has just told, over what
+-- was known.
+sizeNow :: Display -> Maybe Size -> Contents -> IO Size
+sizeNow d told c = foldl' sizeOr c.known . catMaybes . (told :) . one <$> d.measure
 
 -- | The documents not yet printed, printed, and then this live region. With
 -- none to print, only what differs from the live region before is drawn.
@@ -152,12 +167,12 @@ whole d new c =
 -- first row, so that the next frame draws whole; a new height only changes
 -- the window the next frame draws.
 resizeTo :: Display -> Size -> Contents -> (ByteString, Contents)
-resizeTo d told c
+resizeTo d sz c
   | isJust c.live && wide c' /= wide c =
       let (bs, r) = resized d.reflow (wide c') c.drawn in (bs, c' {drawn = r})
   | otherwise = ("", c')
   where
-    c' = c {hostSize = sizeOr c.hostSize told}
+    c' = c {known = sz}
 
 -- | A document laid out at the screen's width.
 lay :: Display -> Contents -> Doc -> Grid
@@ -165,8 +180,8 @@ lay d c = layout d.widthMode (offset (wide c))
 
 -- | The host's width, in cells.
 wide :: Contents -> Word
-wide c = fromIntegral c.hostSize.columns
+wide c = fromIntegral c.known.columns
 
 -- | The host's height, in rows.
 high :: Contents -> Word
-high c = fromIntegral c.hostSize.rows
+high c = fromIntegral c.known.rows
