@@ -8,8 +8,8 @@
 --   @Concurrent@, so nothing in it can fork, or carry 'Ghostty' to another
 --   thread (§4.6): that guarantee is its signature.
 -- * __The feeders__ ('runSession') are threads that only turn bytes into
---   events on one bounded queue: the host's input thread (decoder and escape
---   timeout, as "Tendril.Run"'s), and each child's reader and writers, whose
+--   events on one bounded queue: the host's input thread
+--   ("Tendril.Term.Tty"'s @listen@), and each child's reader and writers, whose
 --   sink is the queue (D49). The @SIGWINCH@ handler only sets a flag, and the
 --   loop's host reads the size. They start before
 --   'Ghostty' does, so none can reach it; and no write blocks the loop, so
@@ -47,12 +47,11 @@ import Tendril.Editor (Time, defaultPlugins)
 import Tendril.Editor.View (defaultTheme)
 import Tendril.Effect (Completer, History, runCompleterFromHistory, runHistoryPure)
 import Tendril.Run qualified as Tendril (Settings (..), defaultSettings)
-import Tendril.Term.Caps (modes)
 import Tendril.Term.Caps qualified as Caps
-import Tendril.Term.Input (InputEvent, decoder, defaultSize, sizeOr)
+import Tendril.Term.Input (InputEvent, defaultSize, sizeOr)
 import Tendril.Term.Output (Reflow)
-import Tendril.Term.Screen (Display (..), newScreen, overdrawn)
-import Tendril.Term.Tty (Tty, listen, now, onResize, probe, size, useModes, withRaw, write)
+import Tendril.Term.Session (withScreen)
+import Tendril.Term.Tty (Tty, listen, now, onResize, size)
 
 -- | Run the loop from a model and the commands it starts with, until the
 -- session is over or no more events will come; the model it ends with.
@@ -122,20 +121,14 @@ runSession :: Session -> IO (Either VersionMismatch Model)
 runSession s = do
   q <- newTBQueueIO s.queueSize
   winched <- newTVarIO False
-  resume <- newIORef pass
-  -- Back from a stop, the shell has drawn over the live region, which is drawn
-  -- again from here. The size may have changed too, which the child is to hear
-  -- of from the loop.
-  let resumed = join (readIORef resume) >> atomically (writeTVar winched True)
-  withRaw s.tty resumed $ \raw -> do
-    (caps, early, dec) <- probe raw s.probeTimeout decoder
-    useModes raw (modes caps)
-    screen <- newScreen Display {measure = size s.tty, send = write raw, widthMode = Caps.widthMode caps, sync = Caps.sync caps, reflow = s.reflow}
-    writeIORef resume (overdrawn screen)
+  -- The size may have changed while canopy was stopped, or while the loop was
+  -- not looking, which the child is to hear of from the loop.
+  let resized = atomically (writeTVar winched True)
+  withScreen s.tty s.probeTimeout s.reflow resized $ \caps screen early dec -> do
     t0 <- now
     -- The handler first, so that no change of size falls between the size the
     -- child starts with and the first one told.
-    onResize (atomically (writeTVar winched True)) $ do
+    onResize resized $ do
       -- With 80 by 24 for what the terminal does not say, it has a grid.
       sz <- maybe defaultSize (sizeOr defaultSize) <$> size s.tty
       grid <- maybe (throwIO (userError "canopy: no grid for the host's size")) pure (gridSize sz)

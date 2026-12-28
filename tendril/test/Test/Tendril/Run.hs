@@ -31,7 +31,7 @@ import Tendril.Text.Width (WidthMode (..))
 import Tendril.Widget.Prompt (textPrompt)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
-import Test.Tendril.Render.Host (Host (..), host, hostResized)
+import Test.Tendril.Render.Host (Host (..), host, hostResized, screenLines)
 import Test.Tendril.Term.Pty (c_set_size, hostSend, withPty)
 import Test.Tendril.Term.Pty qualified as Pty
 
@@ -43,7 +43,7 @@ tests =
         (rs, out) <- session runNoCompleter (\s -> s.keys "hello\r") (replicateM 1 (readInput prompt))
         rs @?= [Submitted "hello"]
         h <- host CodePoints 80 24 out
-        (T.lines (T.stripEnd h.text), h.cursor) @?= (["> hello"], Just (GridPos 1 (offset 0))),
+        (screenLines h, h.cursor) @?= (["> hello"], Just (GridPos 1 (offset 0))),
       testCase "keys typed after Enter go to the next input" $ do
         (rs, out) <- session runNoCompleter (\s -> s.keys "one\rtwo\r") (replicateM 2 (readInput prompt))
         rs @?= [Submitted "one", Submitted "two"]
@@ -202,7 +202,7 @@ tests =
         r @?= Submitted "abcdefghij"
         n <- readIORef cut
         h <- hostResized CodePoints 80 24 (BS.take n out) 6 (BS.drop n out)
-        T.lines (T.stripEnd h.text) @?= ["> abcd", "efghij"],
+        screenLines h @?= ["> abcd", "efghij"],
       -- Regression 80 (DESIGN.md §5.8, D43): a commit drew at the width the
       -- editor's thread had last seen, so one made after the host narrowed
       -- but before the resize was read erased from where the region's first
@@ -229,7 +229,7 @@ tests =
         r @?= Submitted "abcdefghij"
         n <- readIORef cut
         h <- hostResized CodePoints 80 24 (BS.take n out) 6 (BS.drop n out)
-        T.lines (T.stripEnd h.text) @?= ["out", "> abcd", "efghij"]
+        screenLines h @?= ["out", "> abcd", "efghij"]
     ]
   where
     prompt = promptSpec (textPrompt plain "> ")
@@ -304,7 +304,7 @@ session completer script body = withPty $ \master slave -> do
 -- | The screen's lines, as an 80 × 24 libghostty host shows the bytes,
 -- without the blank ones at the end.
 screenOf :: ByteString -> IO [Text]
-screenOf bs = T.lines . T.stripEnd . (.text) <$> host CodePoints 80 24 bs
+screenOf bs = screenLines <$> host CodePoints 80 24 bs
 
 -- | A completer that says it was asked, then waits for the test's answer.
 gated :: (IOE :> es) => MVar () -> MVar CompletionList -> Eff (Completer : es) a -> Eff es a

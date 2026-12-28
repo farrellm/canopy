@@ -2,8 +2,8 @@
 
 -- | The host terminal as a device (DESIGN.md §5.7, §5.8): raw mode, its size
 -- and its changes, reading and writing its bytes, and probing what it can
--- do. The one IO module of T5; everything it reads is decoded by
--- "Tendril.Term.Input" and everything it writes made by
+-- do. The one module that touches the terminal; everything it reads is
+-- decoded by "Tendril.Term.Input" and everything it writes made by
 -- "Tendril.Term.Output" and "Tendril.Term.Caps".
 --
 -- __Raw mode never outlives the program.__ 'withRaw' enters it under
@@ -230,8 +230,8 @@ stop r = do
   -- 'withRaw' has put the handler before back, which it would overwrite.
   before <- modifyMVar r.state $ \s -> do
     when (s.phase /= Done) (void (installHandler sigTSTP Default Nothing))
-    when (s.phase == Entered) (restore r s.modes)
-    pure (if s.phase == Entered then s {phase = Stopped} else s, s.returns)
+    s' <- if s.phase == Entered then s {phase = Stopped} <$ restore r s.modes else pure s
+    pure (s', s.returns)
   raiseSignal sigTSTP
   -- Back from the stop, or from none. The handler is put back under the
   -- lock, so that 'withRaw' cannot have put the one before back first.

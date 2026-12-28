@@ -287,7 +287,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 - `Tendril.Term.Screen` (M3.6, DESIGN.md §5.8, D50): what a driver has drawn on the host, behind a lock.
   `Tendril.Run` and canopy's host both draw through it, where canopy had a copy. They also share
-  `Tendril.Term.Tty`'s `listen`, the input thread's loop, and `Tendril.Editor`'s `verdict`.
+  `Tendril.Term.Tty`'s `listen`, the input thread's loop, `Tendril.Term.Session`'s `withScreen`, which
+  opens the terminal, and `Tendril.Editor`'s `verdict`.
   - A commit made while the program is being stopped is printed on the return, where it was lost
     (regression 135).
   - Back from a stop in which the host's width changed, the shell's output above the cursor is no longer

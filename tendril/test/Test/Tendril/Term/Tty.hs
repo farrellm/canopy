@@ -94,7 +94,7 @@ tests =
           closeFd master
           _ <- getProcessID >>= createProcessGroupFor
           redraws <- newIORef (0 :: Int)
-          withRaw (tty slave) (atomicModifyIORef' redraws (\n -> (n + 1, ()))) $ \r -> do
+          withRaw (tty slave) (atomicModifyIORef'_ redraws (+ 1)) $ \r -> do
             useModes r (Modes "<on>" "<off>")
             -- Long enough for the stop, and for both handlers after it.
             let settled n = do

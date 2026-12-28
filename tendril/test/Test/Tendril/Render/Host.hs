@@ -7,6 +7,7 @@ module Test.Tendril.Render.Host
   ( Host (..),
     host,
     hostResized,
+    screenLines,
     hostCells,
     dump,
     describe,
@@ -62,6 +63,10 @@ hostResized mode cols rows bytes cols' bytes' = do
       c <- getF f RenderCursor
       let at p = GridPos (fromIntegral p.point.row) (offset (fromIntegral p.point.col))
       pure Host {text = txt, rows = cs, cursor = if c.visible then at <$> c.position else Nothing}
+
+-- | The screen's lines, without the blank ones at the end.
+screenLines :: Host -> [Text]
+screenLines h = T.lines (T.stripEnd h.text)
 
 -- | The host's cells as tendril's, to compare with a grid. A space is blank,
 -- as a blank is drawn as one, and the empty last column a wide character

@@ -123,7 +123,8 @@ change (Screen d var) already f = modifyMVar_ var $ \c0 -> do
       (bs, c') = f d c
       out = gone <> bs
   ok <- if BS.null out then pure True else fromRight False <$> try @IOException (d.send out)
-  pure (if ok then c' else c' {drawn = region, unprinted = c.unprinted})
+  -- Forced, so as not to keep the contents before until the next draw.
+  pure $! if ok then c' else c' {drawn = region, unprinted = c.unprinted}
 
 -- | The documents not yet printed, printed, and then this live region. With
 -- none to print, only what differs from the live region before is drawn.

@@ -26,8 +26,9 @@
 --   time, in order, steps the editor through each, answers 'WantHistory',
 --   'Record' and 'WantValidity' at once, and draws one frame for the burst.
 -- * __A commit__ ('Tendril.Effect.commit') may come from any thread: the
---   screen ("Tendril.Term.Screen") is behind a lock, and a commit erases the live region, prints
---   above it and draws it again ("Tendril.Term.Output"'s @commit@).
+--   screen ("Tendril.Term.Screen") is behind a lock, and a commit erases the
+--   live region, prints above it and draws it again
+--   ("Tendril.Term.Output"'s @commit@).
 -- * __A resize__ (@SIGWINCH@, or the host's own report where it has one)
 --   wakes the editor's thread, which reads the size, returns to the live
 --   region's first row with "Tendril.Term.Output"'s @resized@ under the
@@ -61,13 +62,13 @@ import Tendril.Editor.View qualified as View
 import Tendril.Effect (Completer, History, LineEditor (..), PromptSpec (..), ReadResult (..), completions, recall, remember, suggestion)
 import Tendril.Keymap.Emacs (emacs)
 import Tendril.Render.Doc (Doc)
-import Tendril.Term.Caps (modes)
 import Tendril.Term.Caps qualified as Caps
-import Tendril.Term.Input (InputEvent (..), decoder)
+import Tendril.Term.Input (InputEvent (..))
 import Tendril.Term.Output (Reflow (..))
-import Tendril.Term.Screen (Display (..), Screen, newScreen)
+import Tendril.Term.Screen (Screen)
 import Tendril.Term.Screen qualified as Screen
-import Tendril.Term.Tty (Tty, listen, now, onResize, probe, size, stdTty, useModes, withRaw, write)
+import Tendril.Term.Session (withScreen)
+import Tendril.Term.Tty (Tty, listen, now, onResize, stdTty)
 import Tendril.Text.Buffer (Buffer)
 import Tendril.Text.Units (Offset, Unit (..))
 import Tendril.Text.Width (WidthMode)
@@ -162,12 +163,7 @@ runLineEditor cfg action = withEffToIO (ConcUnlift Persistent Unlimited) $ \unli
   wanted <- newTVarIO nothingWanted
   editorState <- newIORef cfg.initial
   reading <- newIORef Nothing
-  resume <- newIORef pass
-  withRaw cfg.tty (join (readIORef resume)) $ \raw -> do
-    (caps, early, dec) <- probe raw cfg.probeTimeout decoder
-    useModes raw (modes caps)
-    screen <- newScreen Display {measure = size cfg.tty, send = write raw, widthMode = Caps.widthMode caps, sync = Caps.sync caps, reflow = cfg.reflow}
-    writeIORef resume (Screen.overdrawn screen)
+  withScreen cfg.tty cfg.probeTimeout cfg.reflow pass $ \caps screen early dec -> do
     let d =
           Driver
             { settings = cfg,

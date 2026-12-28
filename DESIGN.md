@@ -1032,7 +1032,7 @@ makes the history file's directories, its owner's alone (§5.5), so the demo doe
 | T2 modes | `Tendril.Keymap`, `Tendril.Keymap.Emacs`, `.Vi`, `.Helix` | no |
 | T3 widgets | `Tendril.Widget.Menu`, `.Hint`, `.Popup`, `.Prompt`, `.Search` | no |
 | T4 layout | `Tendril.Render.Style`, `.Doc`, `.Layout`, `.Grid`, `.Diff` | no |
-| T5 terminal | `Tendril.Term.Input` (decoder), `.Output` (VT emitter), `.Tty` (raw mode, size, SIGWINCH), `.Caps` (capability probing), `.Screen` (what is drawn, behind a lock) | decoder, emitter and `.Caps` no; `.Tty` and `.Screen` yes |
+| T5 terminal | `Tendril.Term.Input` (decoder), `.Output` (VT emitter), `.Tty` (raw mode, size, SIGWINCH), `.Caps` (capability probing), `.Screen` (what is drawn, behind a lock), `.Session` (a terminal opened with a screen on it) | decoder, emitter and `.Caps` no; the others yes |
 | T6 driver | `Tendril.Editor` (`EditorState`, `step`; §5.8), `Tendril.Editor.View` (`view`, the renderer), `Tendril.Effect`, `Tendril.Run` | `.Editor` and `.Editor.View` no; the others yes |
 
 Each layer imports only those below it, except that the widgets (T3) build their documents with
@@ -1726,7 +1726,8 @@ modes and three threads last as long as `runLineEditor`'s body, not one input:
 - **The screen is behind a lock**, so `Commit` may come from any thread (a timer, a child's
   output). It is `Tendril.Term.Screen` (M3.6), which canopy's host draws through too (D50), as its input
   thread is `Tendril.Term.Tty`'s `listen`; it is given how to write and how to read the size, so a test
-  plays a host that refuses writes. A write refused while the program is stopped leaves the region with
+  plays a host that refuses writes. Both open the terminal with `Tendril.Term.Session`'s `withScreen` (raw
+  mode, the probe, its modes, and the redraw after a stop). A write refused while the program is stopped leaves the region with
   nothing drawn and the documents it would have printed waiting for the next draw (regression 135), and
   the return from a stop draws whole where the cursor is.
 - **A resize** (`SIGWINCH`, or the host's in-band report) wakes the editor's thread, which reads

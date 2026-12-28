@@ -4,7 +4,6 @@
 module Test.Tendril.Term.Screen (tests) where
 
 import Data.ByteString qualified as BS
-import Data.Text qualified as T
 import Tendril.Render.Doc (Doc, doc)
 import Tendril.Render.Doc qualified as Doc
 import Tendril.Term.Input (Size (..))
@@ -13,8 +12,7 @@ import Tendril.Term.Screen
 import Tendril.Text.Width (WidthMode (..))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
-import Test.Tendril.Render.Host (host, hostResized)
-import Test.Tendril.Render.Host qualified as Host
+import Test.Tendril.Render.Host (host, hostResized, screenLines)
 
 tests :: TestTree
 tests =
@@ -75,7 +73,7 @@ tests =
         overdrawn s
         after <- BS.drop (BS.length before) <$> readIORef h.written
         r <- hostResized Clusters 20 24 before 10 after
-        T.lines (T.stripEnd r.text) @?= ["> ab", "cd", "ef", "shell 1", "shell 2", "> ab", "cd", "ef"]
+        screenLines r @?= ["> ab", "cd", "ef", "shell 1", "shell 2", "> ab", "cd", "ef"]
     ]
   where
     line t = doc [Doc.text t] :: Doc
@@ -112,4 +110,4 @@ fake = do
 shown :: Fake -> IO [Text]
 shown h = do
   bs <- readIORef h.written
-  T.lines . T.stripEnd . (.text) <$> host Clusters 20 24 bs
+  screenLines <$> host Clusters 20 24 bs

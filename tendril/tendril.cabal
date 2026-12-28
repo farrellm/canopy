@@ -55,6 +55,7 @@ library
     Tendril.Term.Input
     Tendril.Term.Output
     Tendril.Term.Screen
+    Tendril.Term.Session
     Tendril.Term.Tty
     Tendril.Text.Buffer
     Tendril.Text.Grapheme
