@@ -19,8 +19,10 @@ import Tendril.Term.Input (InputEvent, Size)
 data Place
   = -- | on a row below the watermark's, or the watermark's row is gone
     Below
-  | -- | on the watermark's row or above it, or on the alternate screen
+  | -- | on the watermark's row or above it
     NotBelow
+  | -- | on the alternate screen, where there is no watermark to compare with
+    Unplaced
   deriving stock (Eq, Show)
 
 -- | One thing that happened, in the order it happened.

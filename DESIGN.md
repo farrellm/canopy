@@ -2317,12 +2317,19 @@ cannot come (regression 120). An input of several lines gets a continuation prom
 the last, so a `Submission` counts the lines no such prompt has followed, and the child asks for more
 only once there are none. A continuation prompt while `Ready` is a later line's of an input that seemed
 to end at the prompt after an earlier one, and opens a block of its own, as a `C` there does. The
-lines after that one are still counted, so that the last of them can be continued too (regression 128). It is
+lines after that one are still counted, so that the last of them can be continued too (regression 128), and
+an input submitted before they are read adds its own lines to them (regression 130). It is
 that only if such lines are left. Shells mark the later lines of a primary prompt the same way (`k=s`),
 as they draw it and, in bash, when they draw its last line again. So a continuation prompt between a
 primary prompt's `A` and `B`, or while `Ready` with no line left to read, is part of the primary prompt
 (regression 122). So is one on the watermark's row or above it (§7.3), since a line that is continued ends
-above its continuation prompt (regression 126).
+above its continuation prompt (regression 126). From a child known to send no `B`, "between `A` and `B`"
+says nothing, and only the row and the lines left decide (regression 132, §7.3).
+
+A C-d queued behind an unfinished input goes out at its continuation prompt, and ends the submission. So
+the inputs queued behind the C-d wait for the child's next prompt, of either kind and on any row, rather
+than go out as more of what has ended (regression 133). A child that ignores the C-d and prompts again
+gets them then. One that ignores it and prints nothing leaves them waiting until `C-c`.
 
 A later line that ran with no `C` of its own (every line, from a child that sends only `A` and `B`; a
 syntax error, from a shell) ends at its `D`, the next prompt or the child's exit. Any of them while
@@ -2464,7 +2471,8 @@ commit watermark's (below). A mark's own row is the active area's, which scrolls
 `Canopy.App.Interpret` compares the cursor with the watermark after each slice, and `Fed` carries the
 answer to the core. A prompt redrawn lower down (zsh does so after a background job's notice) is taken as
 new, and a queued input goes out early: that is type-ahead to the shell, where the other mistake never
-sends it. A blank input and an interrupted one end at any `A`. So does any submission to a child that
+sends it. For the same reason an `A` on the alternate screen, which a killed program can leave on and where
+the row says nothing, is a new prompt's (regression 131). A blank input and an interrupted one end at any `A`. So does any submission to a child that
 sends only `A` and `B` (ghci), until the end of the echo can tell (M3.8).
 
 The row misleads after a clear or a cursor movement up, which can put a new prompt at the watermark's row
@@ -2477,7 +2485,14 @@ queued input goes out at the first. So from any child, an `A` with no `B` since 
 prompt's (regression 124). From a child that has never sent `B`, one on a later row is a new prompt's. From
 one that has, the row says nothing: bash sends the first mark before readline takes the terminal over, so
 the line discipline echoes the queued input there, and the second mark is a row lower (regression 125).
-That leaves three limits:
+
+Some children never send `B`: kitty's bash, zsh and fish integrations send only `A`, `C` and `D`, with
+`k=s` for bash's and zsh's continuation prompts. Such a child would always seem to be drawing its prompt,
+and an unfinished input sent from the queue would wait for good (regression 132). So once it has gone on
+from a prompt (a `C`, a `D`, or an input typed at it) with no `B` ever sent, a `k=s` below the watermark
+is a continuation prompt's.
+
+That leaves five limits:
 
 - Until a child's first `B` it cannot be told, so inputs queued before its first prompt may still go out
   together. Each one's output is then in the next one's block: bash with a slow prompt does this (`PLAN.md`,
@@ -2485,6 +2500,11 @@ That leaves three limits:
 - What a child has marked is kept for the session, not for each program in it. In a shell that sends `B`,
   a REPL that sends only `A` has its next prompt taken for the same one, so a second queued input can wait
   until `C-c`.
+- From a child that sends no `B`, the later lines of a primary prompt of several look like a continuation
+  prompt. An input queued behind the one sent at its `A` then goes out early, as more of the same block.
+  The other mistake never sends it.
+- That a child sends no `B` is known only after its first prompt. An unfinished input sent from the queue
+  at that prompt still waits until `C-c`, as does one in a shell that sends none inside one that does.
 - An input entered between a prompt's two start marks, while a slow prompt is drawn, has its block ended by
   the second, which its echo put a row lower. The block has only the echo, and the output goes to one with
   no input. Waiting for the `B` wherever the child has sent one would avoid it, but would hang the REPL

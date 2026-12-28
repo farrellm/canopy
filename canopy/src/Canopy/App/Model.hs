@@ -23,6 +23,7 @@ module Canopy.App.Model
     PromptInfo (..),
     Submission (..),
     Progress (..),
+    PromptEnd (..),
     Queued (..),
     InputFocus (..),
     Echo (..),
@@ -100,11 +101,26 @@ data Submission = Submission
     -- | whether a primary prompt ends it wherever it is drawn, even from a
     -- child that marks its output and has not marked this one's: it was blank
     -- or interrupted, for which a shell may send neither @C@ nor @D@
-    anyPrompt :: Bool
+    anyPrompt :: Bool,
+    -- | whether a queued C-d went out after it, at its continuation prompt.
+    -- The child's next prompt of either kind answers that, wherever it is
+    -- drawn, and what is queued behind the C-d waits for it
+    endSent :: Bool
   }
   deriving stock (Eq, Show)
 
 makeFieldLabelsNoPrefix ''Submission
+
+-- | What is known of whether the child marks a primary prompt's end (@B@),
+-- which not every shell integration does (§7.3).
+data PromptEnd
+  = -- | no prompt of its has ended yet
+    NotKnown
+  | -- | it has marked one
+    Marked
+  | -- | it went on from a prompt with none marked, and has marked none since
+    Omitted
+  deriving stock (Eq, Show)
 
 -- | What waits for the child's next prompt.
 data Queued
@@ -172,9 +188,11 @@ data Model = Model
     -- start (@A@) and not its end (@B@). A shell may mark the start again,
     -- and the later lines as it does a continuation prompt (§7.3)
     drawing :: Bool,
-    -- | whether the child has ever marked a primary prompt's end (@B@), so
-    -- that a start before the end is the same prompt's on any row (§7.3)
-    marksPromptEnd :: Bool,
+    -- | whether the child marks a primary prompt's end (@B@). If it does, a
+    -- start before the end is the same prompt's on any row; if it does not,
+    -- 'drawing' does not say that a continuation prompt is part of the
+    -- primary one (§7.3)
+    promptEnd :: PromptEnd,
     -- | at a primary prompt, the lines sent that the child had still to read
     -- when it came: only one of them can be continued there, or run with no
     -- mark of its own
@@ -210,7 +228,7 @@ initialModel s sz =
         termios = Nothing,
         marksOutput = False,
         drawing = False,
-        marksPromptEnd = False,
+        promptEnd = NotKnown,
         unreadAtPrompt = 0,
         scan = scanStart,
         unfed = "",

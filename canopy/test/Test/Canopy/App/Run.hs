@@ -114,6 +114,20 @@ tests =
               ]
               [keys "a" <> [enter] <> keys "# note" <> [enter] <> keys "b" <> [enter]]
           toList (blocks m.store) @?= [Block "a" "out" (Just Succeeded), Block "# note" "# note" (Just Unknown), Block "b" "more" (Just Succeeded)],
+      testCase "regression 131: a prompt on the alternate screen, left on by a killed program, is a new one" $ do
+        (m, _) <-
+          play
+            [ Write prompt,
+              Expect (Sent "a\n"),
+              Write ("a\r\n" <> outputStart <> "\ESC[?1049h" <> ended "137" <> prompt),
+              Expect (Sent "# note\n"),
+              Write ("# note\r\n" <> prompt),
+              Expect (Sent "b\n"),
+              Write ("b\r\n" <> outputStart <> ended "0" <> prompt)
+            ]
+            [keys "a" <> [enter] <> keys "# note" <> [enter] <> keys "b" <> [enter]]
+        m.queued @?= mempty
+        map (.status) (toList (blocks m.store)) @?= [Just Failed, Just Unknown, Just Succeeded],
       testCase "regression 124: inputs typed before a prompt marked twice go out one at a time" $ do
         let twice = "\ESC]133;A;redraw=last\a\ESC]133;P;k=i\a$ \ESC]133;B\a"
             ran input out = Write (input <> "\r\n" <> outputStart <> out <> "\r\n" <> ended "0" <> twice)
@@ -153,6 +167,22 @@ tests =
             ]
             [keys "a" <> [enter] <> keys "b" <> [enter]]
         toList (blocks m.store) @?= [Block "a" "one" (Just Succeeded), Block "b" "two" (Just Succeeded)],
+      -- As kitty's bash integration does, which never marks a prompt's end.
+      testCase "regression 132: an unfinished input is continued by a child that never marks a prompt's end" $ do
+        let start = "\ESC]133;D;0\a\ESC]133;A\a$ "
+            more = "\ESC]133;A;k=s\a> "
+        (m, _) <-
+          play
+            [ Write start,
+              Expect (Sent "a\n"),
+              Write ("a\r\n" <> outputStart <> "one\r\n" <> start),
+              Expect (Sent "for\n"),
+              Write ("for\r\n" <> more),
+              Expect (Sent "done\n"),
+              Write ("done\r\n" <> outputStart <> "two\r\n" <> start)
+            ]
+            [keys "a" <> [enter] <> keys "for" <> [enter] <> keys "done" <> [enter]]
+        toList (blocks m.store) @?= [Block "a" "one" (Just Succeeded), Block "for\ndone" "two" (Just Succeeded)],
       testCase "regression 127: each line of an input has its output, from a child that marks only its prompts" $ do
         (m, _) <-
           play

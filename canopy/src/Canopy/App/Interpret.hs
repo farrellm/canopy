@@ -87,7 +87,7 @@ moveWatermark t = whenPrimary t () $ do
 -- ends at a mark, so after one this is where the mark is.
 place :: (State (Watermark s) :> es, Ghostty :> es) => Terminal s -> Eff es Place
 place t =
-  whenPrimary t NotBelow $
+  whenPrimary t Unplaced $
     get >>= \case
       Watermark Nothing -> pure Below
       Watermark (Just ref) -> do

@@ -177,6 +177,17 @@ tests =
         let (m2, _) = continue m1 [marks more]
         m2.child @?= Continuing (sent 2) {unread = 0}
         filter (== InterruptChild c0) (snd (continue m2 [ctrl 'c'])) @?= [InterruptChild c0],
+      testCase "regression 130: an input submitted where an earlier one has lines left is counted after them" $ do
+        let ran = [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]
+            more = [PromptStart SecondaryPrompt, InputStart]
+            (m, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nfor x\ndo y\ndone\nif z"), enter, marks (ran <> more)] <> typed ["later"])
+        m.child @?= Busy (sent 1) {unread = 4} TypeAhead
+        -- The next line's continuation prompt does not ask for more.
+        filter isSend (snd (continue m (typed ["last"] <> [marks more]))) @?= []
+        -- The last line of the first input is still known to be unfinished.
+        let (m1, _) = continue m [marks (more <> ran <> more)]
+        m1.child @?= Continuing (sent 2) {unread = 1}
+        filter (== InterruptChild c0) (snd (continue m1 [ctrl 'c'])) @?= [InterruptChild c0],
       testCase "regression 122: a primary prompt's later lines are not continuation prompts" $ do
         -- What bash and zsh send with Ghostty's shell integration.
         let twoLines = [marks [primary], marksAgain [primary], marks [PromptStart SecondaryPrompt, InputStart]]
@@ -189,6 +200,47 @@ tests =
         m1.queued @?= fromList [QueuedInput "c"]
         -- An input that is unfinished is still continued.
         (fst (continue m (typed ["if x:"] <> [marks lastLine]))).child @?= Continuing (sent 0) {unread = 0},
+      testCase "regression 132: an unfinished input is continued by a child that never marks a prompt's end" $ do
+        -- What kitty's shell integration sends: A, k=s, C and D, and no B.
+        let ran = marks [OutputStart "", CommandEnd (Just 0) "", primary]
+            more = marks [PromptStart SecondaryPrompt]
+            (m, _) = run (atPrompt <> typed ["a", "for", "done", "b"] <> [ran])
+        m.child @?= Busy (sent 1) TypeAhead
+        let (m1, cs1) = continue m [more]
+        filter isSend cs1 @?= [SendChild c0 "done\n"]
+        inputs m1 @?= ["a", "for\ndone"]
+        filter isSend (snd (continue m1 [ran])) @?= [SendChild c0 "b\n"]
+        -- Also where every input was queued before the first prompt.
+        let (_, cs2) = run ([Spawned (Right c0)] <> typed ["a", "for", "done"] <> [marks [primary], ran, more])
+        filter isSend cs2 @?= map (SendChild c0) ["a\n", "for\n", "done\n"]
+        -- And in an input of several lines, whose last C-c must reach.
+        let (m3, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nfor"), enter, ran, more])
+        m3.child @?= Continuing (sent 1) {unread = 0},
+      testCase "regression 133: an input queued after C-d waits for the prompt that answers it" $ do
+        let (m, cs) = run (atPrompt <> typed ["a", "if x"] <> [ctrl 'd'] <> typed ["later"] <> [marks (ran <> more)])
+            ran = [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]
+            more = [PromptStart SecondaryPrompt, InputStart]
+        filter isSend cs @?= map (SendChild c0) ["a\n", "if x\n", "\EOT"]
+        m.queued @?= fromList [QueuedInput "later"]
+        -- It ends the submission, with an error's marks or none, on any row.
+        for_ [marks [CommandEnd (Just 2) "", primary], marks [primary], marksAgain [primary]] $ \answer -> do
+          let (m1, cs1) = continue m [answer]
+          filter isSend cs1 @?= [SendChild c0 "later\n"]
+          inputs m1 @?= ["a", "if x", "later"]
+        -- A child that ignores it asks again, maybe on the same row.
+        for_ [marks more, marksAgain more] $ \answer -> do
+          let (m1, cs1) = continue m [answer]
+          filter isSend cs1 @?= [SendChild c0 "later\n"]
+          inputs m1 @?= ["a", "if x\nlater"]
+          m1.child @?= Busy (sent 1) TypeAhead
+        -- One that says nothing is interrupted.
+        let (m2, cs2) = continue m [ctrl 'c']
+        filter (== InterruptChild c0) cs2 @?= [InterruptChild c0]
+        m2.queued @?= mempty,
+      testCase "a queued C-d that is not sent holds nothing back" $ do
+        let noEnd = FromChild (TermiosChanged c0 cooked {endOfFile = Nothing})
+            (_, cs) = run (atPrompt <> [noEnd] <> typed ["if x"] <> typed ["y"] <> [ctrl 'd'] <> typed ["z"] <> [marks [PromptStart SecondaryPrompt], marks [PromptStart SecondaryPrompt]])
+        filter isSend cs @?= map (SendChild c0) ["if x\n", "y\n", "z\n"],
       testCase "output is fed a mark at a time, the rest after each report" $ do
         let (m, cs) = run [Spawned (Right c0), FromChild (Output c0 "x\ESC]133;D\aclear")]
         cs @?= [FeedTerminal c0 "x\ESC]133;D\a"]
@@ -291,7 +343,7 @@ tests =
     -- Each input typed and entered.
     typed = concatMap (\t -> keys t <> [enter])
     -- A submission of one line, of the block with this number.
-    sent b = Submission {childId = c0, block = BlockId b, progress = Sent, unread = 1, anyPrompt = False}
+    sent b = Submission {childId = c0, block = BlockId b, progress = Sent, unread = 1, anyPrompt = False, endSent = False}
     inputs m = map (.input) (toList (blocks m.store))
     statuses m = map (.status) (toList (blocks m.store))
 

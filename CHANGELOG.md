@@ -76,6 +76,16 @@ Written as changes land, not at release (DESIGN.md §2.9).
     was continued too, and a last line that marks no start has its block there (regression 128).
   - Nor is the output lost of a later line that the child exits in, where it does not mark its start
     (regression 129).
+  - An input submitted at a continuation prompt, while the child has lines of an earlier one to read, no
+    longer makes it forget them: the next input went out early, as more of the same one, and C-c did not
+    reach a last line that was unfinished (regression 130).
+  - A comment or a syntax error no longer leaves the child busy, and later inputs unsent, after a program
+    killed on the alternate screen left it on (regression 131).
+  - An unfinished input sent from the queue no longer hangs a child that never marks a prompt's end, as
+    kitty's shell integration does not: its continuation prompt was taken for part of the primary one
+    (regression 132).
+  - An input queued after C-d is no longer sent with it at a continuation prompt, and recorded as more of
+    the input that the C-d ended: it waits for the child's next prompt (regression 133).
 - The child's arguments and environment are bytes (M3.5, DESIGN.md §6.3): `Launch` holds them as
   `ByteString`, and `Canopy.Cli` reads both raw. A byte that is not UTF-8 reached the child as
   U+FFFD; it now reaches it unchanged (regression 118).
