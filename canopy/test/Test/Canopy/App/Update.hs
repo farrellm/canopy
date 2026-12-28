@@ -10,6 +10,7 @@ module Test.Canopy.App.Update
     keys,
     enter,
     ctrl,
+    pasted,
   )
 where
 
@@ -48,7 +49,7 @@ tests =
         cs @?= [FeedTerminal c0 "\ESC]133;A\a"]
         m.child @?= Starting (Started c0)
         let (m', _) = continue m [Fed c0 Below [promptStart]]
-        m'.child @?= Ready (PromptInfo c0),
+        m'.child @?= ready,
       testCase "Enter at a prompt sends the input and the child is busy" $ do
         let (m, cs) = run (atPrompt <> keys "1+1" <> [enter])
         filter isSend cs @?= [SendChild c0 "1+1\n"]
@@ -56,7 +57,7 @@ tests =
         m.child @?= Busy (sent 0) TypeAhead
         inputs m @?= ["1+1"]
         let (m', _) = continue m [Fed c0 Below [promptStart]]
-        m'.child @?= Ready (PromptInfo c0),
+        m'.child @?= ready,
       testCase "an input submitted while the child is busy waits for its prompt" $ do
         let (m, cs) = run (atPrompt <> keys "a" <> [enter] <> keys "b" <> [enter])
         filter isSend cs @?= [SendChild c0 "a\n"]
@@ -86,7 +87,7 @@ tests =
         statuses m2 @?= [Just Succeeded]
         let (m3, cs3) = continue m2 [Captured (BlockId 0) "out" Nothing, marks [primary]]
         cs3 @?= [MoveWatermark]
-        m3.child @?= Ready (PromptInfo c0)
+        m3.child @?= ready
         map (.content) (toList (blocks m3.store)) @?= ["out"],
       testCase "a block's status is what the child said" $ do
         let ends code err = statuses (fst (run (atPrompt <> keys "a" <> [enter, marks [OutputStart "", CommandEnd code err]])))
@@ -105,16 +106,16 @@ tests =
         let (_, cs') = started (atPrompt <> keys "a" <> [enter, marks [OutputStart "", CommandEnd (Just 0) ""]])
         filter isCapture cs' @?= [CaptureOutput (BlockId 0) False],
       testCase "regression 119: a prompt drawn again does not send a queued input" $ do
-        let (m, cs) = run (atPrompt <> [marks [OutputStart "", CommandEnd (Just 0) "", primary]] <> typed ["a", "b", "c"])
+        let (m, cs) = run (atPrompt <> [marks ranTo] <> typed ["a", "b", "c"])
         filter isSend cs @?= [SendChild c0 "a\n"]
         let (m1, cs1) = continue m [marksAgain [primary, InputStart, primary, InputStart]]
         unmarked cs1 @?= []
-        let (m2, cs2) = continue m1 [marks [OutputStart "", CommandEnd (Just 0) "", primary], marksAgain [primary]]
+        let (m2, cs2) = continue m1 [marks ranTo, marksAgain [primary]]
         filter isSend cs2 @?= [SendChild c0 "b\n"]
         m2.queued @?= fromList [QueuedInput "c"],
       testCase "regression 123: a lower prompt is a new one, with no other mark" $ do
         -- What bash sends for a comment or a syntax error.
-        let (m, _) = run (atPrompt <> [marks [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]] <> typed ["# note", "b"])
+        let (m, _) = run (atPrompt <> [marks ran] <> typed ["# note", "b"])
             (m1, cs1) = continue m [marks [primary]]
         filter isSend cs1 @?= [SendChild c0 "b\n"]
         m1.child @?= Busy (sent 2) TypeAhead
@@ -129,20 +130,20 @@ tests =
         let (_, cs') = run ([Spawned (Right c0)] <> typed ["a", "b"] <> [marks [primary], marks [primary]])
         filter isSend cs' @?= [SendChild c0 "a\n", SendChild c0 "b\n"],
       testCase "a blank input's prompt needs no other mark" $ do
-        let (m, _) = run (atPrompt <> [marks [OutputStart "", CommandEnd (Just 0) "", primary]] <> typed [" ", "b"])
+        let (m, _) = run (atPrompt <> [marks ranTo] <> typed [" ", "b"])
         filter isSend (snd (continue m [marks [primary]])) @?= [SendChild c0 "b\n"],
       testCase "an interrupted input's prompt needs no other mark" $ do
-        let (m, _) = run (atPrompt <> [marks [OutputStart "", CommandEnd (Just 0) "", primary]] <> typed ["a"] <> [ctrl 'c'])
-        (fst (continue m [marks [primary]])).child @?= Ready (PromptInfo c0),
+        let (m, _) = run (atPrompt <> [marks ranTo] <> typed ["a"] <> [ctrl 'c'])
+        (fst (continue m [marks [primary]])).child @?= ready,
       testCase "regression 120: an unfinished input takes the next line at its continuation prompt" $ do
-        let (m, _) = run (atPrompt <> typed ["if x:"] <> [marks [PromptStart SecondaryPrompt, InputStart]])
+        let (m, _) = run (atPrompt <> typed ["if x:"] <> [marks more])
         m.child @?= Continuing (sent 0) {unread = 0}
         let (m1, cs1) = continue m (typed ["  y"])
         filter isSend cs1 @?= [SendChild c0 "  y\n"]
         m1.child @?= Busy (sent 0) TypeAhead
         inputs m1 @?= ["if x:\n  y"]
         let (m2, cs2) = continue m1 [marks [primary]]
-        m2.child @?= Ready (PromptInfo c0)
+        m2.child @?= ready
         filter isCapture cs2 @?= [CaptureOutput (BlockId 0) False],
       testCase "an input queued before a continuation prompt goes out at it" $ do
         let (_, cs) = run (atPrompt <> typed ["if x:", "  y"] <> [marks [PromptStart ContinuationPrompt]])
@@ -150,37 +151,30 @@ tests =
       testCase "regression 120: C-c at a continuation prompt interrupts the child" $ do
         let (m, cs) = run (atPrompt <> typed ["if x:"] <> [marks [PromptStart SecondaryPrompt], ctrl 'c'])
         filter (== InterruptChild c0) cs @?= [InterruptChild c0]
-        m.child @?= Busy (sent 0) {unread = 0, anyPrompt = True} TypeAhead
-        (fst (continue m [marks [primary]])).child @?= Ready (PromptInfo c0),
+        m.child @?= Busy (sent 0) {unread = 0, endedBy = AnyPrimary} TypeAhead
+        (fst (continue m [marks [primary]])).child @?= ready,
       testCase "continuation prompts for lines already sent ask for nothing" $ do
-        let input = HostInput (millis 1) (Paste "if x:\n  y\n  z")
-            (m, _) = run (atPrompt <> [input, enter] <> typed ["later"] <> [marks [PromptStart SecondaryPrompt, PromptStart SecondaryPrompt]])
+        let (m, _) = run (atPrompt <> pasted "if x:\n  y\n  z" <> typed ["later"] <> [marks [PromptStart SecondaryPrompt, PromptStart SecondaryPrompt]])
         m.child @?= Busy (sent 0) TypeAhead
         m.queued @?= fromList [QueuedInput "later"]
         filter isSend (snd (continue m [marks [PromptStart SecondaryPrompt]])) @?= [SendChild c0 "later\n"],
       testCase "a later line that is unfinished is continued, as a block of its own" $ do
-        let (m, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nif x:"), enter, marks [primary, InputStart, PromptStart SecondaryPrompt]])
+        let (m, _) = run (atPrompt <> pasted "a\nif x:" <> [marks [primary, InputStart, PromptStart SecondaryPrompt]])
         m.child @?= Continuing (sent 1) {unread = 0}
         -- And one after a later line that ran.
-        let (m', _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nb\nif x:"), enter, marks (ran <> ran <> [PromptStart SecondaryPrompt])])
-            ran = [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]
+        let (m', _) = run (atPrompt <> pasted "a\nb\nif x:" <> [marks (ran <> ran <> [PromptStart SecondaryPrompt])])
         m'.child @?= Continuing (sent 2) {unread = 0},
       testCase "regression 128: the last line of an input is continued after an earlier one was" $ do
-        let ran = [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]
-            more = [PromptStart SecondaryPrompt, InputStart]
-            (m, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nfor x\ndo y\ndone\nif z"), enter, marks (ran <> more)])
+        let (m, _) = run (atPrompt <> pasted "a\nfor x\ndo y\ndone\nif z" <> [marks (ran <> more)])
         m.child @?= Continuing (sent 1) {unread = 3}
         -- One drawn again follows no line.
         let (m1, _) = continue m [marksAgain more, marks (more <> ran)]
-        m1.child @?= Ready (PromptInfo c0)
-        m1.unreadAtPrompt @?= 1
+        m1.child @?= Ready (PromptInfo c0 1)
         let (m2, _) = continue m1 [marks more]
         m2.child @?= Continuing (sent 2) {unread = 0}
         filter (== InterruptChild c0) (snd (continue m2 [ctrl 'c'])) @?= [InterruptChild c0],
       testCase "regression 130: an input submitted where an earlier one has lines left is counted after them" $ do
-        let ran = [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]
-            more = [PromptStart SecondaryPrompt, InputStart]
-            (m, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nfor x\ndo y\ndone\nif z"), enter, marks (ran <> more)] <> typed ["later"])
+        let (m, _) = run (atPrompt <> pasted "a\nfor x\ndo y\ndone\nif z" <> [marks (ran <> more)] <> typed ["later"])
         m.child @?= Busy (sent 1) {unread = 4} TypeAhead
         -- The next line's continuation prompt does not ask for more.
         filter isSend (snd (continue m (typed ["last"] <> [marks more]))) @?= []
@@ -190,36 +184,33 @@ tests =
         filter (== InterruptChild c0) (snd (continue m1 [ctrl 'c'])) @?= [InterruptChild c0],
       testCase "regression 122: a primary prompt's later lines are not continuation prompts" $ do
         -- What bash and zsh send with Ghostty's shell integration.
-        let twoLines = [marks [primary], marksAgain [primary], marks [PromptStart SecondaryPrompt, InputStart]]
-            lastLine = [PromptStart SecondaryPrompt, InputStart]
-            (m, _) = run ([Spawned (Right c0)] <> twoLines <> [marks lastLine])
-        m.child @?= Ready (PromptInfo c0)
+        let twoLines = [marks [primary], marksAgain [primary], marks more]
+            (m, _) = run ([Spawned (Right c0)] <> twoLines <> [marks more])
+        m.child @?= ready
         inputs m @?= []
         let (m1, _) = continue m (typed ["a", "b", "c"] <> [marks [OutputStart "", CommandEnd (Just 0) ""]] <> twoLines)
         m1.child @?= Busy (sent 1) TypeAhead
         m1.queued @?= fromList [QueuedInput "c"]
         -- An input that is unfinished is still continued.
-        (fst (continue m (typed ["if x:"] <> [marks lastLine]))).child @?= Continuing (sent 0) {unread = 0},
+        (fst (continue m (typed ["if x:"] <> [marks more]))).child @?= Continuing (sent 0) {unread = 0},
       testCase "regression 132: an unfinished input is continued by a child that never marks a prompt's end" $ do
         -- What kitty's shell integration sends: A, k=s, C and D, and no B.
-        let ran = marks [OutputStart "", CommandEnd (Just 0) "", primary]
-            more = marks [PromptStart SecondaryPrompt]
-            (m, _) = run (atPrompt <> typed ["a", "for", "done", "b"] <> [ran])
+        let ranNoEnd = marks ranTo
+            moreNoEnd = marks [PromptStart SecondaryPrompt]
+            (m, _) = run (atPrompt <> typed ["a", "for", "done", "b"] <> [ranNoEnd])
         m.child @?= Busy (sent 1) TypeAhead
-        let (m1, cs1) = continue m [more]
+        let (m1, cs1) = continue m [moreNoEnd]
         filter isSend cs1 @?= [SendChild c0 "done\n"]
         inputs m1 @?= ["a", "for\ndone"]
-        filter isSend (snd (continue m1 [ran])) @?= [SendChild c0 "b\n"]
+        filter isSend (snd (continue m1 [ranNoEnd])) @?= [SendChild c0 "b\n"]
         -- Also where every input was queued before the first prompt.
-        let (_, cs2) = run ([Spawned (Right c0)] <> typed ["a", "for", "done"] <> [marks [primary], ran, more])
+        let (_, cs2) = run ([Spawned (Right c0)] <> typed ["a", "for", "done"] <> [marks [primary], ranNoEnd, moreNoEnd])
         filter isSend cs2 @?= map (SendChild c0) ["a\n", "for\n", "done\n"]
         -- And in an input of several lines, whose last C-c must reach.
-        let (m3, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nfor"), enter, ran, more])
+        let (m3, _) = run (atPrompt <> pasted "a\nfor" <> [ranNoEnd, moreNoEnd])
         m3.child @?= Continuing (sent 1) {unread = 0},
       testCase "regression 133: an input queued after C-d waits for the prompt that answers it" $ do
         let (m, cs) = run (atPrompt <> typed ["a", "if x"] <> [ctrl 'd'] <> typed ["later"] <> [marks (ran <> more)])
-            ran = [OutputStart "", CommandEnd (Just 0) "", primary, InputStart]
-            more = [PromptStart SecondaryPrompt, InputStart]
         filter isSend cs @?= map (SendChild c0) ["a\n", "if x\n", "\EOT"]
         m.queued @?= fromList [QueuedInput "later"]
         -- It ends the submission, with an error's marks or none, on any row.
@@ -257,15 +248,15 @@ tests =
         m.queued @?= mempty,
       testCase "regression 116: C-c interrupts a later line of an input of several" $ do
         -- The first line's prompt comes while the second is still to run.
-        let (m, _) = run (atPrompt <> [HostInput (millis 1) (Paste "a\nb"), enter, Fed c0 Below [promptStart, mark (OutputStart "")]])
+        let (m, _) = run (atPrompt <> pasted "a\nb" <> [Fed c0 Below [promptStart, mark (OutputStart "")]])
         m.child @?= Busy (sent 1) {progress = Running} TypeAhead
         let (m', cs) = continue m [ctrl 'c']
         cs @?= [InterruptChild c0]
-        (fst (continue m' [Fed c0 Below [promptStart]])).child @?= Ready (PromptInfo c0),
+        (fst (continue m' [Fed c0 Below [promptStart]])).child @?= ready,
       testCase "C-c at a prompt clears the input and leaves the child alone" $ do
         let (m, cs) = run (atPrompt <> keys "abc" <> [ctrl 'c'])
         assertBool "not interrupted" (InterruptChild c0 `notElem` cs)
-        m.child @?= Ready (PromptInfo c0),
+        m.child @?= ready,
       testCase "C-d on an empty input sends the child's end-of-file character" $ do
         let (_, cs) = run (atPrompt <> [FromChild (TermiosChanged c0 cooked), ctrl 'd'])
         unmarked cs @?= [SendChild c0 "\EOT"],
@@ -277,7 +268,7 @@ tests =
         let (m'', cs'') = continue m' [Fed c0 Below [promptStart]]
         filter isSend cs'' @?= [SendChild c0 "\EOT"]
         m''.queued @?= mempty
-        m''.child @?= Ready (PromptInfo c0),
+        m''.child @?= ready,
       testCase "C-d with nothing queued goes to a busy child at once" $ do
         let (_, cs) = run (atPrompt <> [FromChild (TermiosChanged c0 cooked)] <> keys "a" <> [enter, ctrl 'd'])
         filter isSend cs @?= [SendChild c0 "a\n", SendChild c0 "\EOT"],
@@ -317,7 +308,7 @@ tests =
       testCase "an old child's events are dropped" $ do
         let (m, cs) = run (atPrompt <> [FromChild (Output (ChildId 7) "x"), FromChild (Ended (ChildId 7) Nothing)])
         unmarked cs @?= []
-        m.child @?= Ready (PromptInfo c0),
+        m.child @?= ready,
       testCase "the host going away ends the session" $
         assertBool "done" (fst (run [HostGone])).done
     ]
@@ -335,7 +326,13 @@ tests =
     isCapture = \case
       CaptureOutput _ _ -> True
       _ -> False
+    ready = Ready (PromptInfo c0 0)
     primary = PromptStart PrimaryPrompt
+    -- The marks of a command that ran, up to the next prompt, and to its end.
+    ranTo = [OutputStart "", CommandEnd (Just 0) "", primary]
+    ran = ranTo <> [InputStart]
+    -- A continuation prompt's.
+    more = [PromptStart SecondaryPrompt, InputStart]
     mark s = SemanticPrompt (PromptMark s (Point 0 0))
     marks = Fed c0 Below . map mark
     -- Marks no lower than the watermark: a prompt drawn where it was.
@@ -343,7 +340,7 @@ tests =
     -- Each input typed and entered.
     typed = concatMap (\t -> keys t <> [enter])
     -- A submission of one line, of the block with this number.
-    sent b = Submission {childId = c0, block = BlockId b, progress = Sent, unread = 1, anyPrompt = False, endSent = False}
+    sent b = Submission {childId = c0, block = BlockId b, progress = Sent, unread = 1, endedBy = NewPrompt}
     inputs m = map (.input) (toList (blocks m.store))
     statuses m = map (.status) (toList (blocks m.store))
 
@@ -378,6 +375,10 @@ keys = map (HostInput (millis 1) . Key . keyEvent . key . Char) . toString
 -- | Enter pressed.
 enter :: Event
 enter = HostInput (millis 2) (Key (keyEvent (key Enter)))
+
+-- | A text pasted at once, and entered.
+pasted :: Text -> [Event]
+pasted t = [HostInput (millis 1) (Paste t), enter]
 
 -- | A character pressed with Ctrl.
 ctrl :: Char -> Event

@@ -21,7 +21,8 @@ data Place
     Below
   | -- | on the watermark's row or above it
     NotBelow
-  | -- | on the alternate screen, where there is no watermark to compare with
+  | -- | on the alternate screen, where there is no watermark to compare with,
+    -- or not looked up
     Unplaced
   deriving stock (Eq, Show)
 
@@ -41,7 +42,8 @@ data Event
     FromChild ChildEvent
   | -- | What the child's terminal reported as it took the child's output
     -- or a resize (§4.5): replies to the child's queries, prompt marks and
-    -- the rest, in order; and where that left the child's cursor.
+    -- the rest, in order; and where that left the child's cursor, which is
+    -- looked up only if there is a prompt mark, and is otherwise 'Unplaced'.
     Fed ChildId Place [TerminalEvent]
   | -- | The output captured for a block, as VT, and as plain text if
     -- 'Canopy.App.Command.CaptureOutput' asked for it (§7.3).

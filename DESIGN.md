@@ -2468,8 +2468,8 @@ new. Neither does not say that it is old: bash sends neither for a comment or a 
 that marks only `A` and `B` may run inside a shell that marks all four (regression 123). So the row
 decides then. A prompt is redrawn where it was, and a new one is below the input's row, which is the
 commit watermark's (below). A mark's own row is the active area's, which scrolls, so
-`Canopy.App.Interpret` compares the cursor with the watermark after each slice, and `Fed` carries the
-answer to the core. A prompt redrawn lower down (zsh does so after a background job's notice) is taken as
+`Canopy.App.Interpret` compares the cursor with the watermark after each slice that has a mark, and `Fed`
+carries the answer to the core. A prompt redrawn lower down (zsh does so after a background job's notice) is taken as
 new, and a queued input goes out early: that is type-ahead to the shell, where the other mistake never
 sends it. For the same reason an `A` on the alternate screen, which a killed program can leave on and where
 the row says nothing, is a new prompt's (regression 131). A blank input and an interrupted one end at any `A`. So does any submission to a child that

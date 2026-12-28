@@ -21,16 +21,15 @@ tests =
         chosen [["pyproject.toml"]] @?= Just (python.name, ("python3", []))
         chosen [["cabal", "my-pyproject.toml"], []] @?= Nothing,
       testCase "regression 121: a home directory with a .cabal in it is not a cabal project" $ do
-        let chosen = fmap ((.name) . fst) . forProject [python, ghci]
-        chosen [["src"], [".cabal", ".bashrc"]] @?= Nothing
-        chosen [[".cabal", "x.cabal"]] @?= Just ghci.name,
+        project [["src"], [".cabal", ".bashrc"]] @?= Nothing
+        project [[".cabal", "x.cabal"]] @?= Just ghci.name,
       testCase "the nearest directory decides, then the first profile" $ do
-        let chosen = fmap ((.name) . fst) . forProject [python, ghci]
-        chosen [["src"], ["x.cabal"], ["pyproject.toml"]] @?= Just ghci.name
-        chosen [["x.cabal", "pyproject.toml"]] @?= Just python.name,
+        project [["src"], ["x.cabal"], ["pyproject.toml"]] @?= Just ghci.name
+        project [["x.cabal", "pyproject.toml"]] @?= Just python.name,
       testCase "a profile with no command of its own is not a project's" $
         fmap ((.name) . fst) (forProject [python {command = Nothing}, ghci] [["pyproject.toml"], ["x.cabal"]]) @?= Just ghci.name
     ]
   where
+    project = fmap ((.name) . fst) . forProject [python, ghci]
     python = generic {name = ProfileName "python", detect = [RunsProgram "python", HasFile "pyproject.toml"], command = Just ("python3", [])}
     ghci = generic {name = ProfileName "ghci", detect = [RunsProgram "ghci", HasFile "*.cabal"], command = Just ("cabal", ["repl"])}

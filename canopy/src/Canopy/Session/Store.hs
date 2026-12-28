@@ -1,3 +1,5 @@
+{-# LANGUAGE StrictData #-}
+
 -- | The session's blocks, in the order they started: the transcript
 -- (DESIGN.md §7.3, D23). It grows with the session. An operation on a block
 -- the store does not have changes nothing.
@@ -6,7 +8,6 @@ module Canopy.Session.Store
     noBlocks,
 
     -- * Reading
-    block,
     blocks,
 
     -- * Recording
@@ -29,10 +30,6 @@ newtype Store = Store (Seq Block)
 noBlocks :: Store
 noBlocks = Store mempty
 
--- | A block, by its name.
-block :: BlockId -> Store -> Maybe Block
-block (BlockId i) (Store bs) = Seq.lookup i bs
-
 -- | Every block, oldest first.
 blocks :: Store -> Seq Block
 blocks (Store bs) = bs
@@ -49,9 +46,10 @@ continue b t = adjust b (#input %~ (<> "\n" <> t))
 append :: BlockId -> ByteString -> Store -> Store
 append b bs = adjust b (#content %~ (<> bs))
 
--- | Say how a block ended.
+-- | Say how a block ended. The status is forced: one a recogniser is still to
+-- work out would keep the whole plain text it reads.
 finish :: BlockId -> BlockStatus -> Store -> Store
-finish b st = adjust b (#status ?~ st)
+finish b !st = adjust b (#status ?~ st)
 
 adjust :: BlockId -> (Block -> Block) -> Store -> Store
 adjust (BlockId i) f (Store bs) = Store (Seq.adjust' f i bs)

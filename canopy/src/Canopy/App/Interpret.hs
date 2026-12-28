@@ -21,6 +21,7 @@ import Data.Ord (clamp)
 import Effectful (Eff, (:>))
 import Effectful.State.Static.Local (State, evalState, get, put)
 import Ghostty.Effectful (Ghostty)
+import Ghostty.Effectful.Event (TerminalEvent (..))
 import Ghostty.Effectful.Format (Format (..), FormatOptions (..), Range (..), formatOptions, formatRange)
 import Ghostty.Effectful.Point (Coord (..), Point (..))
 import Ghostty.Effectful.Terminal (GridSize (..), Screen (..), Terminal, TerminalData (..), TrackedRef, extent, feed, getT, moveRef, noCellPixels, refPoint, track)
@@ -65,7 +66,11 @@ command t = \case
   AskCompletions rev b at -> one . EditorAnswer . Completed rev <$> completions rev b at
   AskHint rev b -> one . EditorAnswer . Hinted rev <$> suggestion rev b
   where
-    fed c tevs = (\p -> [Fed c p tevs]) <$> place t
+    -- Only a mark asks where the cursor is, and most output has none.
+    fed c tevs = (\p -> [Fed c p tevs]) <$> (if any isMark tevs then place t else pure Unplaced)
+    isMark = \case
+      SemanticPrompt _ -> True
+      _ -> False
 
 -- | The emulator's grid for a host of this size, if it has one: a size the
 -- terminal does not say is 0, which a grid cannot be.
@@ -84,16 +89,16 @@ moveWatermark t = whenPrimary t () $ do
     Watermark Nothing -> track t p >>= put . Watermark
 
 -- | Where the child's cursor is, against the watermark. A slice of output
--- ends at a mark, so after one this is where the mark is.
+-- ends at a mark, so after one this is where the mark is. A watermark that has
+-- scrolled out of the active area is above the cursor, which never leaves it.
 place :: (State (Watermark s) :> es, Ghostty :> es) => Terminal s -> Eff es Place
 place t =
   whenPrimary t Unplaced $
     get >>= \case
       Watermark Nothing -> pure Below
       Watermark (Just ref) -> do
-        top <- fromIntegral <$> getT t ScrollbackRows
-        y <- (top +) . fromIntegral <$> getT t CursorY
-        mark <- refPoint @'Grid ref
+        y <- fromIntegral <$> getT t CursorY
+        mark <- refPoint @'Active ref
         pure $ case mark of
           Just p | y <= p.row -> NotBelow
           _ -> Below

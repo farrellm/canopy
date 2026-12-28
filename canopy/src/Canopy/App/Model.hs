@@ -23,7 +23,7 @@ module Canopy.App.Model
     PromptInfo (..),
     Submission (..),
     Progress (..),
-    PromptEnd (..),
+    EndedBy (..),
     Queued (..),
     InputFocus (..),
     Echo (..),
@@ -35,7 +35,7 @@ import Canopy.App.Command (Command (..))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
 import Canopy.Profile (Profile)
 import Canopy.Session.Block (BlockId)
-import Canopy.Session.Frame (Scan, scanStart)
+import Canopy.Session.Frame (Marks, Scan, noMarks, scanStart)
 import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
 import Optics (makeFieldLabelsNoPrefix)
@@ -71,9 +71,12 @@ data StartupProgress
   deriving stock (Eq, Show)
 
 -- | The child at a prompt.
-newtype PromptInfo = PromptInfo
+data PromptInfo = PromptInfo
   { -- | the child
-    childId :: ChildId
+    childId :: ChildId,
+    -- | the lines sent that the child had still to read when the prompt came:
+    -- only one of them can be continued there, or run with no mark of its own
+    unreadAtPrompt :: Word
   }
   deriving stock (Eq, Show)
 
@@ -87,6 +90,21 @@ data Progress
     Finished
   deriving stock (Eq, Show)
 
+-- | Which prompt ends a submission that the child has marked no output of,
+-- from a child that marks its output. A prompt known to be a new one always
+-- does (§7.3).
+data EndedBy
+  = -- | only a new one
+    NewPrompt
+  | -- | a primary one, wherever it is drawn: the input was blank or
+    -- interrupted, for which a shell may send neither @C@ nor @D@
+    AnyPrimary
+  | -- | one of either kind, wherever it is drawn: a queued C-d went out after
+    -- the input, at its continuation prompt. The child's next prompt answers
+    -- that, and what is queued behind the C-d waits for it
+    AnyPrompt
+  deriving stock (Eq, Show)
+
 -- | An input sent to the child, which it is running.
 data Submission = Submission
   { -- | the child
@@ -98,29 +116,12 @@ data Submission = Submission
     -- | the lines sent that no continuation prompt has followed yet. The
     -- child asks for more only at the prompt after the last
     unread :: Word,
-    -- | whether a primary prompt ends it wherever it is drawn, even from a
-    -- child that marks its output and has not marked this one's: it was blank
-    -- or interrupted, for which a shell may send neither @C@ nor @D@
-    anyPrompt :: Bool,
-    -- | whether a queued C-d went out after it, at its continuation prompt.
-    -- The child's next prompt of either kind answers that, wherever it is
-    -- drawn, and what is queued behind the C-d waits for it
-    endSent :: Bool
+    -- | which prompt ends it with no other mark
+    endedBy :: EndedBy
   }
   deriving stock (Eq, Show)
 
 makeFieldLabelsNoPrefix ''Submission
-
--- | What is known of whether the child marks a primary prompt's end (@B@),
--- which not every shell integration does (§7.3).
-data PromptEnd
-  = -- | no prompt of its has ended yet
-    NotKnown
-  | -- | it has marked one
-    Marked
-  | -- | it went on from a prompt with none marked, and has marked none since
-    Omitted
-  deriving stock (Eq, Show)
 
 -- | What waits for the child's next prompt.
 data Queued
@@ -180,23 +181,8 @@ data Model = Model
     child :: ChildState,
     -- | its terminal's settings, once it has reported them
     termios :: Maybe Termios,
-    -- | whether the child has ever marked its output's start or end (@C@,
-    -- @D@), so that a prompt without either, no lower than the last, is one
-    -- it drew again (§7.3)
-    marksOutput :: Bool,
-    -- | whether the child is drawing a primary prompt: it has marked its
-    -- start (@A@) and not its end (@B@). A shell may mark the start again,
-    -- and the later lines as it does a continuation prompt (§7.3)
-    drawing :: Bool,
-    -- | whether the child marks a primary prompt's end (@B@). If it does, a
-    -- start before the end is the same prompt's on any row; if it does not,
-    -- 'drawing' does not say that a continuation prompt is part of the
-    -- primary one (§7.3)
-    promptEnd :: PromptEnd,
-    -- | at a primary prompt, the lines sent that the child had still to read
-    -- when it came: only one of them can be continued there, or run with no
-    -- mark of its own
-    unreadAtPrompt :: Word,
+    -- | what its marks have said of how it draws its prompts (§7.3)
+    marks :: Marks,
     -- | where the child's output so far leaves the search for marks
     scan :: Scan,
     -- | output the child wrote after the slice its terminal was last fed
@@ -226,10 +212,7 @@ initialModel s sz =
       { settings = s,
         child = Starting Spawning,
         termios = Nothing,
-        marksOutput = False,
-        drawing = False,
-        promptEnd = NotKnown,
-        unreadAtPrompt = 0,
+        marks = noMarks,
         scan = scanStart,
         unfed = "",
         store = Store.noBlocks,
