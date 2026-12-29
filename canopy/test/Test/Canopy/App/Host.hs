@@ -12,7 +12,8 @@ import Control.Exception (ArithException (..), throwIO, try)
 import Data.ByteString qualified as BS
 import Effectful (Eff, IOE, UnliftStrategy (..), runEff, withEffToIO)
 import System.Timeout (timeout)
-import Tendril.Term.Input (Size (..))
+import Tendril.Editor (millis)
+import Tendril.Term.Input (InputEvent (..), Size (..))
 import Tendril.Term.Output (Reflow (..), Sync (..))
 import Tendril.Term.Screen (Display (..), newScreen)
 import Tendril.Text.Width (WidthMode (..))
@@ -58,6 +59,20 @@ tests =
           liftIO (stuck @?= Nothing)
           nextEvents True
         r @?= Just FrameDue,
+      -- Regression 147 (DESIGN.md §12.2): the size is asked of the screen, which
+      -- was locked until the host took the frame.
+      testCase "regression 147: a new size is told while a host takes nothing" $ do
+        gate <- newEmptyMVar
+        writing <- newEmptyMVar
+        r <- onHost (\_ -> tryPutMVar writing () >> True <$ readMVar gate) $ \q -> do
+          commitOutput (piece "a")
+          draw Nothing
+          liftIO (takeMVar writing)
+          liftIO (atomically (traverse_ (writeTBQueue q) [HostInput (millis 0) (Resize (Size 90 24 0 0)), HostGone]))
+          told <- withEffToIO SeqUnlift (\run -> timeout 1_000_000 (run (nextEvents True)))
+          liftIO (putMVar gate ())
+          pure told
+        r @?= Just (Just (Events [HostGone, HostResized (Size 80 24 0 0)])),
       testCase "what fails in drawing is the loop's to throw" $ do
         r <- try . onHost (\_ -> throwIO Overflow) $ \_ -> do
           commitOutput (piece "a")

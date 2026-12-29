@@ -1730,7 +1730,8 @@ modes and three threads last as long as `runLineEditor`'s body, not one input:
   thread is `Tendril.Term.Tty`'s `listen`; it is given how to write and how to read the size, so a test
   plays a host that refuses writes. `enqueue` leaves documents, or output already in VT, to be printed by the
   next draw, in one write with it (M3.6). Such output is written as it is (`Verbatim`), so its caller vouches
-  that it holds only text, styles, links and line breaks. Both open the terminal with `Tendril.Term.Session`'s `withScreen` (raw
+  that it holds only text, styles, links and line breaks. The host's size is not behind the lock, which is
+  held while a draw is written, so asking for it never waits for the host (regression 147). Both open the terminal with `Tendril.Term.Session`'s `withScreen` (raw
   mode, the probe, its modes, and the redraw after a stop). A write refused while the program is stopped leaves the region with
   nothing drawn and the documents it would have printed waiting for the next draw (regression 135), as
   does one that fails, unless the terminal is gone for good (`Tty`'s `hungUp`: `EIO` or `EPIPE`), when no

@@ -62,6 +62,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A prompt that holds the end-of-command mark, drawn again, no longer ends the block of the input just sent
     and sends the next one early (regression 144).
   - A wide character that wraps between two captured pieces of a block is in it once (regression 145).
+  - A resize while the host takes no bytes no longer holds the loop, and `C-c`, until it does (regression 147).
 - Profiles, framing and blocks (M3.5, DESIGN.md §6.4, §7.1, §7.3, D51): `Canopy.Profile` (what selects a
   profile, what it starts, how it reads a block's status) and the generic one;
   `Canopy.Session.Block` and `.Store`, a session's blocks, each with its input, its output captured
@@ -320,6 +321,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
     which canopy's child was told as 0 (regression 140).
   - A commit to a terminal that is gone (`EIO`, `EPIPE`) is dropped, where each was kept and laid out again
     by every later one, so a program that outlived its terminal grew without bound (regression 141).
+  - `hostSize` and `resize` do not wait for a draw that is being written (regression 147).
 - `scripts/gen-unicode-tables.py` writes `Tendril.Text.Unicode.Tables` from the UCD at 18.0.0,
   libghostty-vt 1.0.0's version (its uucode's copies are byte-identical to unicode.org's, whose sums
   the script pins): each code point's `Grapheme_Cluster_Break`, `Indic_Conjunct_Break`,
