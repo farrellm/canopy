@@ -2,6 +2,7 @@ module Main (main) where
 
 import Test.Canopy qualified
 import Test.Canopy.App.Host qualified
+import Test.Canopy.App.Interpret qualified
 import Test.Canopy.App.Run qualified
 import Test.Canopy.App.Screen qualified
 import Test.Canopy.App.Session qualified
@@ -23,6 +24,7 @@ main =
       [ Test.Canopy.tests,
         Test.Canopy.App.Update.tests,
         Test.Canopy.App.Host.tests,
+        Test.Canopy.App.Interpret.tests,
         Test.Canopy.App.Run.tests,
         Test.Canopy.App.Screen.tests,
         Test.Canopy.App.Session.tests,

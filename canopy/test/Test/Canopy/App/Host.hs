@@ -6,8 +6,6 @@ module Test.Canopy.App.Host (tests) where
 import Canopy.App.Event (Event (..), joinOutput)
 import Canopy.App.Host
 import Canopy.Child.Model (ChildEvent (..), ChildId (..))
-import Canopy.Session.Block (Piece (..))
-import Canopy.Session.Line (addPiece, endLine, lineLimit, noLine)
 import Control.Concurrent.STM (TBQueue, newTBQueueIO, writeTBQueue)
 import Control.Exception (ArithException (..), throwIO, try)
 import Data.ByteString qualified as BS
@@ -36,10 +34,10 @@ tests =
         sent <- newIORef []
         let send bs = readMVar gate >> modifyIORef' sent (bs :) >> pure True
         seen <- onHost send $ \q -> do
-          commitOutput (piece "one")
+          commitOutput "one"
           draw Nothing
           -- The first frame is stuck in the host now, or soon.
-          commitOutput (piece "two")
+          commitOutput "two"
           liftIO (atomically (writeTBQueue q HostGone))
           r <- nextEvents True
           liftIO (putMVar gate ())
@@ -52,9 +50,9 @@ tests =
       testCase "output waits for a host that takes nothing once much of it does" $ do
         gate <- newEmptyMVar
         r <- onHost (\_ -> True <$ readMVar gate) $ \q -> do
-          commitOutput (piece "a")
+          commitOutput "a"
           draw Nothing
-          commitOutput (piece (BS.replicate 5_000_000 0x61))
+          commitOutput (BS.replicate 5_000_000 0x61)
           liftIO (atomically (writeTBQueue q HostGone))
           -- The event has come, and is not taken while the host is stuck.
           stuck <- withEffTimeout 50_000 (nextEvents True)
@@ -68,7 +66,7 @@ tests =
         gate <- newEmptyMVar
         writing <- newEmptyMVar
         r <- onHost (\_ -> tryPutMVar writing () >> True <$ readMVar gate) $ \q -> do
-          commitOutput (piece "a")
+          commitOutput "a"
           draw Nothing
           liftIO (takeMVar writing)
           liftIO (atomically (traverse_ (writeTBQueue q) [HostInput (millis 0) (Resize (Size 90 24 0 0)), HostGone]))
@@ -76,50 +74,14 @@ tests =
           liftIO (putMVar gate ())
           pure told
         r @?= Just (Just (Events [HostGone, HostResized testSize])),
-      testCase "the start of a line is held until its end, or nothing will continue it" $ do
-        let part vt = Piece {vt, wraps = True, continues = True}
-            -- What is on the host after a frame.
-            sentBy act = do
-              sent <- newIORef []
-              r <- onHost (\bs -> True <$ modifyIORef' sent (bs :)) $ \_ -> act >> draw Nothing
-              r @?= Just ()
-              BS.concat . reverse <$> readIORef sent
-            shows' out t = assertBool (show out) (t `BS.isInfixOf` out)
-        held <- sentBy (commitOutput (part "one") >> commit [])
-        assertBool (show held) (not ("one" `BS.isInfixOf` held))
-        joined <- sentBy (traverse_ commitOutput [part "one", part "two", (part "three") {wraps = False}])
-        shows' joined "onetwothree"
-        released <- sentBy (commitOutput (part "four") >> finishLine >> commitOutput (piece "five"))
-        traverse_ (shows' released) ["four", "five"]
-        assertBool (show released) (not ("fourfive" `BS.isInfixOf` released)),
-      testCase "the start of a line is no reason to wait for a frame" $ do
-        gate <- newEmptyMVar
-        r <- onHost (\_ -> True <$ readMVar gate) $ \q -> do
-          commitOutput (piece "a")
-          draw Nothing
-          -- Under a line's limit, and with what waits over the output's.
-          commitOutput (piece (BS.replicate 4_000_000 0x61))
-          commitOutput Piece {vt = BS.replicate 1_000_000 0x62, wraps = True, continues = False}
-          liftIO (atomically (writeTBQueue q HostGone))
-          told <- withEffTimeout 1_000_000 (nextEvents True)
-          liftIO (putMVar gate ())
-          pure told
-        r @?= Just (Just (Events [HostGone])),
-      testCase "a line over the limit is broken there only" $ do
-        let part n = Piece {vt = BS.replicate n 0x78, wraps = True, continues = True}
-            go (out, h) p = let (now', h') = addPiece p h in (out <> map BS.length now', h')
-            (printed, left) = foldl' go ([], noLine) (replicate 70 (part 16384))
-        (printed, BS.length <$> endLine left) @?= ([lineLimit], Just (6 * 16384)),
       testCase "what fails in drawing is the loop's to throw" $ do
         r <- try . onHost (\_ -> throwIO Overflow) $ \_ -> do
-          commitOutput (piece "a")
+          commitOutput "a"
           draw Nothing
           nextEvents False
         -- The screen itself sees to an 'IOException' (D50).
         r @?= Left Overflow
     ]
-  where
-    piece vt = Piece {vt, wraps = False, continues = False}
 
 -- | Run on a host whose terminal takes bytes with this action, unless it takes
 -- five seconds.

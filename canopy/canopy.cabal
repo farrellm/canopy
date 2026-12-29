@@ -135,6 +135,7 @@ test-suite canopy-test
   other-modules:
     Test.Canopy
     Test.Canopy.App.Host
+    Test.Canopy.App.Interpret
     Test.Canopy.App.Run
     Test.Canopy.App.Screen
     Test.Canopy.App.Session

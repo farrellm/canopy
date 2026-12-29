@@ -2111,7 +2111,7 @@ names, fallbacks from `function.builtin` to `function`) is the application's.
 | :--- | :--- | :--- |
 | C0 | `Canopy.Optics`, `Canopy.Units`, `Canopy.Config.Codec` | Shared vocabulary |
 | C1 engines | `Canopy.Child`, `Canopy.Child.Model`, `Canopy.Child.Pty`, `Canopy.Child.Process`, `Canopy.Ffi.Pty`; `Canopy.Syntax.GrammarStore`, `Canopy.Syntax.Grammars` (the known grammars' splices); `Canopy.Lsp.Transport`, `.Client`, `.Capabilities`; `Canopy.Watch` | Talk to the outside world; each also exposes a pure model module |
-| C2 domain | `Canopy.Profile`, `Canopy.Profile.Builtin.*`, `Canopy.Session.Frame`, `.Block`, `.Store` (the transcript: the blocks in order), `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
+| C2 domain | `Canopy.Profile`, `Canopy.Profile.Builtin.*`, `Canopy.Session.Frame`, `.Block`, `.Line`, `.Store` (the transcript: the blocks in order), `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
 | C3 app core | `Canopy.App.Model`, `.Event`, `.Command`, `.Update`, `.View` | The state machine and the view; pure (§2.6 rule 4) |
 | C4 shell | `Canopy.App.Run`, `Canopy.App.Interpret`, `Canopy.App.Host`, `Canopy.Cli`, `Main` | Wire effects, threads and interpreters. `Main` only calls into `Canopy.Cli`: lint trusts no `Main` (§2.6) |
 
@@ -2587,7 +2587,8 @@ keep a break the program never wrote, in what is copied from its scrollback and 
 - *Capture.* When the last row to scroll away was soft-wrapped, the capture is two pieces, cut after the last row
   that was not: the lines that are whole, and the start of the one that is not. Each is formatted by itself, so
   each starts and ends in the plain style. Both are stored at once, as any piece is.
-- *Commit.* The host holds back a piece whose last row was soft-wrapped. One that continues it is joined to it
+- *Commit.* `Canopy.App.Interpret` holds back a piece whose last row was soft-wrapped, beside the watermark, so
+  the host terminal is given whole lines only. One that continues it is joined to it
   with no line break, by the rule the store joins them by; the line is printed once a piece ends it.
 - *Release.* What is held is printed as it is, with a line break, when nothing will continue it: the watermark is
   put somewhere by a mark or an erase, once what is captured there is committed; something else is committed (a

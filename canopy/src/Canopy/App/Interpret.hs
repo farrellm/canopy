@@ -14,18 +14,20 @@ module Canopy.App.Interpret
 
     -- * Commands
     command,
+    releaseLine,
     gridSize,
   )
 where
 
 import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
-import Canopy.App.Host (Host, alarm, commit, commitOutput, finishLine)
+import Canopy.App.Host (Host, alarm, commit, commitOutput)
 import Canopy.App.View (ChildFrame, Showing (..), newChildFrame, noChildFrame)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
 import Canopy.Session.Block (Piece (..))
 import Canopy.Session.Frame (Erased (..), Slice (..))
+import Canopy.Session.Line (Unended, addPiece, endLine, noLine)
 import Data.ByteString qualified as BS
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (dropWhileEnd)
@@ -62,6 +64,9 @@ data ChildScreen s = ChildScreen
     -- once the watermark has moved to a mark, where they are printed or are
     -- no output
     held :: Maybe (Maybe Shown),
+    -- | the start of a line that has scrolled away in part, which the host is
+    -- not given until the line ends or nothing will continue it (D53)
+    unended :: Unended,
     -- | the active area's rows as last copied. A frame copies only the rows
     -- that changed (§12.2)
     copied :: IntMap (Vector Cell),
@@ -102,7 +107,7 @@ withChildScreen t act = do
   ref <- track t (Point @'Active 0 0)
   base <- getT t ColorPalette
   withRenderState t $ \rs ->
-    evalState ChildScreen {watermark = ref, placed = AtMark, held = Nothing, copied = mempty, basePalette = base} (act rs)
+    evalState ChildScreen {watermark = ref, placed = AtMark, held = Nothing, unended = noLine, copied = mempty, basePalette = base} (act rs)
 
 -- | Have the terminal's scrollback hold at least 20,000 rows of this many
 -- columns: a row takes 8 bytes a cell, and a little more. The limit is in bytes
@@ -131,14 +136,11 @@ command t = \case
     tevs <- feed t s.bytes
     traverse_ (startAgain t) s.erased
     fed c tevs
-  MoveWatermark -> [] <$ whenPrimary t () (moveWatermark t >> finishLine)
-  CaptureOutput b -> do
-    p <- captureRest t True
-    traverse_ commitOutput p >> finishLine
-    pure [Captured b p]
-  CommitLoose -> [] <$ (captureRest t False >>= traverse_ (\p -> unless (blank p) (commitOutput p)) >> finishLine)
-  CommitOutput p -> [] <$ commitOutput p
-  CommitDocs ds -> [] <$ commit ds
+  MoveWatermark -> [] <$ whenPrimary t () (moveWatermark t)
+  CaptureOutput b -> one . Captured b <$> commitRest t True (const True)
+  CommitLoose -> [] <$ commitRest t False (not . blank)
+  CommitOutput p -> [] <$ commitPiece t p
+  CommitDocs ds -> [] <$ unless (null ds) (releaseLine t >> commit ds)
   -- As long as Ghostty lets a program hold its screen.
   LimitHold n -> [] <$ alarm 1_000_000 (HoldExpired n)
   EndHold -> [] <$ (setT t (SetMode ModeSynchronizedOutput) False >> holding t False)
@@ -173,12 +175,14 @@ gridSize sz = GridSize <$> dim sz.columns <*> dim sz.rows
 -- | Put the watermark at the child's cursor. It is for the primary screen,
 -- which the caller has checked is active: a full-screen program's marks frame
 -- nothing.
-moveWatermark :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es ()
+moveWatermark :: (State (ChildScreen s) :> es, Host :> es, Ghostty :> es) => Terminal s -> Eff es ()
 moveWatermark t = cursorAt t >>= putWatermark t AtMark
 
 -- | Put the watermark at a cell of the active area. Rows that are held are
--- still to be drawn if the program only erased them (regression 146).
-putWatermark :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Placed -> Point 'Active -> Eff es ()
+-- still to be drawn if the program only erased them (regression 146). Unless
+-- it follows what scrolls away, nothing will continue a line whose start is
+-- held back.
+putWatermark :: (State (ChildScreen s) :> es, Host :> es, Ghostty :> es) => Terminal s -> Placed -> Point 'Active -> Eff es ()
 putWatermark t how p = do
   mark <- gets (.watermark)
   ref <- case mark of
@@ -189,6 +193,7 @@ putWatermark t how p = do
         AtMark -> Nothing
         Scrolling -> Just r
   update (\s -> s {watermark = ref, placed = how, held = (>>= still) <$> s.held})
+  unless (how == Scrolling) (releaseLine t)
 
 -- | The program has erased the screen, or what is below its cursor. If that
 -- has the watermark in it, it starts again from there, and so does the output
@@ -208,7 +213,7 @@ startAgain t how = whenPrimary t () $ do
       | Just w <- mark, (p.row, p.col) < (w.row, w.col) -> again BelowCursor p
       | otherwise -> pass
   where
-    again e p = putWatermark t (Erasing e) p >> finishLine
+    again e = putWatermark t (Erasing e)
 
 -- | Where the child's cursor is, against the watermark. A slice of output
 -- ends at a mark, so after one this is where the mark is.
@@ -258,7 +263,7 @@ update f = get >>= \s -> put $! f s
 -- If the last of them is a line's that goes on in the active area, that line's
 -- rows are a piece of their own, so that only they are held back from the host
 -- until the line ends (D53).
-captureScrolled :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es [Piece]
+captureScrolled :: (State (ChildScreen s) :> es, Host :> es, Ghostty :> es) => Terminal s -> Eff es [Piece]
 captureScrolled t = whenPrimary t [] $ do
   top <- fromIntegral <$> getT t ScrollbackRows
   start <- fromMaybe (Point 0 0) <$> watermarkAt @'Grid
@@ -297,15 +302,26 @@ captureScrolled t = whenPrimary t [] $ do
             Just True -> lineEnd first' (row - 1)
             _ -> pure (Just (row - 1))
 
--- | What the terminal holds from the watermark to its cursor, if anything,
--- and the watermark put at the cursor.
+-- | Capture the rest of the output, print it if it is to be, and put the
+-- watermark at the cursor; what was captured. In that order, since the rest
+-- may continue the line that is held back, which moving the watermark
+-- releases. So does this on the alternate screen, where it does not move.
+commitRest :: (State (ChildScreen s) :> es, Host :> es, Ghostty :> es) => Terminal s -> Bool -> (Piece -> Bool) -> Eff es (Maybe Piece)
+commitRest t above printed = do
+  found <- whenPrimary t Nothing (captureRest t above)
+  traverse_ (commitPiece t) (mfilter printed found)
+  whenPrimary t () (moveWatermark t)
+  found <$ releaseLine t
+
+-- | What the primary screen holds from the watermark to its cursor, if
+-- anything.
 --
 -- A program may end with its cursor above the watermark, having erased
 -- nothing. If asked, what is captured is then from the watermark to the last
 -- row that holds anything: what the program wrote above it is over the output
 -- of earlier blocks, which is printed and cannot be changed.
 captureRest :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Bool -> Eff es (Maybe Piece)
-captureRest t above = whenPrimary t Nothing $ do
+captureRest t above = do
   top <- fromIntegral <$> getT t ScrollbackRows
   x <- getT t CursorX
   y <- (top +) . fromIntegral <$> getT t CursorY
@@ -322,7 +338,7 @@ captureRest t above = whenPrimary t Nothing $ do
         | y > 0 = Just (Point (cols - 1) (y - 1))
         | otherwise = Nothing
       piece vt = Piece {vt, wraps = False, continues}
-  found <- case end of
+  case end of
     Just e | (start.row, start.col) <= (e.row, e.col) -> Just . piece <$> captureSpan t start e
     _
       | above && (y, x) < (start.row, start.col) -> do
@@ -330,8 +346,6 @@ captureRest t above = whenPrimary t Nothing $ do
           let kept = BS.dropWhileEnd (`BS.elem` "\r\n") vt
           pure (if BS.null kept then Nothing else Just (piece kept))
       | otherwise -> pure Nothing
-  moveWatermark t
-  pure found
 
 -- | A span of the terminal as VT, its soft wraps removed.
 captureSpan :: (Ghostty :> es) => Terminal s -> Point 'Grid -> Point 'Grid -> Eff es ByteString
@@ -358,6 +372,25 @@ captureShort t a b = go 0 (b.col - min 1 b.col)
 -- | How output is captured: every cell it wrote, its blank ones too.
 vtOptions :: FormatOptions
 vtOptions = (formatOptions Vt) {unwrap = True, trim = False}
+
+-- * Printing
+
+-- | Print captured output above the live region, but for the start of a line
+-- whose end is still to come, which is held back (§7.3, D53).
+commitPiece :: (State (ChildScreen s) :> es, Host :> es) => Terminal s -> Piece -> Eff es ()
+commitPiece t p = printing t (addPiece p)
+
+-- | Print the start of a line that is held back, if there is one: nothing
+-- will continue it.
+releaseLine :: (State (ChildScreen s) :> es, Host :> es) => Terminal s -> Eff es ()
+releaseLine t = printing t (\h -> (maybeToList (endLine h), noLine))
+
+-- | Print what this takes from the line that is held back, and keep the rest.
+printing :: forall s es. (State (ChildScreen s) :> es, Host :> es) => Terminal s -> (Unended -> ([ByteString], Unended)) -> Eff es ()
+printing _ f = do
+  (now, rest) <- gets @(ChildScreen s) (f . (.unended))
+  update @s (\s -> s {unended = rest})
+  traverse_ commitOutput now
 
 -- * Drawing
 
