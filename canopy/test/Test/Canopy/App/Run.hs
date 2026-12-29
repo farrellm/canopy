@@ -112,6 +112,25 @@ tests =
         for_ ["\ESC[H\ESC[2J", "\ESC[H\ESC[J", "\ESCc"] $ \clear -> do
           m <- output [outputStart <> BS.replicate 5000 0x78 <> clear <> "done\r\n" <> ended "0" <> prompt]
           map (BS.takeEnd 7) (contents m) @?= ["x\r\ndone"],
+      testCase "regression 150: a line that scrolls away in parts is printed whole, and whole lines before it at once" $ do
+        let long = BS.replicate 40000 0x78
+        (m, drawn) <- play (session [chunks 4096 (outputStart <> flood <> long <> "\r\nb\r\n" <> ended "0" <> prompt)]) [keys "a" <> [enter]]
+        contents m @?= [floodLines <> "\r\n" <> long <> "\r\nb"]
+        let out = [p | Printed p <- drawn]
+        BS.intercalate "\r\n" out @?= floodLines <> "\r\n" <> long <> "\r\nb"
+        [BS.length p | p <- out, "xx" `BS.isInfixOf` p, "line" `BS.isInfixOf` p] @?= [],
+      testCase "a line that nothing will continue is printed as it is, in order" $ do
+        let long = BS.replicate 5000 0x78
+            whole ds = BS.intercalate "|" [p | Printed p <- ds]
+        for_ ["\ESC[H\ESC[2J", "\ESC[H\ESC[J", "\ESCc"] $ \clear -> do
+          (_, drawn) <- play (session [[outputStart <> long <> clear <> "done\r\n" <> ended "0" <> prompt]]) [keys "a" <> [enter]]
+          let (xs, rest) = BS.span (== 0x78) (whole drawn)
+          rest @?= "|done"
+          assertBool "most of it had scrolled away" (BS.length xs > 2000)
+        -- The child ends in it.
+        (_, ended') <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> long), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
+        whole ended' @?= long
+        viaNonEmpty last ended' @?= Just (Live Nothing),
       testCase "a profile's recogniser reads the whole of a long block" $ do
         let recogniser out = if "line 1\r\n" `T.isPrefixOf` out && "line 40000" `T.isSuffixOf` out then Succeeded else Failed
         (m, _) <- playWith testSettings {profile = generic {recognise = Just recogniser}} (session [[outputStart <> flood <> "\ESC]133;D\a" <> prompt]]) [keys "a" <> [enter]]

@@ -14,7 +14,8 @@ import Canopy.App.Run (eventLoop)
 import Canopy.App.View (ChildFrame (..), rowLine)
 import Canopy.Child (Script (..), ScriptError, Sent (..), Step (..), runChildScripted)
 import Canopy.Child.Model (ChildEvent (..), ChildId (..))
-import Canopy.Session.Block (Block, Piece (..), content)
+import Canopy.Session.Block (Block, content)
+import Canopy.Session.Line (Unended, addPiece, endLine, noLine)
 import Canopy.Session.Store (blocks)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
@@ -41,7 +42,7 @@ import Test.Canopy.App.Update (enter, keys, testSettings)
 import Test.QuickCheck (Gen, Property, choose, counterexample, elements, forAll, forAllShrink, frequency, ioProperty, listOf, shrinkList, vectorOf, (===), (==>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsStringDiff)
-import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
 
 tests :: TestTree
@@ -100,6 +101,26 @@ tests =
         -- With a gap before the column, which the cursor moved over.
         gap <- blockOf [wrote (encodeUtf8 @Text ("12\ESC[40C\20363" <> T.replicate 7 "\r\nx" <> "\r\n"))]
         map content gap @?= [encodeUtf8 @Text ("12" <> T.replicate 17 " " <> "\20363" <> T.replicate 7 "\r\nx")],
+      -- Regression 150 (DESIGN.md §7.3, D53): the host kept a line break after
+      -- each part of the line that had scrolled away.
+      testCase "regression 150: a line that scrolls away in parts is one line on the host" $ do
+        let long = T.concat ["<" <> show i <> ">" | i <- [1 .. 300 :: Int]]
+            out = "\ESC[1m\ESC]8;;http://x\ESC\\before\r\n" <> encodeUtf8 (T.replace "<99>" "\20363" long)
+        for_ [7, 64, 5000] $ \size -> do
+          (_, frames) <- session ([wrote prompt, keys "a" <> [enter], wrote ("a\r\n" <> outputStart)] <> map wrote (chunks size out) <> [wrote ("\r\nafter\r\n" <> ended <> prompt)])
+          wide <- maybe (fail "no grid") pure (GridSize <$> extent 2000 <*> extent 8)
+          g <- grid
+          -- Widened, the host joins the rows that it wrapped itself.
+          shown <- terminal g $ \t -> do
+            setT t SetScrollbackMaxBytes Nothing
+            _ <- feed t "\ESC[?2027h"
+            _ <- feed t (BS.concat (reverse frames))
+            _ <- resize t wide noCellPixels
+            decodeUtf8 <$> format t (formatOptions Plain)
+          map T.stripEnd (take 4 (T.lines shown)) @?= ["> a", "before", T.replace "<99>" "\20363" long, "after"],
+      testCase "an unfinished line is shown as it is written" $ do
+        shown <- screens [wrote prompt, keys "a" <> [enter], wrote ("a\r\n" <> outputStart), wrote (BS.replicate 410 0x78 <> "end")]
+        assertBool (show shown) (maybe False ("xxxend\n" `T.isInfixOf`) (viaNonEmpty last shown)),
       -- §14.2's two checks on captured output.
       testProperty "a block's capture, on a fresh terminal, gives back its cells" (forAllShrink output (shrinkList (const [])) (roundtrips . BS.concat)),
       testProperty "a block is captured whole wherever its output is split" $
@@ -183,6 +204,7 @@ session bursts = do
       . runErrorNoCallStack @ScriptError
       . evalState @[Event] []
       . evalState @[[Event]] bursts
+      . evalState noLine
       . runChildScripted (\e -> modify @[Event] (<> [FromChild e])) [Runs [Expect (Sent (t <> "\n")) | t <- sentBy bursts]]
       . runGhostty
       $ withTerminal (terminalConfig g)
@@ -193,7 +215,7 @@ session bursts = do
     Left e -> assertFailure ("the script: " <> show e)
   (m,) <$> readIORef frames
   where
-    hostOn :: (State [Event] :> es, State [[Event]] :> es, IOE :> es) => Screen.Screen -> Eff (Host : es) a -> Eff es a
+    hostOn :: (State [Event] :> es, State [[Event]] :> es, State Unended :> es, IOE :> es) => Screen.Screen -> Eff (Host : es) a -> Eff es a
     hostOn screen = interpret $ \_ -> \case
       NextEvents True -> pure FrameDue
       NextEvents False ->
@@ -203,9 +225,14 @@ session bursts = do
             b : rest -> (Events b, rest)
           evs -> pure (Events evs)
       Draw d -> liftIO (Screen.draw screen d)
-      Commit ds -> liftIO (traverse_ (Screen.enqueue screen . Screen.Document) ds)
-      CommitOutput p -> liftIO (Screen.enqueue screen (Screen.Output p.vt))
+      Commit ds -> unless (null ds) (finish screen) >> liftIO (traverse_ (Screen.enqueue screen . Screen.Document) ds)
+      CommitOutput p -> state (addPiece p) >>= traverse_ (printed screen)
+      FinishLine -> finish screen
       Alarm _ _ -> pass
+    finish :: (State Unended :> es, IOE :> es) => Screen.Screen -> Eff es ()
+    finish screen = state ((,noLine) . endLine) >>= traverse_ (printed screen)
+    printed :: (IOE :> es) => Screen.Screen -> ByteString -> Eff es ()
+    printed screen = liftIO . Screen.enqueue screen . Screen.Output
 
 -- | The inputs that the bursts enter, which the script expects.
 sentBy :: [[Event]] -> [ByteString]

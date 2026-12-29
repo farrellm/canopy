@@ -2572,10 +2572,35 @@ input as well, until M3.8. If the watermark's cell is gone (a reset, or pruning)
 holds was written after it, and is captured. If the program erases the screen from above the watermark, the
 capture begins again where it does. If it only moves its cursor above the watermark, what the block is when it
 ends is from the watermark to the last row that holds anything: what it wrote over earlier blocks' rows is
-lost, since those are printed. That rule can take in what an earlier program left below the cursor, and a
+lost, since those are printed. The capture begins again at the screen's first row after `ED` 2, though that
+leaves the cursor where it was, so a program that does not home it has the blank rows above what it writes next
+in its block and on the host. That is accepted: they cannot be told from blank lines it wrote after a home, and
+few programs clear without one. The rule for a cursor above the watermark can take in what an earlier program left below the cursor, and a
 block that ends with its cursor among its own rows keeps those above it only. A few bytes can scroll many rows
 (`CSI S`, `REP`), more than the scrollback holds; what is left of them is captured. While the alternate screen is active,
 the watermark does not move and nothing is captured.
+
+**A line reaches the host whole** (D53). Each commit ends in a line break, since the live region below it
+starts on a row of its own, so a line that has scrolled away only in part cannot be committed yet: the host would
+keep a break the program never wrote, in what is copied from its scrollback and when it is widened. So:
+
+- *Capture.* When the last row to scroll away was soft-wrapped, the capture is two pieces, cut after the last row
+  that was not: the lines that are whole, and the start of the one that is not. Each is formatted by itself, so
+  each starts and ends in the plain style. Both are stored at once, as any piece is.
+- *Commit.* The host holds back a piece whose last row was soft-wrapped. One that continues it is joined to it
+  with no line break, by the rule the store joins them by; the line is printed once a piece ends it.
+- *Release.* What is held is printed as it is, with a line break, when nothing will continue it: the watermark is
+  put somewhere by a mark or an erase, once what is captured there is committed; something else is committed (a
+  document, or a piece that does not continue it); or the session ends.
+- *Cap.* One line is held up to 1 MiB, then printed with a break and held anew, so a program that never ends its
+  line cannot grow canopy without bound, and a longer line has a break in each MiB. What is held does not count
+  towards the 4 MiB the loop waits at (§12.2), since no frame would print it.
+
+The live region shows an unfinished line throughout, as it is written: only its rows that have scrolled out of the
+child's screen are held. They need no place in the live region: the child's screen is as large as the host's, and a row scrolls
+out of it only when it is full, so the rows after it fill the host already. Until the line ends, its start is
+missing from the host's scrollback, for as long as the program takes. There is no limit in time, which would
+break the lines of a program that is only slow.
 
 So a finished block is what it looked like when it finished. A later `clear`, a `reset` or the
 scrollback's pruning cannot reach it, it re-wraps at any width, and the child terminal holds no
@@ -2719,8 +2744,8 @@ printed above it once it is sent, not when it is entered, so that it comes after
 
 Rows of the *running* block that are still in the child's active area are part of the live region,
 redrawn from the dirty-row set, so a progress bar animates in place. Rows that have scrolled out of
-the active area cannot change again: they are captured and committed while the block still runs,
-and the rest when it finishes (§7.3). Committed rows are in the host's scrollback, and canopy never
+the active area cannot change again: they are captured and committed while the block still runs, a line at a
+time (§7.3), and the rest when it finishes. Committed rows are in the host's scrollback, and canopy never
 draws them again.
 
 Where a profile folds long output, the fold is decided as the block runs. Once the block has
@@ -3229,8 +3254,8 @@ Nightly only, against pinned versions recorded in the suite.
   thread, and a sequential collector.
 - Only dirty rows are copied out of libghostty (§4.3); only changed host cells are emitted (§5.6).
 - Rows that scroll out of the child's active area are captured after every `feed`, by one formatter
-  call from the commit watermark (§7.3), and written to the host with the next frame in one write,
-  not cell by cell. A PTY read is fed in slices small enough that one slice cannot scroll more rows
+  call from the commit watermark, or two where a line is unfinished (§7.3), and written to the host with the
+  next frame in one write, not cell by cell. A PTY read is fed in slices small enough that one slice cannot scroll more rows
   than the child's scrollback retains (a slice of *n* bytes scrolls at most *n* rows), so nothing
   is pruned before it is captured. The scrollback's limit is set in bytes, for 20,000 rows of the terminal's
   width at 10 bytes a cell, and holds 23,000 or more (measured at 10 to 1,000 columns, 2026-12-28): with a
@@ -3274,7 +3299,10 @@ framed as one block, through `canopy` at 120×40 on a PTY, whose other end a pro
 With the drawing thread, waiting for a frame to be drawn is pacing enough, so the share of the time was
 dropped. Formatting into a buffer of the binding's own, not one the library allocates, changed nothing and was
 reverted. What is left is on the loop's thread, and about half of the process's samples are in libghostty's
-formatter, so the next gain is in formatting less or on another thread. It is a script and not a gate: it
+formatter, so the next gain is in formatting less or on another thread. Holding a line back until it ends (D53)
+costs short lines nothing that shows (within 2%, old and new run in turn). 100 MB in one line takes 2.4 s, from
+1.5 s: each slice looks for a row that ends a line among all that it scrolled. That is without the 0.5 s for which
+the startup probe waits on a host that does not answer. It is a script and not a gate: it
 depends on the machine's PTYs.
 
 **`feed` (M1.10)**, `ghostty-effectful-bench`: a fresh 80×24 terminal's life (`runGhostty`, open,
@@ -3666,7 +3694,7 @@ input; a per-session toggle hides them.
 | D50 | The event loop reads its events and draws through a `Host` effect (`Canopy.App.Host`: the next burst, the live region, commits), whose real interpreter reads the bounded queue every feeder writes to and draws through tendril's `Tendril.Term.Screen` as `runLineEditor` does (one module since M3.6, where canopy had a copy), and whose scripted one plays bursts and records what was drawn, so the whole loop runs in a test with a scripted child and no terminal. Commands report what they find as events, which the loop steps before the next it read, never by writing to the queue it drains. The child's terminal emulator lives in `Canopy.App.Interpret`; the loop's row has neither `IOE` nor `Concurrent` (M3.4) | §1.4, §4.6, §11.4 |
 | D51 | The child's output is fed to its terminal in slices, each ending where an OSC 133 mark does, so that what a mark asks for (moving the watermark, capturing a block) is done while the terminal shows what it did at the mark. The core holds the rest of the read and feeds the next slice when the terminal's report on the last comes back. Slicing is canopy's, over plain `feed`: D20 took the stops out of `feed` because each cost its parser a setup, and only a caller that acts at a mark needs one (M3.5) | §7.3 |
 | D52 | Canopy's frames are laid out and written by a drawing thread, one at a time, and what is captured meanwhile waits for the next; the loop waits for that thread only at the session's end or once 4 MiB waits. Drawing on the loop's thread, as M3.4 did, put the host's write in series with the feed and the capture, and a flood ran at a third of raw `cat` with everything else done. It is D28's rule for the host: a slow or stopped one no longer holds back keys and `C-c`. What drawing throws, the loop throws. The executable gets three capabilities for it (M3.6) | §1.4, §12.2, §12.3 |
-| D53 | Output is committed to the host as the VT the formatter captured it as, byte for byte, and not through tendril's cells: it is what the store holds, soft wraps removed so that the host wraps it, and costs one format. The formatter emits only text, styles, links, line breaks, and erasures and movements within a row. What is captured, and when, is decided by the slices (§7.3): they end at the marks (D51), on both sides of an erase, at the start of a hold, and at 16 KiB. So committed output keeps palette indexes, though the child may have changed its palette, where the live region resolves them (M3.6) | §5.8, §7.3, §8.3 |
+| D53 | Output is committed to the host as the VT the formatter captured it as, byte for byte, and not through tendril's cells: it is what the store holds, soft wraps removed so that the host wraps it, and costs one format of each row. A line is committed whole: the start of one that has scrolled away in part is held back until the line ends, or 1 MiB of it waits, since a commit ends in a line break. Going on from the row last printed was rejected: the live region usually fills the screen, so that row is in the host's scrollback, out of reach. The formatter emits only text, styles, links, line breaks, and erasures and movements within a row. What is captured, and when, is decided by the slices (§7.3): they end at the marks (D51), on both sides of an erase, at the start of a hold, and at 16 KiB. So committed output keeps palette indexes, though the child may have changed its palette, where the live region resolves them (M3.6) | §5.8, §7.3, §8.3 |
 
 ### 15.2 Deferred
 

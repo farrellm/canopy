@@ -53,6 +53,7 @@ library
     Canopy.Profile.Builtin.Generic
     Canopy.Session.Block
     Canopy.Session.Frame
+    Canopy.Session.Line
     Canopy.Session.Store
     Canopy.Units
   other-modules:    Paths_canopy

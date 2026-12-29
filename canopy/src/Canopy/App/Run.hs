@@ -28,7 +28,7 @@ where
 
 import Canopy.App.Command (Command)
 import Canopy.App.Event (Event (..))
-import Canopy.App.Host (Host, Next (..), draw, nextEvents, runHostTty, withHostTty)
+import Canopy.App.Host (Host, Next (..), draw, finishLine, nextEvents, runHostTty, withHostTty)
 import Canopy.App.Interpret (childFrame, command, gridSize, withChildScreen)
 import Canopy.App.Model (Model (..), Settings (..), initialModel)
 import Canopy.App.Update (update)
@@ -65,7 +65,7 @@ eventLoop ::
 eventLoop t (m0, cs0) = withChildScreen t $ \rs -> do
   let -- Whether something has changed since the last frame.
       loop changed m
-        | m.done = m <$ frame m
+        | m.done = m <$ (finishLine >> frame m)
         | otherwise =
             nextEvents changed >>= \case
               Events evs -> steps m evs >>= loop True

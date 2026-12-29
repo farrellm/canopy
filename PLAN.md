@@ -682,6 +682,14 @@ budgets met, or each miss recorded (§13).
   built, a large miss; about 50% after joining a burst's output, a scrollback
   limit in bytes, a drawing thread and three capabilities (D52, §12.3). By `cat` in a
   framed shell, not the fake REPL, which builds its output whole.
+- A line that scrolls away in parts is printed with a line break after each, which D53 says it is not. **Done**
+  (§7.3, D53, regression 150): `captureScrolled` gives the unfinished line as a piece of its own; `Canopy.App.Host` holds it
+  back and joins what continues it (`Canopy.Session.Line`), and `finishLine` releases it, which
+  `Canopy.App.Interpret` calls where a mark or an erase moves the watermark. Tests: a line of 40,000 characters
+  is one `Printed`, and one line of the host's once it is widened; the same with a style and a link open across
+  the cut, and with a wide character at it; whole lines before it are printed without waiting; an erase, a
+  document and the child's exit each release it, in order; a line over the cap is broken there only, and
+  the loop does not wait for a frame because of what is held. The 100 MB figures (§12.3) are the same for short lines.
 - Screen goldens: output while typing; a `\r` progress bar animates in place and is committed once. **Done**, with
   scrolling, a clear, a hold, and rows drawn by a cursor that moves up.
 

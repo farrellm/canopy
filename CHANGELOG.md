@@ -68,6 +68,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
     in its block when that is longer than the screen (regression 148).
   - What a program writes after it clears the screen is on a line of its own in its block, also when a line that
     had scrolled away in part was cleared (regression 149).
+  - A line of output that scrolls away in parts is one line on the host, where each part ended in a line break:
+    its start is held back until it ends, or 1 MiB of it waits (`Canopy.Session.Line`, regression 150).
   - A resize while the host takes no bytes no longer holds the loop, and `C-c`, until it does (regression 147).
 - Profiles, framing and blocks (M3.5, DESIGN.md §6.4, §7.1, §7.3, D51): `Canopy.Profile` (what selects a
   profile, what it starts, how it reads a block's status) and the generic one;

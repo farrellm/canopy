@@ -19,6 +19,7 @@ module Canopy.App.Host
     draw,
     commit,
     commitOutput,
+    finishLine,
     alarm,
 
     -- * On a terminal
@@ -34,6 +35,7 @@ where
 
 import Canopy.App.Event (Event (..), joinOutput)
 import Canopy.Session.Block (Piece (..))
+import Canopy.Session.Line (Unended, addPiece, endLine, noLine)
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.STM (TBQueue, check, orElse, registerDelay, retry, swapTVar, tryReadTBQueue)
 import Control.Exception (bracket, catch)
@@ -41,7 +43,7 @@ import Data.ByteString qualified as BS
 import Data.Sequence ((|>))
 import Effectful (Dispatch (..), DispatchOf, Eff, Effect, IOE, inject, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
-import Effectful.State.Static.Local (modify, runState, state)
+import Effectful.State.Static.Local (State, evalState, modify, runState, state)
 import Effectful.TH (makeEffect)
 import GHC.Clock (getMonotonicTimeNSec)
 import Tendril.Render.Doc (Doc)
@@ -70,8 +72,12 @@ data Host :: Effect where
   -- the next 'Draw'.
   Commit :: [Doc] -> Host m ()
   -- | Print the child's captured output there, as it is, in order with the
-  -- documents.
+  -- documents. The start of a line whose end is still to come is held back
+  -- until it does, or a document or 'FinishLine' does (§7.3, D53).
   CommitOutput :: Piece -> Host m ()
+  -- | Print the start of a line that is held back, if there is one: nothing
+  -- will continue it.
+  FinishLine :: Host m ()
   -- | Have 'NextEvents' give this event once so many microseconds have
   -- passed. There is one alarm: a new one replaces it.
   Alarm :: Int -> Event -> Host m ()
@@ -94,6 +100,9 @@ data HostTty = HostTty
     -- | what is to be printed with the next frame, oldest first, and how many
     -- bytes of output are in it
     unprinted :: IORef (Seq Queued, Int),
+    -- | the start of a line, which no frame prints yet, and so is not among
+    -- those bytes: the loop would wait for frames that do not lessen them
+    unended :: IORef Unended,
     -- | the frame being drawn, or when the last had been
     drawer :: TVar Drawer,
     -- | the alarm, if one is set: whether it is time, and its event
@@ -119,7 +128,7 @@ data Drawer
 -- output, until more output waits than 'unprintedLimit' (§12.2, D52).
 withHostTty :: Screen -> TBQueue Event -> TVar Bool -> (HostTty -> IO a) -> IO a
 withHostTty screen events winched act = do
-  h <- HostTty screen events winched <$> newIORef (mempty, 0) <*> newTVarIO (Idle 0) <*> newTVarIO Nothing
+  h <- HostTty screen events winched <$> newIORef (mempty, 0) <*> newIORef noLine <*> newTVarIO (Idle 0) <*> newTVarIO Nothing
   bracket (forkIO (draws h)) killThread $ \_ -> act h <* atomically (idleSince h)
 
 -- | The drawing thread: each frame it is given, until it is stopped or one
@@ -171,12 +180,15 @@ runHostTty h = interpret $ \_ -> \case
     (docs, _) <- readIORef h.unprinted
     writeIORef h.unprinted (mempty, 0)
     atomically (idleSince h >> writeTVar h.drawer (Given docs d))
-  Commit ds -> liftIO (traverse_ (queue 0 . Screen.Document) ds)
-  CommitOutput p -> liftIO (queue (BS.length p.vt) (Screen.Output p.vt))
+  Commit ds -> liftIO (unless (null ds) finish >> traverse_ (queue 0 . Screen.Document) ds)
+  CommitOutput p -> liftIO (atomicModifyIORef' h.unended (swap . addPiece p) >>= traverse_ output)
+  FinishLine -> liftIO finish
   Alarm us ev -> liftIO $ do
     time <- registerDelay us
     atomically (writeTVar h.alarmed (Just (time, ev)))
   where
+    finish = atomicModifyIORef' h.unended ((noLine,) . endLine) >>= traverse_ output
+    output bs = queue (BS.length bs) (Screen.Output bs)
     queue n q = modifyIORef' h.unprinted (\(qs, m) -> let !m' = m + n in (qs |> q, m'))
 
 -- | A frame, if one is to come, the last is drawn, and that was long enough
@@ -249,7 +261,7 @@ data Drawn
     Live (Maybe Doc)
   | -- | documents committed
     Committed [Doc]
-  | -- | output committed
+  | -- | output committed, of whole lines
     Printed ByteString
   deriving stock (Eq, Show)
 
@@ -262,7 +274,7 @@ runHostScripted :: Eff es [Event] -> [[Event]] -> Eff (Host : es) a -> Eff es (a
 runHostScripted feeders bursts act = do
   ((a, _), ds) <-
     reinterpret
-      (runState [] . runState bursts)
+      (runState [] . runState bursts . evalState noLine)
       ( \_ -> \case
           NextEvents True -> pure FrameDue
           NextEvents False ->
@@ -272,9 +284,15 @@ runHostScripted feeders bursts act = do
                 b : rest -> (Events b, rest)
               evs -> pure (Events evs)
           Draw d -> modify @[Drawn] (Live d :)
-          Commit docs -> modify @[Drawn] (Committed docs :)
-          CommitOutput p -> modify @[Drawn] (Printed p.vt :)
+          Commit docs -> unless (null docs) finish >> modify @[Drawn] (Committed docs :)
+          CommitOutput p -> state (addPiece p) >>= traverse_ printed
+          FinishLine -> finish
           Alarm _ _ -> pass
       )
       act
   pure (a, reverse ds)
+  where
+    finish :: (State Unended :> es', State [Drawn] :> es') => Eff es' ()
+    finish = state ((,noLine) . endLine) >>= traverse_ printed
+    printed :: (State [Drawn] :> es') => ByteString -> Eff es' ()
+    printed bs = modify (Printed bs :)

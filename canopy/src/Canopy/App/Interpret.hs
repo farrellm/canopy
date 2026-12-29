@@ -18,7 +18,7 @@ where
 
 import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
-import Canopy.App.Host (Host, alarm, commit, commitOutput)
+import Canopy.App.Host (Host, alarm, commit, commitOutput, finishLine)
 import Canopy.App.View (ChildFrame (..), Showing (..), noChildFrame)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
@@ -129,12 +129,12 @@ command t = \case
     tevs <- feed t s.bytes
     traverse_ (startAgain t) s.erased
     fed c tevs
-  MoveWatermark -> [] <$ moveWatermark t
+  MoveWatermark -> [] <$ whenPrimary t () (moveWatermark t >> finishLine)
   CaptureOutput b -> do
     p <- captureRest t True
-    traverse_ commitOutput p
+    traverse_ commitOutput p >> finishLine
     pure [Captured b p]
-  CommitLoose -> [] <$ (captureRest t False >>= traverse_ (\p -> unless (blank p) (commitOutput p)))
+  CommitLoose -> [] <$ (captureRest t False >>= traverse_ (\p -> unless (blank p) (commitOutput p)) >> finishLine)
   CommitOutput p -> [] <$ commitOutput p
   CommitDocs ds -> [] <$ commit ds
   -- As long as Ghostty lets a program hold its screen.
@@ -153,7 +153,7 @@ command t = \case
       p <- if any isMark tevs then place t else pure Unplaced
       gone <- captureScrolled t
       traverse_ (holding t) (viaNonEmpty last [begun | RenderHold begun <- tevs])
-      pure (map (Scrolled c) (maybeToList gone) <> [Fed c p tevs])
+      pure (map (Scrolled c) gone <> [Fed c p tevs])
     isMark = \case
       SemanticPrompt _ -> True
       _ -> False
@@ -193,18 +193,21 @@ putWatermark t how p = do
 -- has the watermark in it, it starts again from there, and so does the output
 -- to capture. If it has not, only output still to be captured is gone. At the
 -- active area's start, where output that scrolled away left the watermark, it
--- starts again too, and no longer goes on the line that did (regression 149).
-startAgain :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Erased -> Eff es ()
+-- starts again too, and no longer goes on the line that did (regression 149),
+-- which is printed as it is.
+startAgain :: (State (ChildScreen s) :> es, Host :> es, Ghostty :> es) => Terminal s -> Erased -> Eff es ()
 startAgain t how = whenPrimary t () $ do
   p <- Point <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
   mark <- watermarkAt @'Active
   was <- gets (.placed)
   case how of
-    Screenful -> putWatermark t (Erasing Screenful) (Point 0 0)
+    Screenful -> again Screenful (Point 0 0)
     BelowCursor
-      | p == Point 0 0 -> when (mark /= Just p || was == Scrolling) (putWatermark t (Erasing Screenful) p)
-      | Just w <- mark, (p.row, p.col) < (w.row, w.col) -> putWatermark t (Erasing BelowCursor) p
+      | p == Point 0 0 -> when (mark /= Just p || was == Scrolling) (again Screenful p)
+      | Just w <- mark, (p.row, p.col) < (w.row, w.col) -> again BelowCursor p
       | otherwise -> pass
+  where
+    again e p = putWatermark t (Erasing e) p >> finishLine
 
 -- | Where the child's cursor is, against the watermark. A slice of output
 -- ends at a mark, so after one this is where the mark is.
@@ -241,20 +244,29 @@ watermarkAt = get @(ChildScreen s) >>= maybe (pure Nothing) (refPoint @c) . (.wa
 -- If the watermark's cell is gone, more scrolled away in one slice than the
 -- scrollback holds, which few bytes can do only by sequences that scroll or
 -- repeat. What is left of it is captured.
-captureScrolled :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es (Maybe Piece)
-captureScrolled t = whenPrimary t Nothing $ do
+--
+-- If the last of them is a line's that goes on in the active area, that line's
+-- rows are a piece of their own, so that only they are held back from the host
+-- until the line ends (D53).
+captureScrolled :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es [Piece]
+captureScrolled t = whenPrimary t [] $ do
   top <- fromIntegral <$> getT t ScrollbackRows
   start <- fromMaybe (Point 0 0) <$> watermarkAt @'Grid
   if start.row >= top
-    then pure Nothing
+    then pure []
     else do
       cols <- getT t Cols
       let lastRow = top - 1
       end <- rowEnd t (Point @'Grid 0 lastRow)
+      let wraps = maybe False (.softWrapped) end
+      -- The last row that ends a line, if one before the last does.
+      whole <- if wraps then lineEnd start.row lastRow else pure Nothing
+      above <- traverse (captureSpan t start . Point (cols - 1)) whole
+      let from = maybe start (Point 0 . (+ 1)) whole
       vt <-
         if maybe False (.wideNext) end
-          then captureShort t start (Point (cols - 1) lastRow)
-          else captureSpan t start (Point (cols - 1) lastRow)
+          then captureShort t from (Point (cols - 1) lastRow)
+          else captureSpan t from (Point (cols - 1) lastRow)
       -- A held frame still shows these rows, which are now above it.
       was <- gets (.held)
       continues <- gets ((== Scrolling) . (.placed))
@@ -263,7 +275,18 @@ captureScrolled t = whenPrimary t Nothing $ do
             | r.replaced = r
             | otherwise = r {from = let (y, _) = r.from in (y + fromIntegral (top - start.row), 0)}
       modify (\s -> s {held = fmap below <$> was})
-      pure (Just Piece {vt, wraps = maybe False (.softWrapped) end, continues})
+      pure $ case above of
+        Nothing -> [Piece {vt, wraps, continues}]
+        Just ls -> [Piece {vt = ls, wraps = False, continues}, Piece {vt, wraps, continues = True}]
+  where
+    -- The nearest row above this one, from the first on, that is not
+    -- soft-wrapped.
+    lineEnd first' row
+      | row <= first' = pure Nothing
+      | otherwise =
+          rowEnd t (Point @'Grid 0 (row - 1)) >>= \case
+            Just e | e.softWrapped -> lineEnd first' (row - 1)
+            _ -> pure (Just (row - 1))
 
 -- | What the terminal holds from the watermark to its cursor, if anything,
 -- and the watermark put at the cursor.
