@@ -62,6 +62,12 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A prompt that holds the end-of-command mark, drawn again, no longer ends the block of the input just sent
     and sends the next one early (regression 144).
   - A wide character that wraps between two captured pieces of a block is in it once (regression 145).
+  - A program that clears the screen inside synchronized output keeps its rows on the host until the output
+    ends, where a frame drawn meanwhile had none of them (regression 146).
+  - A later line of an input of several, from a child that marks only its prompts, has the start of its output
+    in its block when that is longer than the screen (regression 148).
+  - What a program writes after it clears the screen is on a line of its own in its block, also when a line that
+    had scrolled away in part was cleared (regression 149).
   - A resize while the host takes no bytes no longer holds the loop, and `C-c`, until it does (regression 147).
 - Profiles, framing and blocks (M3.5, DESIGN.md §6.4, §7.1, §7.3, D51): `Canopy.Profile` (what selects a
   profile, what it starts, how it reads a block's status) and the generic one;

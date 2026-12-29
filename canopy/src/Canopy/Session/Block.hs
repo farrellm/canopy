@@ -47,8 +47,11 @@ data Piece = Piece
   { -- | the VT, which starts and ends in the plain style
     vt :: ByteString,
     -- | whether its last row was soft-wrapped, so that the line goes on in
-    -- the next piece
-    wraps :: Bool
+    -- the next piece, if that 'continues'
+    wraps :: Bool,
+    -- | whether it starts where the piece before it ended, with nothing erased
+    -- between them
+    continues :: Bool
   }
   deriving stock (Eq, Show)
 
@@ -80,7 +83,7 @@ content b = BS.concat (go (toList b.pieces))
     go = \case
       [] -> []
       [p] -> [p.vt]
-      p : ps -> p.vt : ["\r\n" | not p.wraps] <> go ps
+      p : ps@(q : _) -> p.vt : ["\r\n" | not (p.wraps && q.continues)] <> go ps
 
 -- | Captured VT as plain text: its styles and links dropped, and a move to
 -- the right, which is how blank cells with a background are captured, as

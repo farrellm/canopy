@@ -57,7 +57,8 @@ data ChildScreen s = ChildScreen
     placed :: Placed,
     -- | while the child holds synchronized output, the rows that were to be
     -- drawn when the hold began, which its render state still shows: none
-    -- once the watermark has moved for another reason than scrolling
+    -- once the watermark has moved to a mark, where they are printed or are
+    -- no output
     held :: Maybe (Maybe Shown),
     -- | the active area's rows as last copied. A frame copies only the rows
     -- that changed (§12.2)
@@ -75,12 +76,16 @@ data Placed
     Scrolling
   | -- | where the program started again after erasing the screen
     Erasing Erased
+  deriving stock (Eq)
 
 -- | The rows of the active area to draw: the watermark's row and column, and
 -- the cursor's.
 data Shown = Shown
   { from :: (Int, Int),
-    cursor :: (Int, Int)
+    cursor :: (Int, Int),
+    -- | the program has erased them since, so that what scrolls away is not
+    -- among them: they are held rows
+    replaced :: Bool
   }
 
 -- | Run with the child's terminal ready to be drawn and captured from, the
@@ -170,26 +175,34 @@ moveWatermark t = whenPrimary t () $ do
   p <- Point @'Active <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
   putWatermark t AtMark p
 
--- | Put the watermark at a cell of the active area.
+-- | Put the watermark at a cell of the active area. Rows that are held are
+-- still to be drawn if the program only erased them (regression 146).
 putWatermark :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Placed -> Point 'Active -> Eff es ()
 putWatermark t how p = do
   mark <- gets (.watermark)
   ref <- case mark of
     Just ref -> Just ref <$ moveRef ref p
     Nothing -> track t p
-  modify (\s -> s {watermark = ref, placed = how, held = Just Nothing <* s.held})
+  let still r = case how of
+        Erasing _ -> Just r {replaced = True}
+        AtMark -> Nothing
+        Scrolling -> Nothing
+  modify (\s -> s {watermark = ref, placed = how, held = (>>= still) <$> s.held})
 
 -- | The program has erased the screen, or what is below its cursor. If that
 -- has the watermark in it, it starts again from there, and so does the output
--- to capture. If it has not, only output still to be captured is gone.
+-- to capture. If it has not, only output still to be captured is gone. At the
+-- active area's start, where output that scrolled away left the watermark, it
+-- starts again too, and no longer goes on the line that did (regression 149).
 startAgain :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Erased -> Eff es ()
 startAgain t how = whenPrimary t () $ do
   p <- Point <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
   mark <- watermarkAt @'Active
+  was <- gets (.placed)
   case how of
     Screenful -> putWatermark t (Erasing Screenful) (Point 0 0)
     BelowCursor
-      | p == Point 0 0 -> when (mark /= Just p) (putWatermark t (Erasing Screenful) p)
+      | p == Point 0 0 -> when (mark /= Just p || was == Scrolling) (putWatermark t (Erasing Screenful) p)
       | Just w <- mark, (p.row, p.col) < (w.row, w.col) -> putWatermark t (Erasing BelowCursor) p
       | otherwise -> pass
 
@@ -244,10 +257,13 @@ captureScrolled t = whenPrimary t Nothing $ do
           else captureSpan t start (Point (cols - 1) lastRow)
       -- A held frame still shows these rows, which are now above it.
       was <- gets (.held)
+      continues <- gets ((== Scrolling) . (.placed))
       putWatermark t Scrolling (Point 0 0)
-      let below r = r {from = let (y, _) = r.from in (y + fromIntegral (top - start.row), 0)}
+      let below r
+            | r.replaced = r
+            | otherwise = r {from = let (y, _) = r.from in (y + fromIntegral (top - start.row), 0)}
       modify (\s -> s {held = fmap below <$> was})
-      pure (Just Piece {vt, wraps = maybe False (.softWrapped) end})
+      pure (Just Piece {vt, wraps = maybe False (.softWrapped) end, continues})
 
 -- | What the terminal holds from the watermark to its cursor, if anything,
 -- and the watermark put at the cursor.
@@ -265,6 +281,7 @@ captureRest t above = whenPrimary t Nothing $ do
   cols <- getT t Cols
   rows <- getT t Rows
   start <- fromMaybe (Point 0 0) <$> watermarkAt @'Grid
+  continues <- gets ((== Scrolling) . (.placed))
   let -- The last cell before the cursor, which waits on the last cell it
       -- wrote when the next character is to wrap.
       end
@@ -272,7 +289,7 @@ captureRest t above = whenPrimary t Nothing $ do
         | x > 0 = Just (Point (x - 1) y)
         | y > 0 = Just (Point (cols - 1) (y - 1))
         | otherwise = Nothing
-      piece vt = Piece {vt, wraps = False}
+      piece vt = Piece {vt, wraps = False, continues}
   found <- case end of
     Just e | (start.row, start.col) <= (e.row, e.col) -> Just . piece <$> captureSpan t start e
     _
@@ -351,7 +368,7 @@ liveRows t = do
   mark <- watermarkAt @'Active
   y <- fromIntegral <$> getT t CursorY
   x <- fromIntegral <$> getT t CursorX
-  pure Shown {from = maybe (0, 0) (\p -> (fromIntegral p.row, fromIntegral p.col)) mark, cursor = (y, x)}
+  pure Shown {from = maybe (0, 0) (\p -> (fromIntegral p.row, fromIntegral p.col)) mark, cursor = (y, x), replaced = False}
 
 -- | A synchronized-output hold has just begun, at the end of a slice, or
 -- ended. The render state keeps the screen as it was, and here is which of its

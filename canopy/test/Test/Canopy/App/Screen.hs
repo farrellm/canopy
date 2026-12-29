@@ -69,6 +69,19 @@ tests =
       golden "hold" "synchronized output is drawn as it was until it ends" $
         [wrote prompt, keys "s" <> [enter], wrote ("s\r\n" <> outputStart <> "frame 1")]
           <> [wrote "\ESC[?2026h\r\ESC[Khalf", keys "x", wrote "\rframe 2\ESC[?2026l", wrote ("\r\n" <> ended <> prompt)],
+      -- Regression 146 (DESIGN.md §12.2): the rows went until the hold ended, in
+      -- a frame drawn meanwhile.
+      testCase "regression 146: a clear in synchronized output is not seen until it ends" $ do
+        let started = [wrote prompt, keys "s" <> [enter], wrote ("s\r\n" <> outputStart <> "frame 1")]
+            held = "> s\nframe 1\n>\ncursor 2 2\n"
+        for_ ["\ESC[H\ESC[2J", "\ESC[H\ESC[J", "\ESC[A\r\ESC[J"] $ \clear -> do
+          during <- screens (started <> [wrote ("\ESC[?2026h" <> clear <> "half")])
+          viaNonEmpty last during @?= Just held
+          after <- screens (started <> [wrote ("\ESC[?2026h" <> clear <> "half"), wrote "\rframe 2\ESC[?2026l"])
+          viaNonEmpty last after @?= Just "> s\nframe 2\n>\ncursor 2 2\n"
+        -- What scrolls away after it is printed above them.
+        long <- screens (started <> [wrote ("\ESC[?2026h\ESC[H\ESC[2J" <> BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 9 :: Int]])])
+        viaNonEmpty last long @?= Just "> s\nline 1\nframe 1\n>\ncursor 3 2\n",
       testCase "a cell's colours are the host's, but those the child has changed" $ do
         ls <- styled "\ESC[31ma\ESC[32mb\ESC[38;2;1;2;3mc\ESC[0m\ESC[41m\ESC[K\ESC]4;2;#040506\a"
         [(t, s.foreground, s.background) | Run s t <- take 3 ls]

@@ -209,7 +209,7 @@ tests =
         m.child @?= Continuing (sent 1) {unread = 3}
         -- One drawn again follows no line.
         let (m1, _) = continue m [marksAgain more, marks (more <> ran)]
-        m1.child @?= Ready (PromptInfo c0 1)
+        m1.child @?= Ready (PromptInfo c0 1 mempty)
         let (m2, _) = continue m1 [marks more]
         m2.child @?= Continuing (sent 2) {unread = 0}
         filter (== InterruptChild c0) (snd (continue m2 [ctrl 'c'])) @?= [InterruptChild c0],
@@ -373,13 +373,13 @@ tests =
     isMark = (== MoveWatermark)
     unmarked = filter (`notElem` [MoveWatermark, CommitLoose])
     feeds bs = FeedTerminal c0 (Slice bs Nothing)
-    whole bs = Piece {vt = bs, wraps = False}
+    whole bs = Piece {vt = bs, wraps = False, continues = False}
     waiting m = fmap (\case QueuedInput t _ -> t; QueuedEnd -> "C-d") m.queued
     noPalette = fromMaybe (error "a palette is 256 colours") (paletteFromList (replicate 256 (Rgb 0 0 0)))
     isCapture = \case
       CaptureOutput _ -> True
       _ -> False
-    ready = Ready (PromptInfo c0 0)
+    ready = Ready (PromptInfo c0 0 mempty)
     primary = PromptStart PrimaryPrompt
     -- The marks of a command that ran, up to the next prompt, and to its end.
     ranTo = [OutputStart "", CommandEnd (Just 0) "", primary]

@@ -198,7 +198,7 @@ primaryPrompt c at m = case m.child of
     samePrompt = Frame.samePrompt (at == NotBelow) m.marks
     -- The prompt is for the line after the last it read.
     ends sub m' = andThen (atPrompt (lineRead sub.unread)) (endBlock sub Nothing m')
-    atPrompt left m' = second ((looseOutput m <> [MoveWatermark]) <>) (nextQueued c (Ready (PromptInfo c left)) m')
+    atPrompt left m' = second ((looseOutput m <> [MoveWatermark]) <>) (nextQueued c (Ready (PromptInfo c left mempty)) m')
 
 -- | A continuation prompt: the child has read a line and wants more. It wants
 -- it of the user once it has read every line it was sent, and then the oldest
@@ -226,7 +226,7 @@ continuationPrompt c at m = case m.child of
   -- the prompt after an earlier one. The lines after it are still counted, so
   -- that the last of them can be continued too (regression 128).
   Ready p
-    | continues && p.unreadAtPrompt > 0 -> uncurry asks (laterLine p "" m)
+    | continues && p.unreadAtPrompt > 0 -> uncurry asks (uncurry echoed (laterLine p "" m))
     | otherwise -> (m, [MoveWatermark])
   Continuing sub
     | continues && sub.unread > 0 -> (m & #child .~ Continuing (sub & #unread %~ lineRead), [MoveWatermark])
@@ -320,7 +320,11 @@ captured p b rest st = maybe st' (\s -> Store.finish b s st') $ do
 scrolled :: Piece -> Model -> (Model, [Command])
 scrolled p m = case m.child of
   Starting _ -> loose
-  Ready _ -> loose
+  -- It may be a later line's of an input of several, which gets its block only
+  -- at the next mark (regression 148).
+  Ready q
+    | q.unreadAtPrompt > 0 && not drawing -> (m & #child .~ Ready (q & #scrolledSince %~ (Seq.|> p)), [CommitOutput p])
+    | otherwise -> loose
   Busy sub focus -> case sub.progress of
     Sent
       | Frame.marksOutput m.marks || drawing -> (stored sub & #child .~ Busy (sub & #unshown %~ (Seq.|> p)) focus, [])
@@ -397,9 +401,12 @@ opened c t m =
 
 -- | The next of the lines the child had still to read at this prompt, which it
 -- turns out to have gone on to: a submission of its own block, with this
--- input, and those lines still to read.
+-- input, what it has written that scrolled away, and those lines still to
+-- read.
 laterLine :: PromptInfo -> Text -> Model -> (Submission, Model)
-laterLine p t m = first (#unread .~ p.unreadAtPrompt) (opened p.childId t m)
+laterLine p t m = (sub & #unread .~ p.unreadAtPrompt, m' & #store %~ \st -> foldl' (flip (Store.append sub.block)) st p.scrolledSince)
+  where
+    (sub, m') = opened p.childId t m
 
 -- | The lines still to read, once the child has read one more.
 lineRead :: Word -> Word

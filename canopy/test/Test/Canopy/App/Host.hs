@@ -82,7 +82,7 @@ tests =
         r @?= Left Overflow
     ]
   where
-    piece vt = Piece {vt, wraps = False}
+    piece vt = Piece {vt, wraps = False, continues = False}
 
 -- | Run on a host whose terminal takes bytes with this action, unless it takes
 -- five seconds.

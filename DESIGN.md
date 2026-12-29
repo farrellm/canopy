@@ -2553,7 +2553,7 @@ the block in `Canopy.Session.Store`, and committed to the host (§8.3); then the
 While a block runs, what can no longer change is the rows that have scrolled out of the child's
 active area, captured after every slice and every resize; when it finishes, it is everything up to the
 cursor. Each capture is a piece of the block, which knows whether its last row was soft-wrapped, so that the
-next goes on its line; and a column left empty for a wide character is not captured, since the formatter gives
+next goes on its line, unless the program erased the screen between them (regression 149); and a column left empty for a wide character is not captured, since the formatter gives
 that character with both rows, though a gap before that column is, as spaces (regression 145). A row with nothing
 in it but that column (the cursor moved to the end of an empty row, then a wide character) may be captured with an
 empty line too many: libghostty-vt 1.0.0 formats it as one and as a wrapped row.
@@ -2562,7 +2562,9 @@ empty line too many: libghostty-vt 1.0.0 formats it as one and as a wrapped row.
 an input has only been sent, to a child that marks its output or is drawing its prompt, they may be its echo,
 so they are held until a mark says: dropped at `C`, printed at the block's end otherwise. A prompt's own are
 dropped. What a child writes in no block (a banner before its first prompt, a background job's notice, a
-program that marks nothing) is printed and stored in none, unless it is blank.
+program that marks nothing) is printed and stored in none, unless it is blank. At a prompt with lines of an input
+still to read it is printed, and kept for the block of the next of them, if that turns out to have run
+(regression 148).
 
 The watermark is put at the cursor by each mark up to the output's start: `A`, `B`, then `C`. So a child
 that sends all of them has exactly its output captured, and one that sends no `C` has its echo of the
@@ -3219,7 +3221,8 @@ Nightly only, against pinned versions recorded in the suite.
   of one child's output are joined (`joinOutput`), and fed in slices of up to 16 KiB (§7.3).
 - Render-state updates and frames are coalesced to the host's refresh (at least 8 ms from the end of one
   frame to the start of the next; the first change after that is drawn at once). While the child holds
-  synchronized output (`RenderHold`), its rows are drawn as they were when the hold began, for at most a second.
+  synchronized output (`RenderHold`), its rows are drawn as they were when the hold began, for at most a second,
+  also if the program erases the screen meanwhile (regression 146).
 - Frames are laid out and written by a thread of their own (D52), so the next output is taken in while the host
   takes the last. At most one frame is under way. Once 4 MiB of output waits for it the loop does too, which
   holds the child back. The executable runs with three capabilities, for the child's reader, the loop and that

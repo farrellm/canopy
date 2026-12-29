@@ -106,6 +106,12 @@ tests =
         let long = BS.replicate 5000 0x78
         m <- output [outputStart <> "a\r\n" <> long <> "\r\nb\r\n" <> ended "0" <> prompt]
         contents m @?= ["a\r\n" <> long <> "\r\nb"],
+      -- Regression 149 (DESIGN.md §7.3): what came after the clear was on the
+      -- line that had scrolled away.
+      testCase "regression 149: a clear ends a line that scrolled away in part" $
+        for_ ["\ESC[H\ESC[2J", "\ESC[H\ESC[J", "\ESCc"] $ \clear -> do
+          m <- output [outputStart <> BS.replicate 5000 0x78 <> clear <> "done\r\n" <> ended "0" <> prompt]
+          map (BS.takeEnd 7) (contents m) @?= ["x\r\ndone"],
       testCase "a profile's recogniser reads the whole of a long block" $ do
         let recogniser out = if "line 1\r\n" `T.isPrefixOf` out && "line 40000" `T.isSuffixOf` out then Succeeded else Failed
         (m, _) <- playWith testSettings {profile = generic {recognise = Just recogniser}} (session [[outputStart <> flood <> "\ESC]133;D\a" <> prompt]]) [keys "a" <> [enter]]
@@ -276,6 +282,14 @@ tests =
             [Write prompt, Expect (Sent "a\n)\n"), Write (replied "a" "one" prompt <> ")\r\nerror\r\n" <> ended "2" <> prompt)]
             [pasted "a\n)"]
         stored m' @?= [("a\n)", "one", Just Succeeded), ("", ")\r\nerror", Just Failed)],
+      -- Its rows scrolled away before the prompt that says it ran.
+      testCase "regression 148: a later line's block has the start of long output" $ do
+        let out = BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 60 :: Int]]
+            first' = "a\r\none\r\n" <> prompt <> "b\r\n" <> out <> "\r\n"
+        for_ [[Write (first' <> prompt)], [Write first', Exit (Process.Exited ExitSuccess)]] $ \ends -> do
+          (m, drawn) <- play ([Write prompt, Expect (Sent "a\nb\n")] <> ends) [pasted "a\nb"]
+          contents m @?= ["a\r\none", "b\r\n" <> out]
+          BS.intercalate "\r\n" [p | Printed p <- drawn] @?= "a\r\none\r\nb\r\n" <> out,
       testCase "regression 129: a later line that the child exits in has its output, from a child that marks only its prompts" $ do
         (m, _) <-
           play

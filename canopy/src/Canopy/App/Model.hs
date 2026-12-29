@@ -73,9 +73,14 @@ data PromptInfo = PromptInfo
     childId :: ChildId,
     -- | the lines sent that the child had still to read when the prompt came:
     -- only one of them can be continued there, or run with no mark of its own
-    unreadAtPrompt :: Word
+    unreadAtPrompt :: Word,
+    -- | output that has scrolled away since, and is printed, while there are
+    -- such lines: it is the next one's, if that turns out to have run
+    scrolledSince :: Seq Piece
   }
   deriving stock (Eq, Show)
+
+makeFieldLabelsNoPrefix ''PromptInfo
 
 -- | How far the child has said it is with a submission, by its marks (§7.3).
 data Progress
