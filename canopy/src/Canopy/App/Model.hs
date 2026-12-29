@@ -195,10 +195,9 @@ data Model = Model
     -- | output the child wrote after the slice its terminal was last fed
     -- (§7.3); fed, a slice at a time, before the loop reads its next event
     unfed :: ByteString,
-    -- | the synchronized-output holds the child has begun, and whether the
-    -- last is still on
+    -- | how many times the child has begun or ended a synchronized-output
+    -- hold, so that a hold's number is this only while it is on
     holds :: Word,
-    holding :: Bool,
     -- | the session's blocks
     store :: Store,
     -- | the line editor (§5.8). The application binds none of its own
@@ -227,7 +226,6 @@ initialModel s sz =
         scan = scanStart,
         unfed = "",
         holds = 0,
-        holding = False,
         store = Store.noBlocks,
         editor = Editor.editor emacs,
         queued = mempty,

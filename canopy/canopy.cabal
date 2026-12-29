@@ -138,6 +138,7 @@ test-suite canopy-test
     Test.Canopy.App.Run
     Test.Canopy.App.Screen
     Test.Canopy.App.Session
+    Test.Canopy.App.Support
     Test.Canopy.App.Update
     Test.Canopy.Child
     Test.Canopy.Child.Paste

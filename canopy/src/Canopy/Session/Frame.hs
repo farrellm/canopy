@@ -40,6 +40,7 @@ module Canopy.Session.Frame
   )
 where
 
+import Data.Bits (shiftL, (.|.))
 import Data.ByteString qualified as BS
 import Optics (makeFieldLabelsNoPrefix, (%~), (.~))
 
@@ -50,8 +51,10 @@ data Scan
     Ground
   | -- | after an ESC
     Escaped
-  | -- | in a CSI sequence, with these parameters so far
-    Control ByteString
+  | -- | in a CSI sequence, with this many bytes of parameters so far, packed
+    -- as 'packed' does. Output in colour has many, and a string would be
+    -- copied for each byte
+    Control Int Word64
   | -- | this many bytes into a mark's introducer
     Introducer Int
   | -- | the introducer, and not yet the mark's end
@@ -126,20 +129,20 @@ cut s0 whole = go s0 0
         Nothing -> out Ground
         Just n -> go Escaped (i + n + 1)
       Escaped -> next i s $ \case
-        0x5B -> go (Control "") (i + 1)
+        0x5B -> go (Control 0 0) (i + 1)
         0x5D -> go (Introducer 2) (i + 1)
         0x63 -> alone 2 (i + 1) (Just Screenful)
         b -> other b i
-      Control ps -> next i s $ \case
+      Control len ps -> next i s $ \case
         0x4A
-          | ps `elem` ["", "0"] -> clears ps i (Just BelowCursor)
-          | ps == "2" -> clears ps i (Just Screenful)
+          | len == 0 || ps == packed "0" -> clears len i (Just BelowCursor)
+          | ps == packed "2" -> clears len i (Just Screenful)
           -- Of the scrollback alone, which the watermark is not in once what
           -- came before is captured.
-          | ps == "3" -> clears ps i Nothing
-        0x68 | ps == "?2026" -> after (i + 1) Nothing Ground
+          | ps == packed "3" -> clears len i Nothing
+        0x68 | ps == packed "?2026" -> after (i + 1) Nothing Ground
         b
-          | b >= 0x30 && b < 0x40 && BS.length ps < 5 -> go (Control (BS.snoc ps b)) (i + 1)
+          | b >= 0x30 && b < 0x40 && len < 5 -> go (Control (len + 1) (pack ps b)) (i + 1)
           | otherwise -> other b i
       -- The terminal ends the sequence, and reports the mark, at the first
       -- of these. For ST that is its ESC, which may start the next mark too.
@@ -153,8 +156,17 @@ cut s0 whole = go s0 0
     next i s f = maybe (out s) f (BS.indexMaybe bs i)
     -- Not a sequence to stop at, but this byte may start one.
     other b i = go (if b == esc then Escaped else Ground) (i + 1)
-    clears ps i = alone (3 + BS.length ps) (i + 1)
+    clears len i = alone (3 + len) (i + 1)
     esc = 0x1B
+
+-- | A CSI sequence's parameters, of at most eight bytes, as one number. None
+-- of them is a zero byte, so no two are the same number.
+packed :: ByteString -> Word64
+packed = BS.foldl' pack 0
+
+-- | One byte more.
+pack :: Word64 -> Word8 -> Word64
+pack ps b = (ps `shiftL` 8) .|. fromIntegral b
 
 -- | What is known of whether the child marks a primary prompt's end (@B@),
 -- which not every shell integration does.

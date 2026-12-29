@@ -12,7 +12,8 @@ module Canopy.App.View
     -- * The child's rows
     Showing (..),
     showing,
-    ChildFrame (..),
+    ChildFrame,
+    newChildFrame,
     noChildFrame,
     rowLine,
   )
@@ -21,6 +22,7 @@ where
 import Canopy.App.Model (ChildState (..), Model (..), Progress (..), Queued (..), Settings (..), Submission (..))
 import Canopy.Session.Frame qualified as Frame
 import Data.List (dropWhileEnd)
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Vector (Vector)
 import Ghostty.Effectful.Cell (Cell (..), CellWidth (..), Hyperlink (..))
@@ -67,12 +69,21 @@ data ChildFrame = ChildFrame
     -- | the palette they are drawn with
     palette :: Palette,
     -- | the palette the child's terminal started with
-    basePalette :: Palette
+    basePalette :: Palette,
+    -- | the first entry of the palette with each colour. Lazy: few frames have
+    -- a cell that asks
+    entries :: ~(Map G.Rgb Word8)
   }
+
+-- | A frame of these rows, with the palette they are drawn with and the one
+-- the child's terminal started with.
+newChildFrame :: [Vector Cell] -> Palette -> Palette -> ChildFrame
+newChildFrame rows palette basePalette =
+  ChildFrame {rows, palette, basePalette, entries = Map.fromListWith min (zip (paletteColors palette) [0 ..])}
 
 -- | A frame with no rows, for a child that has this palette.
 noChildFrame :: Palette -> ChildFrame
-noChildFrame p = ChildFrame {rows = [], palette = p, basePalette = p}
+noChildFrame p = newChildFrame [] p p
 
 -- | The live region: the child's rows, the inputs that wait and the editor,
 -- while the session runs; nothing once it is over.
@@ -116,7 +127,7 @@ cellStyle f c =
     { foreground = color c.style.foreground,
       background = case (c.style.background, c.background) of
         -- A cell erased with a background holds the colour alone, resolved.
-        (G.DefaultColor, Just rgb) -> maybe (direct rgb) (color . G.PaletteColor) (entryOf rgb)
+        (G.DefaultColor, Just rgb) -> maybe (direct rgb) (color . G.PaletteColor) (Map.lookup rgb f.entries)
         (named, _) -> color named,
       underlineColor = color c.style.underlineColor,
       bold = c.style.bold,
@@ -144,4 +155,3 @@ cellStyle f c =
         | paletteColor f.palette n == paletteColor f.basePalette n -> Palette n
         | otherwise -> direct (paletteColor f.palette n)
     direct rgb = Rgb rgb.red rgb.green rgb.blue
-    entryOf rgb = fst <$> find ((== rgb) . snd) (zip [0 ..] (paletteColors f.palette)) :: Maybe Word8

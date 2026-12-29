@@ -11,13 +11,15 @@ import Canopy.Session.Line (addPiece, endLine, lineLimit, noLine)
 import Control.Concurrent.STM (TBQueue, newTBQueueIO, writeTBQueue)
 import Control.Exception (ArithException (..), throwIO, try)
 import Data.ByteString qualified as BS
-import Effectful (Eff, IOE, UnliftStrategy (..), runEff, withEffToIO)
+import Effectful (Eff, IOE, runEff)
 import System.Timeout (timeout)
 import Tendril.Editor (millis)
 import Tendril.Term.Input (InputEvent (..), Size (..))
 import Tendril.Term.Output (Reflow (..), Sync (..))
 import Tendril.Term.Screen (Display (..), newScreen)
 import Tendril.Text.Width (WidthMode (..))
+import Test.Canopy.App.Support (withEffTimeout)
+import Test.Canopy.App.Update (testSize)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 
@@ -55,7 +57,7 @@ tests =
           commitOutput (piece (BS.replicate 5_000_000 0x61))
           liftIO (atomically (writeTBQueue q HostGone))
           -- The event has come, and is not taken while the host is stuck.
-          stuck <- withEffToIO SeqUnlift (\run -> timeout 50_000 (run (nextEvents True)))
+          stuck <- withEffTimeout 50_000 (nextEvents True)
           liftIO (putMVar gate ())
           liftIO (stuck @?= Nothing)
           nextEvents True
@@ -70,10 +72,10 @@ tests =
           draw Nothing
           liftIO (takeMVar writing)
           liftIO (atomically (traverse_ (writeTBQueue q) [HostInput (millis 0) (Resize (Size 90 24 0 0)), HostGone]))
-          told <- withEffToIO SeqUnlift (\run -> timeout 1_000_000 (run (nextEvents True)))
+          told <- withEffTimeout 1_000_000 (nextEvents True)
           liftIO (putMVar gate ())
           pure told
-        r @?= Just (Just (Events [HostGone, HostResized (Size 80 24 0 0)])),
+        r @?= Just (Just (Events [HostGone, HostResized testSize])),
       testCase "the start of a line is held until its end, or nothing will continue it" $ do
         let part vt = Piece {vt, wraps = True, continues = True}
             -- What is on the host after a frame.
@@ -99,7 +101,7 @@ tests =
           commitOutput (piece (BS.replicate 4_000_000 0x61))
           commitOutput Piece {vt = BS.replicate 1_000_000 0x62, wraps = True, continues = False}
           liftIO (atomically (writeTBQueue q HostGone))
-          told <- withEffToIO SeqUnlift (\run -> timeout 1_000_000 (run (nextEvents True)))
+          told <- withEffTimeout 1_000_000 (nextEvents True)
           liftIO (putMVar gate ())
           pure told
         r @?= Just (Just (Events [HostGone])),
@@ -123,7 +125,7 @@ tests =
 -- five seconds.
 onHost :: (ByteString -> IO Bool) -> (TBQueue Event -> Eff '[Host, IOE] a) -> IO (Maybe a)
 onHost send act = do
-  screen <- newScreen Display {measure = pure (Just (Size 80 24 0 0)), send, widthMode = Clusters, sync = Synchronized, reflow = Rewraps}
+  screen <- newScreen Display {measure = pure (Just testSize), send, widthMode = Clusters, sync = Synchronized, reflow = Rewraps}
   q <- newTBQueueIO 16
   winched <- newTVarIO False
   timeout 5_000_000 (withHostTty screen q winched (\h -> runEff (runHostTty h (act q))))

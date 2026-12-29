@@ -1,3 +1,5 @@
+{-# LANGUAGE StrictData #-}
+
 -- | Carrying out the core's commands (DESIGN.md §1.4, §6.1 C4), through the
 -- effects, against the child's terminal emulator. What a command finds out
 -- comes back as events, which the loop steps before the next it reads.
@@ -19,7 +21,7 @@ where
 import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Host (Host, alarm, commit, commitOutput, finishLine)
-import Canopy.App.View (ChildFrame (..), Showing (..), noChildFrame)
+import Canopy.App.View (ChildFrame, Showing (..), newChildFrame, noChildFrame)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
 import Canopy.Session.Block (Piece (..))
@@ -32,12 +34,12 @@ import Data.Text qualified as T
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Effectful (Eff, (:>))
-import Effectful.State.Static.Local (State, evalState, get, gets, modify)
+import Effectful.State.Static.Local (State, evalState, get, gets, put)
 import Ghostty.Effectful (Ghostty)
 import Ghostty.Effectful.Cell (Cell (..))
 import Ghostty.Effectful.Color (Palette)
 import Ghostty.Effectful.Event (TerminalEvent (..))
-import Ghostty.Effectful.Format (Format (..), FormatOptions (..), Range (..), RowEnd (..), formatOptions, formatRange, rowEnd)
+import Ghostty.Effectful.Format (Format (..), FormatOptions (..), Range (..), RowEnd (..), formatOptions, formatRange, rowEnd, rowWraps)
 import Ghostty.Effectful.Mode (ModeKey (..))
 import Ghostty.Effectful.Point (Coord (..), KnownCoord, Point (..))
 import Ghostty.Effectful.Render (RenderState, cells, dirtyRows, rowY, withFrame, withRenderState)
@@ -139,7 +141,7 @@ command t = \case
   CommitDocs ds -> [] <$ commit ds
   -- As long as Ghostty lets a program hold its screen.
   LimitHold n -> [] <$ alarm 1_000_000 (HoldExpired n)
-  EndHold -> [] <$ (setT t (SetMode ModeSynchronizedOutput) False >> modify (\s -> s {held = Nothing}))
+  EndHold -> [] <$ (setT t (SetMode ModeSynchronizedOutput) False >> holding t False)
   Remember e -> [] <$ remember e
   AskHistory q -> one . EditorAnswer . Recalled q <$> recall q
   -- The completer answers on the loop's thread until a slow one needs a
@@ -168,12 +170,11 @@ gridSize sz = GridSize <$> dim sz.columns <*> dim sz.rows
 
 -- * The watermark
 
--- | Put the watermark at the child's cursor. It is for the primary screen: a
--- full-screen program's marks frame nothing.
+-- | Put the watermark at the child's cursor. It is for the primary screen,
+-- which the caller has checked is active: a full-screen program's marks frame
+-- nothing.
 moveWatermark :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es ()
-moveWatermark t = whenPrimary t () $ do
-  p <- Point @'Active <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
-  putWatermark t AtMark p
+moveWatermark t = cursorAt t >>= putWatermark t AtMark
 
 -- | Put the watermark at a cell of the active area. Rows that are held are
 -- still to be drawn if the program only erased them (regression 146).
@@ -186,8 +187,8 @@ putWatermark t how p = do
   let still r = case how of
         Erasing _ -> Just r {replaced = True}
         AtMark -> Nothing
-        Scrolling -> Nothing
-  modify (\s -> s {watermark = ref, placed = how, held = (>>= still) <$> s.held})
+        Scrolling -> Just r
+  update (\s -> s {watermark = ref, placed = how, held = (>>= still) <$> s.held})
 
 -- | The program has erased the screen, or what is below its cursor. If that
 -- has the watermark in it, it starts again from there, and so does the output
@@ -197,7 +198,7 @@ putWatermark t how p = do
 -- which is printed as it is.
 startAgain :: (State (ChildScreen s) :> es, Host :> es, Ghostty :> es) => Terminal s -> Erased -> Eff es ()
 startAgain t how = whenPrimary t () $ do
-  p <- Point <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
+  p <- cursorAt t
   mark <- watermarkAt @'Active
   was <- gets (.placed)
   case how of
@@ -219,7 +220,7 @@ startAgain t how = whenPrimary t () $ do
 place :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es Place
 place t = whenPrimary t Unplaced $ do
   mark <- watermarkAt @'Active
-  p <- Point <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
+  p <- cursorAt t
   how <- gets (.placed)
   pure $ case (how, mark) of
     (Erasing BelowCursor, Just w) | p == w -> NotBelow
@@ -234,6 +235,15 @@ place t = whenPrimary t Unplaced $ do
 -- | Where the watermark's cell is, if it still has one there.
 watermarkAt :: forall c s es. (State (ChildScreen s) :> es, Ghostty :> es, KnownCoord c) => Eff es (Maybe (Point c))
 watermarkAt = get @(ChildScreen s) >>= maybe (pure Nothing) (refPoint @c) . (.watermark)
+
+-- | Where the child's cursor is.
+cursorAt :: (Ghostty :> es) => Terminal s -> Eff es (Point 'Active)
+cursorAt t = Point <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
+
+-- | Change what is kept, now: a change left for later would keep the state
+-- before it, and that one the state before, with the rows they had copied.
+update :: (State (ChildScreen s) :> es) => (ChildScreen s -> ChildScreen s) -> Eff es ()
+update f = get >>= \s -> put $! f s
 
 -- * Capturing
 
@@ -267,14 +277,13 @@ captureScrolled t = whenPrimary t [] $ do
         if maybe False (.wideNext) end
           then captureShort t from (Point (cols - 1) lastRow)
           else captureSpan t from (Point (cols - 1) lastRow)
-      -- A held frame still shows these rows, which are now above it.
-      was <- gets (.held)
-      continues <- gets ((== Scrolling) . (.placed))
+      !continues <- gets ((== Scrolling) . (.placed))
       putWatermark t Scrolling (Point 0 0)
+      -- A held frame still shows these rows, which are now above it.
       let below r
             | r.replaced = r
             | otherwise = r {from = let (y, _) = r.from in (y + fromIntegral (top - start.row), 0)}
-      modify (\s -> s {held = fmap below <$> was})
+      update (\s -> s {held = fmap below <$> s.held})
       pure $ case above of
         Nothing -> [Piece {vt, wraps, continues}]
         Just ls -> [Piece {vt = ls, wraps = False, continues}, Piece {vt, wraps, continues = True}]
@@ -284,8 +293,8 @@ captureScrolled t = whenPrimary t [] $ do
     lineEnd first' row
       | row <= first' = pure Nothing
       | otherwise =
-          rowEnd t (Point @'Grid 0 (row - 1)) >>= \case
-            Just e | e.softWrapped -> lineEnd first' (row - 1)
+          rowWraps t (Point @'Grid 0 (row - 1)) >>= \case
+            Just True -> lineEnd first' (row - 1)
             _ -> pure (Just (row - 1))
 
 -- | What the terminal holds from the watermark to its cursor, if anything,
@@ -304,7 +313,7 @@ captureRest t above = whenPrimary t Nothing $ do
   cols <- getT t Cols
   rows <- getT t Rows
   start <- fromMaybe (Point 0 0) <$> watermarkAt @'Grid
-  continues <- gets ((== Scrolling) . (.placed))
+  !continues <- gets ((== Scrolling) . (.placed))
   let -- The last cell before the cursor, which waits on the last cell it
       -- wrote when the next character is to wrap.
       end
@@ -356,50 +365,51 @@ vtOptions = (formatOptions Vt) {unwrap = True, trim = False}
 childFrame :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> RenderState r -> Showing -> Eff es ChildFrame
 childFrame t rs how = do
   base <- gets (.basePalette)
-  case how of
-    Hidden -> pure (noChildFrame base)
-    ToCursor -> drawn base
-    ToLast -> drawn base
-  where
-    drawn base = whenPrimary t (noChildFrame base) $ do
+  if how == Hidden
+    then pure (noChildFrame base)
+    else whenPrimary t (noChildFrame base) $ do
       region <- gets (.held) >>= maybe (Just <$> liveRows t) pure
       -- Consumed whatever is drawn, so what changed is always copied.
       withFrame rs $ \f -> do
         changed <- dirtyRows f >>= traverse (\r -> (fromIntegral (rowY r),) <$> cells r)
-        modify (\s -> s {copied = IntMap.union (IntMap.fromList changed) s.copied})
+        update (\s -> s {copied = IntMap.union (IntMap.fromList changed) s.copied})
       copied <- gets (.copied)
       high <- fromIntegral <$> getT t Rows
       pal <- getT t ColorPalette
-      pure ChildFrame {rows = maybe [] (cutRows how (IntMap.filterWithKey (\y _ -> y < high) copied)) region, palette = pal, basePalette = base}
+      pure (newChildFrame (maybe [] (cutRows (how == ToLast) (IntMap.takeWhileAntitone (< high) copied)) region) pal base)
 
--- | The rows from the watermark's to the cursor's, or to the last that holds
--- anything.
-cutRows :: Showing -> IntMap (Vector Cell) -> Shown -> [Vector Cell]
-cutRows how rows r = case how of
-  Hidden -> []
-  ToCursor -> written
-  ToLast -> written <> dropWhileEnd (V.all untouched) (map snd (drop (length written) cells'))
+-- | The rows from the watermark's to the cursor's, and if asked, on to the
+-- last that holds anything.
+cutRows :: Bool -> IntMap (Vector Cell) -> Shown -> [Vector Cell]
+cutRows toLast rows r = map snd written <> (if toLast then dropWhileEnd (V.all untouched) (map snd below) else [])
   where
-    cells' = zipWith (\i (n, cs) -> (n, if i == (0 :: Int) then V.drop (snd r.from) cs else cs)) [0 ..] (IntMap.toAscList (snd (IntMap.split (fst r.from - 1) rows)))
+    (top, left) = r.from
+    (y, x) = r.cursor
+    -- The first column of a row that is output.
+    start n = if n == top then left else 0
     -- What is before the cursor, whose row is output once something is on it.
-    written = [cs | (n, cs) <- cells', n < fst r.cursor || (n == fst r.cursor && snd r.cursor > (if n == fst r.from then snd r.from else 0))]
+    (written, below) =
+      span
+        (\(n, _) -> n < y || n == y && x > start n)
+        [(n, V.drop (start n) cs) | (n, cs) <- IntMap.toAscList (IntMap.dropWhileAntitone (< top) rows)]
     untouched c = T.null (T.strip c.text) && isNothing c.background && c.style == defaultStyle
 
 -- | The rows to draw, as the terminal is now.
 liveRows :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es Shown
 liveRows t = do
   mark <- watermarkAt @'Active
-  y <- fromIntegral <$> getT t CursorY
-  x <- fromIntegral <$> getT t CursorX
-  pure Shown {from = maybe (0, 0) (\p -> (fromIntegral p.row, fromIntegral p.col)) mark, cursor = (y, x), replaced = False}
+  p <- cursorAt t
+  pure Shown {from = maybe (0, 0) at mark, cursor = at p, replaced = False}
+  where
+    at p = (fromIntegral p.row, fromIntegral p.col)
 
 -- | A synchronized-output hold has just begun, at the end of a slice, or
 -- ended. The render state keeps the screen as it was, and here is which of its
 -- rows were to be drawn.
 holding :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Bool -> Eff es ()
 holding t = \case
-  True -> liveRows t >>= \r -> modify (\s -> s {held = Just (Just r)})
-  False -> modify (\s -> s {held = Nothing})
+  True -> liveRows t >>= \r -> update (\s -> s {held = Just (Just r)})
+  False -> update (\s -> s {held = Nothing})
 
 -- | Run the action if the terminal's primary screen is active, or return the
 -- value.

@@ -39,7 +39,13 @@ tests =
 -- that a wide character did not fit, and a point off the grid.
 rowEnds :: [TestTree]
 rowEnds =
-  [ testCase "a row says whether it wraps, and whether a wide character did not fit" $ do
+  [ testCase "a row's wrap alone is as its end says" $ do
+      r <- withConfig (terminalConfig (grid 4 5)) $ \t -> do
+        _ <- feed t "abcdef\r\nxyz"
+        forM [0, 1, 9] $ \y -> let p = Point 0 y :: Point 'Active in (,) <$> rowWraps t p <*> rowEnd t p
+      map fst r @?= [Just True, Just False, Nothing]
+      map (fmap (.softWrapped) . snd) r @?= map fst r,
+    testCase "a row says whether it wraps, and whether a wide character did not fit" $ do
       let g = grid 4 5
       r <- withConfig (terminalConfig g) $ \t -> do
         _ <- feed t (encodeUtf8 @Text "abcdef\r\nxyz\20363")

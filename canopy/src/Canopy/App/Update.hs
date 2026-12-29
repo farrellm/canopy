@@ -58,7 +58,7 @@ update ev m = case ev of
     | otherwise -> (m, [])
   Captured b p -> (m & #store %~ captured m.settings.profile b p, [])
   HoldExpired n
-    | m.holding && n == m.holds -> (m & #holding .~ False, [EndHold | isJust (liveChild m.child)])
+    | n == m.holds -> (m, [EndHold | isJust (liveChild m.child)])
     | otherwise -> (m, [])
   -- The answer's own time is not the editor's concern: only typing and
   -- deleting coalesce, and they are host input.
@@ -128,8 +128,8 @@ terminalEvent c at te m = case te of
   Progress _ -> (m, [])
   ProgramStatus _ -> (m, [])
   -- A program that dies holding would freeze what is drawn of the next.
-  RenderHold True -> let n = m.holds + 1 in (m & #holds .~ n & #holding .~ True, [LimitHold n])
-  RenderHold False -> (m & #holding .~ False, [])
+  RenderHold True -> let n = m.holds + 1 in (m & #holds .~ n, [LimitHold n])
+  RenderHold False -> (m & #holds %~ (+ 1), [])
   UnknownSequence _ -> (m, [])
   Reset -> (m, [])
   ResizeRequest _ -> (m, [])

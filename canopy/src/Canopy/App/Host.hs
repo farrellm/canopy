@@ -203,7 +203,7 @@ next h pending
         Nothing -> burst h (Just (void (idleSince h))) >>= maybe (next h pending) (pure . Events)
         Just t -> do
           passed <- subtract t <$> getMonotonicTimeNSec
-          let left = frameInterval - fromIntegral (min (fromIntegral frameInterval) (passed `div` 1000))
+          let left = frameInterval - fromIntegral (passed `div` 1000)
           if full || left <= 0
             then pure FrameDue
             else registerDelay left >>= fmap (maybe FrameDue Events) . burst h . Just . (readTVar >=> check)

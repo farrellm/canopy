@@ -35,6 +35,7 @@ module Ghostty.Effectful.Internal.Format
     -- * Row ends
     RowEnd (..),
     readRowEnd,
+    readRowWraps,
   )
 where
 
@@ -49,6 +50,7 @@ import Ghostty.Effectful.Error (CallSite (..), ResultCode (..))
 import Ghostty.Effectful.Internal.Convert (emptyRef, flagBits, toPoint)
 import Ghostty.Effectful.Internal.Error (expectSuccess, newHandle, optionalVia, outVia)
 import Ghostty.Effectful.Internal.Keys (getData)
+import Ghostty.Effectful.Internal.Render (rowValue)
 import Ghostty.Effectful.Internal.Terminal (Terminal (..), unlessPastHistory)
 import Ghostty.Effectful.Point (KnownCoord, Point (..))
 import Ghostty.Effectful.Terminal.Keys (TerminalData (..))
@@ -82,7 +84,6 @@ import Ghostty.FFI.Formatter
 import Ghostty.FFI.GridRef (GhosttyGridRef, ghosttyGridRefCell, ghosttyGridRefRow)
 import Ghostty.FFI.Screen
   ( ghosttyCellGet,
-    ghosttyRowGet,
     pattern GhosttyCellDataWide,
     pattern GhosttyCellWideSpacerHead,
     pattern GhosttyRowDataWrap,
@@ -292,12 +293,22 @@ readRowEnd t p = do
   gridRef t (p {col = cols - 1} `asTypeOf` p)
     >>= traverse
       ( \ref -> with ref $ \rp -> do
-          row <- outVia (CallSite "ghostty_grid_ref_row") (ghosttyGridRefRow rp)
-          wrap :: CBool <- outVia (CallSite "ghostty_row_get GHOSTTY_ROW_DATA_WRAP") (ghosttyRowGet row GhosttyRowDataWrap . castPtr)
+          softWrapped <- refWraps rp
           cell <- outVia (CallSite "ghostty_grid_ref_cell") (ghosttyGridRefCell rp)
           wide <- outVia (CallSite "ghostty_cell_get GHOSTTY_CELL_DATA_WIDE") (ghosttyCellGet cell GhosttyCellDataWide . castPtr)
-          pure RowEnd {softWrapped = toBool wrap, wideNext = wide == GhosttyCellWideSpacerHead}
+          pure RowEnd {softWrapped, wideNext = wide == GhosttyCellWideSpacerHead}
       )
+
+-- | Whether the row of a point is soft-wrapped, which is less to read than all
+-- of 'readRowEnd'; 'Nothing' if the point is outside its coordinate system.
+readRowWraps :: (KnownCoord c) => Terminal s -> Point c -> IO (Maybe Bool)
+readRowWraps t p = gridRef t p >>= traverse (`with` refWraps)
+
+-- | Whether a grid reference's row is soft-wrapped.
+refWraps :: Ptr GhosttyGridRef -> IO Bool
+refWraps rp = do
+  row <- outVia (CallSite "ghostty_grid_ref_row") (ghosttyGridRefRow rp)
+  toBool @CBool <$> rowValue row GhosttyRowDataWrap
 
 -- | The library's extras: a bit per field of 'TerminalExtras' and its
 -- 'ScreenExtras'.

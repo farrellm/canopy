@@ -7,30 +7,24 @@
 module Test.Canopy.App.Screen (tests) where
 
 import Canopy.App.Event (Event (..))
-import Canopy.App.Host (Host (..), Next (..))
+import Canopy.App.Host (Drawn (..))
 import Canopy.App.Interpret (gridSize)
-import Canopy.App.Model (Model (..), initialModel)
-import Canopy.App.Run (eventLoop)
-import Canopy.App.View (ChildFrame (..), rowLine)
-import Canopy.Child (Script (..), ScriptError, Sent (..), Step (..), runChildScripted)
+import Canopy.App.Model (Model (..))
+import Canopy.App.View (newChildFrame, rowLine)
+import Canopy.Child (Sent (..), Step (..))
 import Canopy.Child.Model (ChildEvent (..), ChildId (..))
 import Canopy.Session.Block (Block, content)
-import Canopy.Session.Line (Unended, addPiece, endLine, noLine)
 import Canopy.Session.Store (blocks)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Effectful (Eff, IOE, runEff, (:>))
-import Effectful.Dispatch.Dynamic (interpret)
-import Effectful.Error.Static (runErrorNoCallStack)
-import Effectful.State.Static.Local (State, evalState, modify, state)
 import Ghostty.Effectful (Ghostty, runGhostty)
 import Ghostty.Effectful.Cell (Cell (..), CellWidth (..))
 import Ghostty.Effectful.Format (Format (..), format, formatOptions)
 import Ghostty.Effectful.Render (allRows, cells, withFrame, withRenderState)
 import Ghostty.Effectful.Terminal (GridSize (..), Terminal, TerminalData (..), TerminalOption (..), extent, feed, getT, noCellPixels, resize, setT, terminalConfig, withTerminal)
-import Tendril.Effect (runCompleterFromHistory, runHistoryPure)
 import Tendril.Render.Doc (Inline (..), Line (..))
 import Tendril.Render.Style (Color (..), Style (..), plain)
 import Tendril.Term.Input (Size (..))
@@ -38,11 +32,12 @@ import Tendril.Term.Output (Reflow (..), Sync (..))
 import Tendril.Term.Screen (Display (..), newScreen)
 import Tendril.Term.Screen qualified as Screen
 import Tendril.Text.Width (WidthMode (..))
+import Test.Canopy.App.Support (chunks, ended, outputStart, playWith, prompt)
 import Test.Canopy.App.Update (enter, keys, testSettings)
 import Test.QuickCheck (Gen, Property, choose, counterexample, elements, forAll, forAllShrink, frequency, ioProperty, listOf, shrinkList, vectorOf, (===), (==>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsStringDiff)
-import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
 
 tests :: TestTree
@@ -52,24 +47,24 @@ tests =
     [ golden "typing" "output while typing" $
         [wrote prompt, keys "count" <> [enter], wrote ("count\r\n" <> outputStart <> "one\r\n")]
           <> [keys "ne", wrote "two\r\n", keys "xt", wrote "three\r\n", [enter]]
-          <> [wrote ("four\r\n" <> ended <> prompt), wrote ("next\r\n" <> outputStart <> "five\r\n" <> ended <> prompt)],
+          <> [wrote ("four\r\n" <> ended "0" <> prompt), wrote ("next\r\n" <> outputStart <> "five\r\n" <> ended "0" <> prompt)],
       golden "progress" "a progress bar animates in place and is printed once" $
         [wrote prompt, keys "get" <> [enter], wrote ("get\r\n" <> outputStart)]
           <> [wrote ("\r[" <> BS.replicate n 0x23 <> BS.replicate (4 - n) 0x20 <> "]") | n <- [0 .. 4]]
-          <> [wrote ("\r\ndone\r\n" <> ended <> prompt)],
+          <> [wrote ("\r\ndone\r\n" <> ended "0" <> prompt)],
       golden "scrolling" "output taller than the screen scrolls into the host's scrollback" $
         [wrote prompt, keys "long" <> [enter], wrote ("long\r\n" <> outputStart)]
           <> [wrote (BS.concat ["line " <> show i <> "\r\n" | i <- [n .. n + 4 :: Int]]) | n <- [1, 6, 11]]
-          <> [wrote (ended <> prompt)],
+          <> [wrote (ended "0" <> prompt)],
       golden "rows" "rows drawn over each other by a cursor that moves up among them" $
         [wrote prompt, keys "up" <> [enter], wrote ("up\r\n" <> outputStart <> "a 0%\r\nb 0%\r\nc 0%\r\n")]
-          <> [wrote "\ESC[3A\ra 50%", wrote "\r\n\nc 99%\ESC[2A", wrote ("\ra 100%\r\nb 100%\r\nc 100%\r\n" <> ended <> prompt)],
+          <> [wrote "\ESC[3A\ra 50%", wrote "\r\n\nc 99%\ESC[2A", wrote ("\ra 100%\r\nb 100%\r\nc 100%\r\n" <> ended "0" <> prompt)],
       golden "clear" "a clear starts the running output again, under what was printed" $
-        [wrote prompt, keys "a" <> [enter], wrote ("a\r\n" <> outputStart <> "kept\r\n" <> ended <> prompt)]
-          <> [keys "top" <> [enter], wrote ("top\r\n" <> outputStart <> "frame 1\r\n"), wrote "\ESC[H\ESC[2Jframe 2\r\n", wrote (ended <> prompt)],
+        [wrote prompt, keys "a" <> [enter], wrote ("a\r\n" <> outputStart <> "kept\r\n" <> ended "0" <> prompt)]
+          <> [keys "top" <> [enter], wrote ("top\r\n" <> outputStart <> "frame 1\r\n"), wrote "\ESC[H\ESC[2Jframe 2\r\n", wrote (ended "0" <> prompt)],
       golden "hold" "synchronized output is drawn as it was until it ends" $
         [wrote prompt, keys "s" <> [enter], wrote ("s\r\n" <> outputStart <> "frame 1")]
-          <> [wrote "\ESC[?2026h\r\ESC[Khalf", keys "x", wrote "\rframe 2\ESC[?2026l", wrote ("\r\n" <> ended <> prompt)],
+          <> [wrote "\ESC[?2026h\r\ESC[Khalf", keys "x", wrote "\rframe 2\ESC[?2026l", wrote ("\r\n" <> ended "0" <> prompt)],
       -- Regression 146 (DESIGN.md §12.2): the rows went until the hold ended, in
       -- a frame drawn meanwhile.
       testCase "regression 146: a clear in synchronized output is not seen until it ends" $ do
@@ -107,7 +102,7 @@ tests =
         let long = T.concat ["<" <> show i <> ">" | i <- [1 .. 300 :: Int]]
             out = "\ESC[1m\ESC]8;;http://x\ESC\\before\r\n" <> encodeUtf8 (T.replace "<99>" "\20363" long)
         for_ [7, 64, 5000] $ \size -> do
-          (_, frames) <- session ([wrote prompt, keys "a" <> [enter], wrote ("a\r\n" <> outputStart)] <> map wrote (chunks size out) <> [wrote ("\r\nafter\r\n" <> ended <> prompt)])
+          (_, frames) <- session ([wrote prompt, keys "a" <> [enter], wrote ("a\r\n" <> outputStart)] <> map wrote (chunks size out) <> [wrote ("\r\nafter\r\n" <> ended "0" <> prompt)])
           wide <- maybe (fail "no grid") pure (GridSize <$> extent 2000 <*> extent 8)
           g <- grid
           -- Widened, the host joins the rows that it wrapped itself.
@@ -134,15 +129,9 @@ tests =
     golden name what bursts =
       goldenVsStringDiff what (\ref new -> ["diff", "-u", ref, new]) ("test/golden/" <> name <> ".golden") (dump <$> screens bursts)
     dump shown = encodeUtf8 (T.intercalate "\n" [T.unlines (("--- frame " <> show n) : T.lines s) | (n, s) <- zip [1 :: Int ..] shown])
-    chunks n bs = if BS.null bs then [] else let (a, b) = BS.splitAt n bs in a : chunks n b
 
 c0 :: ChildId
 c0 = ChildId 0
-
-prompt, outputStart, ended :: ByteString
-prompt = "\ESC]133;A\afake> \ESC]133;B\a"
-outputStart = "\ESC]133;C\a"
-ended = "\ESC]133;D;0\a"
 
 -- | The child wrote this.
 wrote :: ByteString -> [Event]
@@ -178,14 +167,14 @@ screens bursts = do
 -- | The output of one block, whose events these are, drawn as they come.
 blockOf :: [[Event]] -> IO [Block]
 blockOf evs = do
-  (m, _) <- session ([wrote prompt, keys "a" <> [enter], wrote ("a\r\n" <> outputStart)] <> evs <> [wrote (ended <> prompt)])
+  (m, _) <- session ([wrote prompt, keys "a" <> [enter], wrote ("a\r\n" <> outputStart)] <> evs <> [wrote (ended "0" <> prompt)])
   pure (toList (blocks m.store))
 
--- | Run the loop over the bursts, against a child that is sent anything, and a
--- host that keeps what each frame writes, the last first.
+-- | Run the loop over the bursts, against a child that is sent anything, and
+-- draw what it asked for on a host that keeps what each frame writes, the last
+-- first. Nothing the loop sees comes from the drawing, so it can come after.
 session :: [[Event]] -> IO (Model, [ByteString])
 session bursts = do
-  g <- grid
   frames <- newIORef []
   screen <-
     newScreen
@@ -196,43 +185,12 @@ session bursts = do
           sync = Synchronized,
           reflow = Rewraps
         }
-  r <-
-    runEff
-      . fmap fst
-      . runHistoryPure []
-      . runCompleterFromHistory
-      . runErrorNoCallStack @ScriptError
-      . evalState @[Event] []
-      . evalState @[[Event]] bursts
-      . evalState noLine
-      . runChildScripted (\e -> modify @[Event] (<> [FromChild e])) [Runs [Expect (Sent (t <> "\n")) | t <- sentBy bursts]]
-      . runGhostty
-      $ withTerminal (terminalConfig g)
-      $ \t -> hostOn screen (eventLoop t (initialModel testSettings small))
-  m <- case r of
-    Right (Right m) -> pure m
-    Right (Left mismatch) -> assertFailure ("libghostty-vt: " <> show mismatch)
-    Left e -> assertFailure ("the script: " <> show e)
+  (m, drawn) <- playWith testSettings small [Expect (Sent (t <> "\n")) | t <- sentBy bursts] bursts
+  for_ drawn $ \case
+    Live d -> Screen.draw screen d
+    Committed ds -> traverse_ (Screen.enqueue screen . Screen.Document) ds
+    Printed bs -> Screen.enqueue screen (Screen.Output bs)
   (m,) <$> readIORef frames
-  where
-    hostOn :: (State [Event] :> es, State [[Event]] :> es, State Unended :> es, IOE :> es) => Screen.Screen -> Eff (Host : es) a -> Eff es a
-    hostOn screen = interpret $ \_ -> \case
-      NextEvents True -> pure FrameDue
-      NextEvents False ->
-        state @[Event] (,[]) >>= \case
-          [] -> state @[[Event]] $ \case
-            [] -> (NoMore, [])
-            b : rest -> (Events b, rest)
-          evs -> pure (Events evs)
-      Draw d -> liftIO (Screen.draw screen d)
-      Commit ds -> unless (null ds) (finish screen) >> liftIO (traverse_ (Screen.enqueue screen . Screen.Document) ds)
-      CommitOutput p -> state (addPiece p) >>= traverse_ (printed screen)
-      FinishLine -> finish screen
-      Alarm _ _ -> pass
-    finish :: (State Unended :> es, IOE :> es) => Screen.Screen -> Eff es ()
-    finish screen = state ((,noLine) . endLine) >>= traverse_ (printed screen)
-    printed :: (IOE :> es) => Screen.Screen -> ByteString -> Eff es ()
-    printed screen = liftIO . Screen.enqueue screen . Screen.Output
 
 -- | The inputs that the bursts enter, which the script expects.
 sentBy :: [[Event]] -> [ByteString]
@@ -253,7 +211,7 @@ styled bs = do
     _ <- feed t bs
     pal <- getT t ColorPalette
     row <- rowsOf t
-    pure (maybe [] (\cs -> (rowLine (ChildFrame [] pal base) cs).inlines) (viaNonEmpty head row))
+    pure (maybe [] (\cs -> (rowLine (newChildFrame [] pal base) cs).inlines) (viaNonEmpty head row))
 
 rowsOf :: (Ghostty :> es) => Terminal s -> Eff es [Vector Cell]
 rowsOf t = withRenderState t $ \rs -> withFrame rs (allRows >=> traverse cells)

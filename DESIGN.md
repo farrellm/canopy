@@ -989,7 +989,7 @@ every signature would hide the errors that matter. The version check in `runGhos
 | `Ghostty.Effectful.Terminal` | new/free/reset/resize, `feed`, typed get/set, scroll viewport, grid refs, tracked refs |
 | `Ghostty.Effectful.Event` | `TerminalEvent` and the values it carries (§4.5) |
 | `Ghostty.Effectful.Render` | render state, frames, dirty rows, cells, cursor, colours, kitty-graphics placements |
-| `Ghostty.Effectful.Format` | plain / VT / HTML formatting of a terminal's active screen (scrollback included), or of a range of it: a span between two points, a block, or whole rows; and how a row ends (`rowEnd`: soft-wrapped, or its last column left empty for a wide character), for a caller that formats a terminal in parts. Each format sets every formatter option (`EMIT`, `UNWRAP`, `TRIM`, `EXTRAS`, `SELECTION`), since a new formatter's defaults are the library's, not canopy's (regression 10) |
+| `Ghostty.Effectful.Format` | plain / VT / HTML formatting of a terminal's active screen (scrollback included), or of a range of it: a span between two points, a block, or whole rows; and how a row ends (`rowEnd`: soft-wrapped, or its last column left empty for a wide character; or `rowWraps`, the first alone), for a caller that formats a terminal in parts. Each format sets every formatter option (`EMIT`, `UNWRAP`, `TRIM`, `EXTRAS`, `SELECTION`), since a new formatter's defaults are the library's, not canopy's (regression 10) |
 | `Ghostty.Effectful.Encode` | key, mouse, focus, paste, size-report, mode-report and colour-scheme-report encoding, configured from a terminal's modes |
 | `Ghostty.Effectful.Input` | the plain values encoders take: `Key`, `Mods`, `KeyEvent`, `MouseEvent` |
 | `Ghostty.Effectful.Parse` | standalone OSC and SGR parsers |

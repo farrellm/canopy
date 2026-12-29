@@ -4,29 +4,22 @@
 -- thread and no pseudo-terminal.
 module Test.Canopy.App.Run (tests) where
 
-import Canopy.App.Event (Event (FromChild))
-import Canopy.App.Host (Drawn (..), runHostScripted)
-import Canopy.App.Interpret (gridSize)
-import Canopy.App.Model (ChildState (..), ExitStatus (..), Model (..), Settings (..), initialModel)
-import Canopy.App.Run (eventLoop)
-import Canopy.Child (Script (..), ScriptError, Sent (..), Step (..), runChildScripted)
+import Canopy.App.Event (Event)
+import Canopy.App.Host (Drawn (..))
+import Canopy.App.Model (ChildState (..), ExitStatus (..), Model (..), Settings (..))
+import Canopy.Child (Sent (..), Step (..))
 import Canopy.Profile (Profile (..))
 import Canopy.Profile.Builtin (generic)
 import Canopy.Session.Block (Block (..), BlockStatus (..), content)
 import Canopy.Session.Store (blocks)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
-import Effectful (runEff)
-import Effectful.Error.Static (runErrorNoCallStack)
-import Effectful.State.Static.Local (evalState, modify, state)
-import Ghostty.Effectful (runGhostty)
-import Ghostty.Effectful.Terminal (terminalConfig, withTerminal)
 import System.Exit (ExitCode (..))
 import System.Posix.Process qualified as Process
-import Tendril.Effect (runCompleterFromHistory, runHistoryPure)
+import Test.Canopy.App.Support (chunks, ended, outputStart, playWith, prompt)
 import Test.Canopy.App.Update (cooked, ctrl, enter, keys, pasted, testSettings, testSize)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 
 tests :: TestTree
 tests =
@@ -133,7 +126,7 @@ tests =
         viaNonEmpty last ended' @?= Just (Live Nothing),
       testCase "a profile's recogniser reads the whole of a long block" $ do
         let recogniser out = if "line 1\r\n" `T.isPrefixOf` out && "line 40000" `T.isSuffixOf` out then Succeeded else Failed
-        (m, _) <- playWith testSettings {profile = generic {recognise = Just recogniser}} (session [[outputStart <> flood <> "\ESC]133;D\a" <> prompt]]) [keys "a" <> [enter]]
+        (m, _) <- playWith testSettings {profile = generic {recognise = Just recogniser}} testSize (session [[outputStart <> flood <> "\ESC]133;D\a" <> prompt]]) [keys "a" <> [enter]]
         map (.status) (toList (blocks m.store)) @?= [Just Succeeded],
       -- An echo of more rows than the screen has scrolls away.
       testCase "a long input's echo is no part of its output" $ do
@@ -326,9 +319,6 @@ tests =
       Printed _ -> False
     stored m = map (\b -> (b.input, content b, b.status)) (toList (blocks m.store))
     contents m = map content (toList (blocks m.store))
-    outputStart = "\ESC]133;C\a"
-    ended st = "\ESC]133;D;" <> st <> "\a"
-    prompt = "\ESC]133;A\afake> \ESC]133;B\a"
     -- An input's echo, its output of whole lines, and what is drawn next.
     replied input out next = input <> "\r\n" <> outputStart <> out <> "\r\n" <> ended "0" <> next
     -- One input, @a@, and what the child writes for it.
@@ -339,30 +329,8 @@ tests =
       Write prompt : concat [Expect (Sent (input <> "\n")) : map Write ws | (input, ws) <- zip ["a", "b", "c"] replies]
     floodLines = BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 40000 :: Int]]
     flood = floodLines <> "\r\n"
-    chunks n bs = if BS.null bs then [] else let (a, b) = BS.splitAt n bs in a : chunks n b
 
 -- | Run a whole session against a scripted child and host: the model it ends
 -- with, and what was drawn.
 play :: [Step] -> [[Event]] -> IO (Model, [Drawn])
-play = playWith testSettings
-
--- | 'play' with these settings.
-playWith :: Settings -> [Step] -> [[Event]] -> IO (Model, [Drawn])
-playWith settings script bursts = do
-  grid <- maybe (assertFailure "no grid") pure (gridSize testSize)
-  r <-
-    runEff
-      . fmap fst
-      . runHistoryPure []
-      . runCompleterFromHistory
-      . runErrorNoCallStack @ScriptError
-      . evalState @[Event] []
-      . runChildScripted (\e -> modify @[Event] (<> [FromChild e])) [Runs script]
-      . runGhostty
-      $ withTerminal (terminalConfig grid)
-      $ \t ->
-        runHostScripted (state @[Event] (,[])) bursts (eventLoop t (initialModel settings testSize))
-  case r of
-    Right (Right done) -> pure done
-    Right (Left mismatch) -> assertFailure ("libghostty-vt: " <> show mismatch)
-    Left e -> assertFailure ("the script: " <> show e)
+play = playWith testSettings testSize

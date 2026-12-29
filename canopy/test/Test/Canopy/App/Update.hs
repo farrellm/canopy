@@ -184,7 +184,7 @@ tests =
         unmarked cs @?= [LimitHold 1]
         snd (continue m [HoldExpired 1]) @?= [EndHold]
         snd (continue m [hold False, HoldExpired 1]) @?= []
-        snd (continue m [hold False, hold True, HoldExpired 1]) @?= [LimitHold 2],
+        snd (continue m [hold False, hold True, HoldExpired 1]) @?= [LimitHold 3],
       testCase "an input queued before a continuation prompt goes out at it" $ do
         let (_, cs) = run (atPrompt <> typed ["if x:", "  y"] <> [marks [PromptStart ContinuationPrompt]])
         filter isSend cs @?= [SendChild c0 "if x:\n", SendChild c0 "  y\n"],

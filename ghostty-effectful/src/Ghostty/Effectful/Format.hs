@@ -19,6 +19,7 @@ module Ghostty.Effectful.Format
     -- * Row ends
     RowEnd (..),
     rowEnd,
+    rowWraps,
 
     -- * Options
     Format (..),
@@ -46,6 +47,7 @@ import Ghostty.Effectful.Internal.Format
     noScreenExtras,
     noTerminalExtras,
     readRowEnd,
+    readRowWraps,
   )
 import Ghostty.Effectful.Internal.Terminal (Terminal)
 import Ghostty.Effectful.Point (KnownCoord, Point)
@@ -71,3 +73,10 @@ formatRange t o r =
 rowEnd :: (Ghostty :> es, KnownCoord c) => Terminal s -> Point c -> Eff es (Maybe RowEnd)
 rowEnd t p =
   ownedIO "rowEnd" (readRowEnd t p)
+
+-- | Whether the row of a point is soft-wrapped, as 'rowEnd' says, for a caller
+-- that asks it of many rows and needs no more: 'Nothing' if the point is
+-- outside its coordinate system.
+rowWraps :: (Ghostty :> es, KnownCoord c) => Terminal s -> Point c -> Eff es (Maybe Bool)
+rowWraps t p =
+  ownedIO "rowWraps" (readRowWraps t p)
