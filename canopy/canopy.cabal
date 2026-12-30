@@ -53,6 +53,7 @@ library
     Canopy.Profile.Builtin.Generic
     Canopy.Session.Block
     Canopy.Session.Frame
+    Canopy.Session.Line
     Canopy.Session.Store
     Canopy.Units
   other-modules:    Paths_canopy
@@ -84,6 +85,7 @@ library
     , tree-sitter-effectful
     , text ^>=2.1
     , unix ^>=2.8
+    , vector ^>=0.13
 
   mixins:
     base hiding (Prelude),
@@ -98,8 +100,12 @@ executable canopy
 
   -- Tendril.Term.Tty's handlers run while a write blocks only on the threaded
   -- runtime (§5.7, D42). Its runtime takes no options, from the command line
-  -- or GHCRTS: both are the child's (`canopy ghci +RTS -M4g`).
-  ghc-options:      -threaded -rtsopts=ignoreAll
+  -- or GHCRTS: both are the child's (`canopy ghci +RTS -M4g`). Three
+  -- capabilities, for the child's reader, the loop and the drawing thread
+  -- (§12.2, D52), and a sequential collector, which they are too few for.
+  ghc-options:
+    -threaded -rtsopts=ignoreAll "-with-rtsopts=-N3 -qg"
+
   build-depends:
     , base ^>=4.21.2.0
     , canopy
@@ -128,8 +134,12 @@ test-suite canopy-test
 
   other-modules:
     Test.Canopy
+    Test.Canopy.App.Host
+    Test.Canopy.App.Interpret
     Test.Canopy.App.Run
+    Test.Canopy.App.Screen
     Test.Canopy.App.Session
+    Test.Canopy.App.Support
     Test.Canopy.App.Update
     Test.Canopy.Child
     Test.Canopy.Child.Paste
@@ -149,12 +159,16 @@ test-suite canopy-test
     , effectful-plugin ^>=2.2
     , ghostty-effectful
     , optics ^>=0.4.2
+    , QuickCheck ^>=2.19
     , stm ^>=2.5
     , tasty ^>=1.5
+    , tasty-golden ^>=2.3.5
     , tasty-hunit ^>=0.10.2
+    , tasty-quickcheck ^>=0.11.1
     , tendril
     , text ^>=2.1
     , unix ^>=2.8
+    , vector ^>=0.13
 
   mixins:
     base hiding (Prelude),

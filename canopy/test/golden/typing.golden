@@ -1,0 +1,72 @@
+--- frame 1
+>
+cursor 0 2
+
+--- frame 2
+> count
+>
+cursor 1 2
+
+--- frame 3
+> count
+one
+>
+cursor 2 2
+
+--- frame 4
+> count
+one
+> ne
+cursor 2 4
+
+--- frame 5
+> count
+one
+two
+> ne
+cursor 3 4
+
+--- frame 6
+> count
+one
+two
+> next
+cursor 3 6
+
+--- frame 7
+> count
+one
+two
+three
+> next
+cursor 4 6
+
+--- frame 8
+> count
+one
+two
+three
+> next
+>
+cursor 5 2
+
+--- frame 9
+> count
+one
+two
+three
+four
+> next
+>
+cursor 6 2
+
+--- frame 10
+> count
+one
+two
+three
+four
+> next
+five
+>
+cursor 7 2

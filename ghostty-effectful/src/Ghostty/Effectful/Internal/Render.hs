@@ -44,6 +44,7 @@ module Ghostty.Effectful.Internal.Render
     rowKey,
     getFrameData,
     getRowData,
+    rowValue,
 
     -- * Cells
     copyCells,

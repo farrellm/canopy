@@ -9,18 +9,20 @@ module Canopy.Session.Store
 
     -- * Reading
     blocks,
+    block,
 
     -- * Recording
     open,
     continue,
     append,
+    restart,
     finish,
   )
 where
 
-import Canopy.Session.Block (Block (..), BlockId (..), BlockStatus, newBlock)
+import Canopy.Session.Block (Block (..), BlockId (..), BlockStatus, Piece, newBlock)
 import Data.Sequence qualified as Seq
-import Optics ((%~), (?~))
+import Optics ((%~), (.~), (?~))
 
 -- | The blocks. A 'BlockId' is its block's index.
 newtype Store = Store (Seq Block)
@@ -34,6 +36,10 @@ noBlocks = Store mempty
 blocks :: Store -> Seq Block
 blocks (Store bs) = bs
 
+-- | A block, if the store has it.
+block :: BlockId -> Store -> Maybe Block
+block (BlockId i) (Store bs) = Seq.lookup i bs
+
 -- | Start a block with this input.
 open :: Text -> Store -> (BlockId, Store)
 open t (Store bs) = (BlockId (Seq.length bs), Store (bs Seq.|> newBlock t))
@@ -43,8 +49,12 @@ continue :: BlockId -> Text -> Store -> Store
 continue b t = adjust b (#input %~ (<> "\n" <> t))
 
 -- | Add output captured for a block.
-append :: BlockId -> ByteString -> Store -> Store
-append b bs = adjust b (#content %~ (<> bs))
+append :: BlockId -> Piece -> Store -> Store
+append b p = adjust b (#pieces %~ (Seq.|> p))
+
+-- | Drop a block's output so far, which was the echo of its input.
+restart :: BlockId -> Store -> Store
+restart b = adjust b (#pieces .~ mempty)
 
 -- | Say how a block ended. The status is forced: one a recogniser is still to
 -- work out would keep the whole plain text it reads.

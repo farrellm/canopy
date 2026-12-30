@@ -48,6 +48,37 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- The view (M3.6, DESIGN.md §7.3, §8.3, §12.2, D52, D53): a running block's output is shown as it comes, so a
+  progress bar animates in place, and is printed into the host's scrollback, once, as it scrolls out of the
+  child's screen or the block ends. A block longer than the child's scrollback keeps its start. Synchronized
+  output is drawn when it ends, or after a second. Output in no block (a banner, a job's notice, a program that
+  marks nothing) is printed too. Frames are at least 8 ms apart and drawn by a thread of their own, so a slow
+  host holds back neither keys nor `C-c`. 100 MB of output takes about twice raw `cat`, from six times as first
+  built (§12.3). `canopy-test` has screen goldens and properties, and runs at CI's fixed seed.
+  - An input that waits for the child is printed when it is sent, after the output of the inputs before it,
+    where it was printed above that output when it was entered (regression 142).
+  - A prompt after a program cleared the screen is a new one, where a child that marks only its prompts was
+    left busy, inside a shell that marks its output (regression 143).
+  - A prompt that holds the end-of-command mark, drawn again, no longer ends the block of the input just sent
+    and sends the next one early (regression 144).
+  - A wide character that wraps between two captured pieces of a block is in it once (regression 145).
+  - A program that clears the screen inside synchronized output keeps its rows on the host until the output
+    ends, where a frame drawn meanwhile had none of them (regression 146).
+  - A later line of an input of several, from a child that marks only its prompts, has the start of its output
+    in its block when that is longer than the screen (regression 148).
+  - What a program writes after it clears the screen is on a line of its own in its block, also when a line that
+    had scrolled away in part was cleared (regression 149).
+  - A line of output that scrolls away in parts is one line on the host, where each part ended in a line break:
+    its start is held back until it ends, or 1 MiB of it waits (`Canopy.Session.Line`, regression 150).
+  - The output of an input that was queued is shown as it comes also from a child that marks only its prompts'
+    starts, where none of it was shown until the next prompt (regression 151).
+  - A background job's output that scrolls the prompt away is printed also from a child that marks no prompt's
+    end, as kitty's shell integration does not, where all of it was lost (regression 152).
+  - What a program writes after it clears the screen with a selective erase (`CSI ? J`, `CSI ? 2 J`) is in its
+    block and on the host, where it could be missing from both (regression 153).
+  - A full-screen program that ends inside synchronized output no longer has its rows drawn as the block's
+    output until that ends (regression 154).
+  - A resize while the host takes no bytes no longer holds the loop, and `C-c`, until it does (regression 147).
 - Profiles, framing and blocks (M3.5, DESIGN.md §6.4, §7.1, §7.3, D51): `Canopy.Profile` (what selects a
   profile, what it starts, how it reads a block's status) and the generic one;
   `Canopy.Session.Block` and `.Store`, a session's blocks, each with its input, its output captured
@@ -285,6 +316,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M2: tendril
 
+- `Tendril.Term.Screen.enqueue` (M3.6, DESIGN.md §5.8, D53): documents, or output already in VT, for the next
+  draw to print, in one write with it. `Tendril.Term.Output.commit` takes `Printed` pieces: `Cells` or `Verbatim`.
 - `Tendril.Term.Screen` (M3.6, DESIGN.md §5.8, D50): what a driver has drawn on the host, behind a lock.
   `Tendril.Run` and canopy's host both draw through it, where canopy had a copy. They also share
   `Tendril.Term.Tty`'s `listen`, the input thread's loop, `Tendril.Term.Session`'s `withScreen`, which
@@ -304,6 +337,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
     which canopy's child was told as 0 (regression 140).
   - A commit to a terminal that is gone (`EIO`, `EPIPE`) is dropped, where each was kept and laid out again
     by every later one, so a program that outlived its terminal grew without bound (regression 141).
+  - `hostSize` and `resize` do not wait for a draw that is being written (regression 147).
 - `scripts/gen-unicode-tables.py` writes `Tendril.Text.Unicode.Tables` from the UCD at 18.0.0,
   libghostty-vt 1.0.0's version (its uucode's copies are byte-identical to unicode.org's, whose sums
   the script pins): each code point's `Grapheme_Cluster_Break`, `Indic_Conjunct_Break`,

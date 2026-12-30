@@ -30,7 +30,7 @@ import Control.Concurrent (forkIO, forkIOWithUnmask, killThread, threadDelay)
 import Control.Concurrent.STM (TBQueue, flushTBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
 import Control.Exception (finally, throwIO)
 import Data.ByteString qualified as BS
-import Effectful (Eff, IOE, UnliftStrategy (..), runEff, runPureEff, withEffToIO, (:>))
+import Effectful (Eff, IOE, runEff, runPureEff, (:>))
 import Effectful.Error.Static (runErrorNoCallStack)
 import Effectful.State.Static.Local (modify, runState)
 import System.Directory (doesDirectoryExist)
@@ -40,6 +40,7 @@ import System.Posix.Process (ProcessStatus (..))
 import System.Posix.Signals (sigHUP, sigINT)
 import System.Timeout (timeout)
 import Tendril.Term.Input (Size (..))
+import Test.Canopy.App.Support (withEffTimeout)
 import Test.Canopy.Child.Pty (child, size, withTestPath)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
@@ -424,10 +425,6 @@ failureOf q cid =
   event q >>= \case
     Failed c f | c == cid -> pure f
     _ -> failureOf q cid
-
--- | Run the action, or 'Nothing' if it took longer than the microseconds.
-withEffTimeout :: (IOE :> es) => Int -> Eff es a -> Eff es (Maybe a)
-withEffTimeout us act = withEffToIO SeqUnlift $ \run -> timeout us (run act)
 
 -- | An OSC 133 mark, as the fake REPL writes it.
 mark :: ByteString -> ByteString

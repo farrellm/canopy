@@ -30,7 +30,7 @@ where
 import Canopy.App.Command (Command (..))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
 import Canopy.Profile (Profile)
-import Canopy.Session.Block (BlockId)
+import Canopy.Session.Block (BlockId, Piece)
 import Canopy.Session.Frame (Marks, Scan, noMarks, scanStart)
 import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
@@ -40,6 +40,7 @@ import Tendril.Editor (EditorState, Plugins)
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (Theme)
 import Tendril.Keymap.Emacs (emacs)
+import Tendril.Render.Doc (Doc)
 import Tendril.Term.Input (Size)
 import Tendril.Text.Width (WidthMode)
 
@@ -72,9 +73,14 @@ data PromptInfo = PromptInfo
     childId :: ChildId,
     -- | the lines sent that the child had still to read when the prompt came:
     -- only one of them can be continued there, or run with no mark of its own
-    unreadAtPrompt :: Word
+    unreadAtPrompt :: Word,
+    -- | output that has scrolled away since, and is printed, while there are
+    -- such lines: it is the next one's, if that turns out to have run
+    scrolledSince :: Seq Piece
   }
   deriving stock (Eq, Show)
+
+makeFieldLabelsNoPrefix ''PromptInfo
 
 -- | How far the child has said it is with a submission, by its marks (§7.3).
 data Progress
@@ -113,7 +119,11 @@ data Submission = Submission
     -- child asks for more only at the prompt after the last
     unread :: Word,
     -- | which prompt ends it with no other mark
-    endedBy :: EndedBy
+    endedBy :: EndedBy,
+    -- | output of its that scrolled away and is not yet printed, since it may
+    -- be the echo of the input: the child marks its output's start, and has
+    -- not yet
+    unshown :: Seq Piece
   }
   deriving stock (Eq, Show)
 
@@ -121,8 +131,9 @@ makeFieldLabelsNoPrefix ''Submission
 
 -- | What waits for the child's next prompt.
 data Queued
-  = -- | an input
-    QueuedInput Text
+  = -- | an input, and how it is drawn, which it is printed as once it is
+    -- sent, below the output of what runs before it
+    QueuedInput Text Doc
   | -- | C-d, pressed after inputs that still wait: the child's end-of-file
     -- character, which must not reach it before them
     QueuedEnd
@@ -184,6 +195,9 @@ data Model = Model
     -- | output the child wrote after the slice its terminal was last fed
     -- (§7.3); fed, a slice at a time, before the loop reads its next event
     unfed :: ByteString,
+    -- | how many times the child has begun or ended a synchronized-output
+    -- hold, so that a hold's number is this only while it is on
+    holds :: Word,
     -- | the session's blocks
     store :: Store,
     -- | the line editor (§5.8). The application binds none of its own
@@ -211,6 +225,7 @@ initialModel s sz =
         marks = noMarks,
         scan = scanStart,
         unfed = "",
+        holds = 0,
         store = Store.noBlocks,
         editor = Editor.editor emacs,
         queued = mempty,
