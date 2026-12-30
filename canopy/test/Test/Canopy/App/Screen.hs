@@ -266,7 +266,8 @@ output = choose (1, 60) >>= (`vectorOf` piece)
       frequency
         [ (6, encodeUtf8 . toText <$> listOf (elements ("ab \20363\233\128512" :: String))),
           (4, pure "\r\n"),
-          (3, elements ["\ESC[1m", "\ESC[31m", "\ESC[44m", "\ESC[4:3m", "\ESC[38;2;1;2;3m", "\ESC[0m", "\ESC[7m"]),
+          -- The direct background is the colour that entry 4 starts with.
+          (3, elements ["\ESC[1m", "\ESC[31m", "\ESC[44m", "\ESC[48;2;129;162;190m", "\ESC[4:3m", "\ESC[38;2;1;2;3m", "\ESC[0m", "\ESC[7m"]),
           (1, elements ["\ESC[K", "\ESC[5C", "\t"]),
           (1, elements ["\ESC]8;;http://x\ESC\\", "\ESC]8;;\ESC\\"]),
           (1, BS.concat <$> vectorOf 30 (pure "long "))
@@ -294,8 +295,8 @@ roundtrips out = ioProperty $ do
   b <- shown tall captured
   pure (not (any skipped a) ==> counterexample (show captured) (map V.toList a === take (length a) (map V.toList b)))
   where
-    seen c = (if T.null c.text then " " else c.text, c.width, c.style, c.background, c.hyperlink)
+    seen c = (if T.null c.text then " " else c.text, c.width, c.style, c.background, c.erased, c.hyperlink)
     -- A row with nothing in it but the column left empty for a wide character.
     -- libghostty-vt 1.0.0 formats it as an empty line as well as a wrapped one
     -- (DESIGN.md §7.3).
-    skipped cs = any ((== SpacerHead) . (\(_, w, _, _, _) -> w)) cs && all (\(t, w, _, _, _) -> t == " " || w == SpacerHead) cs
+    skipped cs = any ((== SpacerHead) . (\(_, w, _, _, _, _) -> w)) cs && all (\(t, w, _, _, _, _) -> t == " " || w == SpacerHead) cs
