@@ -2749,7 +2749,8 @@ dirty rows (§4.3), and the child terminal's palette, now and as it started. It 
 the model, so no frame's cells are kept. A palette colour that the child has not changed stays the host's
 palette colour, so the user's theme applies; one it has changed is resolved to its RGB value. This goes by the
 colour the program named, also for a cell erased with a background (`Cell.erased`, §4.3), and never by looking
-for an entry of the same RGB value (regression 155). Committed output
+for an entry of the same RGB value (regression 155). The palette is the frame's, so while synchronized output is
+held it is the one from when the hold began, as the rows are (§4.3, regression 156). Committed output
 keeps palette indexes either way, since the formatter writes them (D53). The result is tendril's `Doc`, as its
 own driver's is, and `Nothing` is no live region.
 

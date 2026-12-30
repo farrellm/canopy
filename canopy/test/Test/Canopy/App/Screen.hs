@@ -119,6 +119,16 @@ tests =
           backgrounds (styledWith twice (erases sgr)) >>= (@?= [colour])
         -- One that the child has changed to the colour of another.
         backgrounds (styledWith twice (erases "46" <> "\ESC]4;6;#0a141e\a")) >>= (@?= [Rgb 10 20 30]),
+      -- Regression 156 (DESIGN.md §8.3): the held rows were drawn with the
+      -- palette as the program had changed it since.
+      testCase "regression 156: a palette changed in synchronized output is not seen until it ends" $
+        for_ ["\ESC[44m\ESC[K", "\ESC[44mb"] $ \cell -> do
+          let started = [wrote prompt, keys "s" <> [enter], wrote ("s\r\n" <> outputStart <> cell)]
+              changes = [wrote "\ESC[?2026h\ESC]4;4;#010203\a", keys "x"]
+              changed evs = any (\f -> any (`BS.isInfixOf` f) ["48;2;1;2;3", "48:2::1:2:3", "48:2:1:2:3"]) . snd <$> session evs
+          during <- changed (started <> changes)
+          after <- changed (started <> changes <> [wrote "\ESC[?2026l"])
+          (cell, during, after) @?= (cell, False, True),
       testCase "a row's blank end is not drawn, and a wide character is drawn once" $ do
         ls <- styled (encodeUtf8 @Text "a \20363\ESC[1mb\ESC[0m   ")
         ls @?= [Run plain "a \20363", Run plain {bold = True} "b"],
