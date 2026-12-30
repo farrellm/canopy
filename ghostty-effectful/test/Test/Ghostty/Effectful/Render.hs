@@ -189,9 +189,19 @@ cellTests =
           stale <- V.toList . V.take 1 <$> cellsOf f 0
           pure (map (.hyperlink) live, map (.hyperlink) stale)
       r @?= ([Just (Hyperlink (Just "https://example.org")), Nothing], [Just (Hyperlink Nothing)]),
-    testCase "a background-only cell has a background and no text" $ do
-      c <- rendered "\ESC[44m\ESC[K" firstCell
-      (c.text, isJust c.background) @?= ("", True),
+    testCase "an erased cell has no text or style, and its background as the program named it" $ do
+      let erasedWith sgr = rendered ("\ESC[" <> sgr <> "m\ESC[K") $ \f -> (,) <$> firstCell f <*> getF f RenderColorPalette
+      (named, palette) <- erasedWith "44"
+      let entry = paletteColor palette 4
+      (named.text, named.style, named.background, named.erased) @?= ("", defaultStyle, Just entry, PaletteColor 4)
+      -- A direct colour that equals the entry's is still a direct one.
+      (direct, _) <- erasedWith (T.encodeUtf8 (T.intercalate ";" ("48;2" : map show [entry.red, entry.green, entry.blue])))
+      (direct.background, direct.erased) @?= (Just entry, RgbColor entry)
+      (none, _) <- erasedWith "0"
+      (none.background, none.erased) @?= (Nothing, DefaultColor),
+    testCase "a cell that is not erased has its background in its style alone" $ do
+      c <- rendered "\ESC[44mX" firstCell
+      (c.style.background, c.erased) @?= (PaletteColor 4, DefaultColor),
     testCase "OSC 133 marks the cells' semantic content" $ do
       cs <- rendered "\ESC]133;A\a> \ESC]133;B\ain\ESC]133;C\a\r\nout" $ \f -> do
         top <- cellsOf f 0

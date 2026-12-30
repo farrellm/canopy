@@ -22,6 +22,7 @@ import Data.Vector qualified as V
 import Effectful (Eff, IOE, runEff, (:>))
 import Ghostty.Effectful (Ghostty, runGhostty)
 import Ghostty.Effectful.Cell (Cell (..), CellWidth (..))
+import Ghostty.Effectful.Color qualified as Rgb
 import Ghostty.Effectful.Format (Format (..), format, formatOptions)
 import Ghostty.Effectful.Render (allRows, cells, withFrame, withRenderState)
 import Ghostty.Effectful.Terminal (GridSize (..), Terminal, TerminalData (..), TerminalOption (..), extent, feed, getT, noCellPixels, resize, setT, terminalConfig, withTerminal)
@@ -106,6 +107,18 @@ tests =
           @?= [("a", Palette 1, Default), ("b", Rgb 4 5 6, Default), ("c", Rgb 1 2 3, Default)]
         -- Cells erased with a background have the colour and no style.
         [(T.length t, s.background) | Run s t <- drop 3 ls] @?= [(17, Palette 1)],
+      -- Regression 155 (DESIGN.md §8.3): the entry was found by its colour, so
+      -- a true colour that equals one was drawn in the host's theme.
+      testCase "regression 155: an erased cell's colour is the one that the program named" $ do
+        let entry = Rgb.Rgb 10 20 30
+            erases sgr = "\ESC[" <> sgr <> "m\ESC[K"
+            backgrounds = fmap (\ls -> [s.background | Run s _ <- ls])
+            -- Entries 4 and 5 are of one colour, as the terminal starts.
+            twice = Rgb.setPaletteColor 4 entry . Rgb.setPaletteColor 5 entry
+        for_ [("48;2;10;20;30", Rgb 10 20 30), ("44", Palette 4), ("45", Palette 5), ("48;5;200", Palette 200)] $ \(sgr, colour) ->
+          backgrounds (styledWith twice (erases sgr)) >>= (@?= [colour])
+        -- One that the child has changed to the colour of another.
+        backgrounds (styledWith twice (erases "46" <> "\ESC]4;6;#0a141e\a")) >>= (@?= [Rgb 10 20 30]),
       testCase "a row's blank end is not drawn, and a wide character is drawn once" $ do
         ls <- styled (encodeUtf8 @Text "a \20363\ESC[1mb\ESC[0m   ")
         ls @?= [Run plain "a \20363", Run plain {bold = True} "b"],
@@ -226,9 +239,14 @@ terminal g k = runEff (runGhostty (withTerminal (terminalConfig g) k)) >>= eithe
 
 -- | The first row of a terminal fed this, as the view draws it.
 styled :: ByteString -> IO [Inline]
-styled bs = do
+styled = styledWith id
+
+-- | The same, on a terminal that starts with this change to its palette.
+styledWith :: (Rgb.Palette -> Rgb.Palette) -> ByteString -> IO [Inline]
+styledWith change bs = do
   g <- grid
   terminal g $ \t -> do
+    getT t ColorPalette >>= setT t SetColorPalette . Just . change
     base <- getT t ColorPalette
     _ <- feed t bs
     pal <- getT t ColorPalette

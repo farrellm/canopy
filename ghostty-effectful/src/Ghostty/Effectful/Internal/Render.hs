@@ -68,8 +68,8 @@ import Ghostty.Effectful.Internal.Error (bytesAtWith, bytesVia, expectSuccess, f
 import Ghostty.Effectful.Internal.Terminal (Terminal (..), forgetRegion)
 import Ghostty.Effectful.Point (Coord (..), Point (..))
 import Ghostty.Effectful.Render.Keys
-import Ghostty.Effectful.Style (Style, defaultStyle)
-import Ghostty.FFI.Color (GhosttyColorRgb (..), ghosttyColorRgbLayout)
+import Ghostty.Effectful.Style (CellColor (..), Style (..), defaultStyle)
+import Ghostty.FFI.Color (GhosttyColorPaletteIndex, GhosttyColorRgb (..), ghosttyColorRgbLayout)
 import Ghostty.FFI.GridRef (ghosttyGridRefHyperlinkUri)
 import Ghostty.FFI.Layout (CStruct (..))
 import Ghostty.FFI.Render
@@ -502,6 +502,8 @@ data CellSlots = CellSlots
   { rawSlot :: !(Ptr GhosttyCell),
     wideSlot :: !(Ptr GhosttyCellWide),
     semanticSlot :: !(Ptr GhosttyCellSemanticContent),
+    tagSlot :: !(Ptr GhosttyCellContentTag),
+    paletteSlot :: !(Ptr GhosttyColorPaletteIndex),
     flagSlot :: !(Ptr CBool),
     styleSlot :: !(Ptr GhosttyStyle),
     colorSlot :: !(Ptr GhosttyColorRgb),
@@ -520,12 +522,14 @@ withCellSlots k =
     -- per slot.
     let !wideSlot = p `plusPtr` b.wideAt
         !semanticSlot = p `plusPtr` b.semanticAt
+        !tagSlot = p `plusPtr` b.tagAt
+        !paletteSlot = p `plusPtr` b.paletteAt
         !flagSlot = p `plusPtr` b.flagAt
         !styleSlot = p `plusPtr` b.styleAt
         !colorSlot = p `plusPtr` b.colorAt
         !bufferSlot = p `plusPtr` b.bufferAt
         !graphemeSlot = p `plusPtr` b.graphemeAt
-    k CellSlots {rawSlot = castPtr p, wideSlot, semanticSlot, flagSlot, styleSlot, colorSlot, bufferSlot, graphemeSlot}
+    k CellSlots {rawSlot = castPtr p, wideSlot, semanticSlot, tagSlot, paletteSlot, flagSlot, styleSlot, colorSlot, bufferSlot, graphemeSlot}
   where
     b = slotBlock
 -- Out of line, so the row's loop reads the slots from one record rather
@@ -539,6 +543,10 @@ data SlotBlock = SlotBlock
     wideAt :: !Int,
     -- | 'semanticSlot''s offset
     semanticAt :: !Int,
+    -- | 'tagSlot''s offset
+    tagAt :: !Int,
+    -- | 'paletteSlot''s offset
+    paletteAt :: !Int,
     -- | 'flagSlot''s offset
     flagAt :: !Int,
     -- | 'styleSlot''s offset
@@ -560,12 +568,14 @@ data SlotBlock = SlotBlock
 -- structs' descriptors, which the layout test checks the instances against.
 -- The raw cell is first, at 0.
 slotBlock :: SlotBlock
-slotBlock = SlotBlock {wideAt, semanticAt, flagAt, styleAt, colorAt, bufferAt, graphemeAt, size, align}
+slotBlock = SlotBlock {wideAt, semanticAt, tagAt, paletteAt, flagAt, styleAt, colorAt, bufferAt, graphemeAt, size, align}
   where
     rawEnd = sizeOf (0 :: GhosttyCell)
     (wideAt, wideEnd) = place rawEnd (sizeOf (GhosttyCellWide 0)) (alignment (GhosttyCellWide 0))
     (semanticAt, semanticEnd) = place wideEnd (sizeOf (GhosttyCellSemanticContent 0)) (alignment (GhosttyCellSemanticContent 0))
-    (flagAt, flagEnd) = place semanticEnd (sizeOf (0 :: CBool)) (alignment (0 :: CBool))
+    (tagAt, tagEnd) = place semanticEnd (sizeOf (GhosttyCellContentTag 0)) (alignment (GhosttyCellContentTag 0))
+    (paletteAt, paletteEnd) = place tagEnd (sizeOf (0 :: GhosttyColorPaletteIndex)) (alignment (0 :: GhosttyColorPaletteIndex))
+    (flagAt, flagEnd) = place paletteEnd (sizeOf (0 :: CBool)) (alignment (0 :: CBool))
     (styleAt, styleEnd) = place flagEnd ghosttyStyleLayout.size ghosttyStyleLayout.align
     (colorAt, colorEnd) = place styleEnd ghosttyColorRgbLayout.size ghosttyColorRgbLayout.align
     (bufferAt, bufferEnd) = place colorEnd ghosttyBufferLayout.size ghosttyBufferLayout.align
@@ -576,6 +586,8 @@ slotBlock = SlotBlock {wideAt, semanticAt, flagAt, styleAt, colorAt, bufferAt, g
         (alignment (0 :: GhosttyCell))
         [ alignment (GhosttyCellWide 0),
           alignment (GhosttyCellSemanticContent 0),
+          alignment (GhosttyCellContentTag 0),
+          alignment (0 :: GhosttyColorPaletteIndex),
           alignment (0 :: CBool),
           ghosttyStyleLayout.align,
           ghosttyColorRgbLayout.align,
@@ -611,11 +623,14 @@ copyCell slots rs live y x = do
   text <- cellGraphemes slots cs
   foreground <- cellColor slots.colorSlot cs GhosttyRenderStateRowCellsDataFgColor
   background <- cellColor slots.colorSlot cs GhosttyRenderStateRowCellsDataBgColor
+  erased <- case (background, style.background) of
+    (Just rgb, DefaultColor) -> erasedColor slots raw rgb
+    _ -> pure DefaultColor
   hyperlink <-
     if linked
       then Just . Hyperlink <$> if live then Just . decodeUtf8 <$> linkUri rs x y else pure Nothing
       else pure Nothing
-  pure Cell {text, width, style, foreground, background, hyperlink, protected, semantic}
+  pure Cell {text, width, style, foreground, background, erased, hyperlink, protected, semantic}
 
 -- The readers of a cell are top level, not local to 'copyCell': local,
 -- each of their specialisations would be a closure 'copyCell' allocated
@@ -653,6 +668,19 @@ cellStyle slot cs = fromStyle site =<< outAt slot site (\p -> ghosttyStyleDefaul
 -- regression 9).
 cellColor :: Ptr GhosttyColorRgb -> GhosttyRenderStateRowCells -> GhosttyRenderStateRowCellsData -> IO (Maybe Rgb)
 cellColor slot cs d = optionalAtWith slot fromRgb ResultNoValue (cellsSite d) (cellsGet cs d)
+
+-- | The colour a raw cell was erased with, as the program named it, given the
+-- cell's background as resolved, which for a direct colour is that colour.
+-- Asked only of a cell with a background that its style does not name, since
+-- it is two more calls.
+erasedColor :: CellSlots -> GhosttyCell -> Rgb -> IO CellColor
+erasedColor slots raw rgb =
+  cellValue slots.tagSlot raw GhosttyCellDataContentTag >>= \case
+    GhosttyCellContentBgColorPalette -> PaletteColor <$> cellValue slots.paletteSlot raw GhosttyCellDataColorPalette
+    GhosttyCellContentBgColorRgb -> pure (RgbColor rgb)
+    GhosttyCellContentCodepoint -> pure DefaultColor
+    GhosttyCellContentCodepointGrapheme -> pure DefaultColor
+    GhosttyCellContentTagUnknown n -> unknownEnum cellSite ghosttyCellContentTagEnum n
 
 -- | The current cell's text, @GRAPHEMES_UTF8@, through a buffer struct that
 -- reports the length, both in the row's slots, decoded from the slot.

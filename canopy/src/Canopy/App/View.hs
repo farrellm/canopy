@@ -22,11 +22,10 @@ where
 import Canopy.App.Model (ChildState (..), Model (..), Progress (..), Queued (..), Settings (..), Submission (..))
 import Canopy.Session.Frame qualified as Frame
 import Data.List (dropWhileEnd)
-import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Vector (Vector)
 import Ghostty.Effectful.Cell (Cell (..), CellWidth (..), Hyperlink (..))
-import Ghostty.Effectful.Color (Palette, paletteColor, paletteColors)
+import Ghostty.Effectful.Color (Palette, paletteColor)
 import Ghostty.Effectful.Color qualified as G
 import Ghostty.Effectful.Style qualified as G
 import Tendril.Editor.View qualified as Editor
@@ -69,17 +68,13 @@ data ChildFrame = ChildFrame
     -- | the palette they are drawn with
     palette :: Palette,
     -- | the palette the child's terminal started with
-    basePalette :: Palette,
-    -- | the first entry of the palette with each colour. Lazy: few frames have
-    -- a cell that asks
-    entries :: ~(Map G.Rgb Word8)
+    basePalette :: Palette
   }
 
 -- | A frame of these rows, with the palette they are drawn with and the one
 -- the child's terminal started with.
 newChildFrame :: [Vector Cell] -> Palette -> Palette -> ChildFrame
-newChildFrame rows palette basePalette =
-  ChildFrame {rows, palette, basePalette, entries = Map.fromListWith min (zip (paletteColors palette) [0 ..])}
+newChildFrame rows palette basePalette = ChildFrame {rows, palette, basePalette}
 
 -- | A frame with no rows, for a child that has this palette.
 noChildFrame :: Palette -> ChildFrame
@@ -125,10 +120,10 @@ cellStyle :: ChildFrame -> Cell -> Style
 cellStyle f c =
   plain
     { foreground = color c.style.foreground,
-      background = case (c.style.background, c.background) of
-        -- A cell erased with a background holds the colour alone, resolved.
-        (G.DefaultColor, Just rgb) -> maybe (direct rgb) (color . G.PaletteColor) (Map.lookup rgb f.entries)
-        (named, _) -> color named,
+      background = color $ case c.style.background of
+        -- A cell erased with a background has the colour and no style.
+        G.DefaultColor -> c.erased
+        named -> named,
       underlineColor = color c.style.underlineColor,
       bold = c.style.bold,
       faint = c.style.faint,
