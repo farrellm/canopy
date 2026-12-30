@@ -2568,8 +2568,9 @@ dropped. But a child known to send no `B` seems to be drawing its prompt for as 
 rows that scroll out from the prompt's start on are taken for something else's, a background job's say: they are
 printed, with the prompt's own text, which cannot be told from them, and so is what follows, up to the next prompt
 (regression 152). A job's output that does not scroll the prompt away still cannot be told from it, and is not
-shown; nor is any before the child's first input, when it is not yet known to send no `B`. What a child writes in no block (a banner before its first prompt, a background job's notice, a
-program that marks nothing) is printed and stored in none, unless it is blank. At a prompt with lines of an input
+shown; nor is any before the child's first input, when it is not yet known to send no `B`. The way out is a shell
+profile that has the shell send it (`PLAN.md`, M6.16). What a child writes in no block (a banner before its first
+prompt, a background job's notice, a program that marks nothing) is printed and stored in none, unless it is blank. At a prompt with lines of an input
 still to read it is printed, and kept for the block of the next of them, if that turns out to have run
 (regression 148).
 

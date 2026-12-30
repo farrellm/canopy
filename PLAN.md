@@ -1092,10 +1092,19 @@ lists: each feature in them is a CR of its own.
 - Consider binding `GRAPHEMES_BUF` (into the already bound `GhosttyCodepointBuffer`) if M2's width
   oracle wants codepoints without a UTF-8 round trip.
 
-### M6.16 Node, Julia, utop profiles
+### M6.16 Node, Julia, utop and shell profiles
 
 - `Canopy.Profile.Builtin.Node`, `.Julia`, `.Utop`; resolves §14.2's node and julia setup checks.
 - Node and julia join the nightly e2e (§11.1).
+- Proposed: `Canopy.Profile.Builtin.Bash` and `.Zsh`, whose bootstrap ends the prompt with `B` where the shell's
+  own integration sends none, as kitty's does not. A job's short output at an idle prompt is then shown, where
+  §7.3 (regression 152) cannot tell it from the prompt, and so is any before the first input; the other limits
+  §7.3 lists for a child that sends no `B` go with it. Not a quiet timer instead: a prompt that draws itself
+  again later (a clock, an asynchronous git status) would be printed as output each time. To check: `B` is
+  added after the user's configuration and after hooks that set the prompt anew each time; it takes no width
+  (`\[ \]`, `%{ %}`); and a prompt that has one gets no second. A shell started inside another program is not
+  reached. Tests: with kitty's integration, `(sleep 1; echo hi) &` at an idle prompt shows `hi`, and does so
+  before any other input; a prompt set by a hook has one `B`.
 
 ### M6.17 §8 audit
 
