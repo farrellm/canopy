@@ -12,8 +12,7 @@ module Canopy.App.View
     -- * The child's rows
     Showing (..),
     showing,
-    ChildFrame,
-    newChildFrame,
+    ChildFrame (..),
     noChildFrame,
     rowLine,
   )
@@ -71,14 +70,9 @@ data ChildFrame = ChildFrame
     basePalette :: Palette
   }
 
--- | A frame of these rows, with the palette they are drawn with and the one
--- the child's terminal started with.
-newChildFrame :: [Vector Cell] -> Palette -> Palette -> ChildFrame
-newChildFrame rows palette basePalette = ChildFrame {rows, palette, basePalette}
-
 -- | A frame with no rows, for a child that has this palette.
 noChildFrame :: Palette -> ChildFrame
-noChildFrame p = newChildFrame [] p p
+noChildFrame p = ChildFrame {rows = [], palette = p, basePalette = p}
 
 -- | The live region: the child's rows, the inputs that wait and the editor,
 -- while the session runs; nothing once it is over.

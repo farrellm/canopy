@@ -10,7 +10,7 @@ import Canopy.App.Event (Event (..))
 import Canopy.App.Host (Drawn (..))
 import Canopy.App.Interpret (gridSize)
 import Canopy.App.Model (Model (..))
-import Canopy.App.View (newChildFrame, rowLine)
+import Canopy.App.View (ChildFrame (..), rowLine)
 import Canopy.Child (Sent (..), Step (..))
 import Canopy.Child.Model (ChildEvent (..), ChildId (..))
 import Canopy.Session.Block (Block, content)
@@ -247,11 +247,11 @@ styledWith change bs = do
   g <- grid
   terminal g $ \t -> do
     getT t ColorPalette >>= setT t SetColorPalette . Just . change
-    base <- getT t ColorPalette
+    basePalette <- getT t ColorPalette
     _ <- feed t bs
-    pal <- getT t ColorPalette
+    palette <- getT t ColorPalette
     row <- rowsOf t
-    pure (maybe [] (\cs -> (rowLine (newChildFrame [] pal base) cs).inlines) (viaNonEmpty head row))
+    pure (maybe [] (\cs -> (rowLine ChildFrame {rows = [], palette, basePalette} cs).inlines) (viaNonEmpty head row))
 
 rowsOf :: (Ghostty :> es) => Terminal s -> Eff es [Vector Cell]
 rowsOf t = withRenderState t $ \rs -> withFrame rs (allRows >=> traverse cells)

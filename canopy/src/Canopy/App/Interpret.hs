@@ -22,7 +22,7 @@ where
 import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Host (Host, alarm, commit, commitOutput)
-import Canopy.App.View (ChildFrame, Showing (..), newChildFrame, noChildFrame)
+import Canopy.App.View (ChildFrame (..), Showing (..), noChildFrame)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
 import Canopy.Session.Block (Piece (..))
@@ -408,8 +408,9 @@ childFrame t rs how = do
         update (\s -> s {copied = IntMap.union (IntMap.fromList changed) s.copied})
       copied <- gets (.copied)
       high <- fromIntegral <$> getT t Rows
-      pal <- getT t ColorPalette
-      pure (newChildFrame (maybe [] (cutRows (how == ToLast) (IntMap.takeWhileAntitone (< high) copied)) region) pal base)
+      palette <- getT t ColorPalette
+      let rows = maybe [] (cutRows (how == ToLast) (IntMap.takeWhileAntitone (< high) copied)) region
+      pure ChildFrame {rows, palette, basePalette = base}
 
 -- | The rows from the watermark's to the cursor's, and if asked, on to the
 -- last that holds anything.
