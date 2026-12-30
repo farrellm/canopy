@@ -70,6 +70,14 @@ Written as changes land, not at release (DESIGN.md §2.9).
     had scrolled away in part was cleared (regression 149).
   - A line of output that scrolls away in parts is one line on the host, where each part ended in a line break:
     its start is held back until it ends, or 1 MiB of it waits (`Canopy.Session.Line`, regression 150).
+  - The output of an input that was queued is shown as it comes also from a child that marks only its prompts'
+    starts, where none of it was shown until the next prompt (regression 151).
+  - A background job's output that scrolls the prompt away is printed also from a child that marks no prompt's
+    end, as kitty's shell integration does not, where all of it was lost (regression 152).
+  - What a program writes after it clears the screen with a selective erase (`CSI ? J`, `CSI ? 2 J`) is in its
+    block and on the host, where it could be missing from both (regression 153).
+  - A full-screen program that ends inside synchronized output no longer has its rows drawn as the block's
+    output until that ends (regression 154).
   - A resize while the host takes no bytes no longer holds the loop, and `C-c`, until it does (regression 147).
 - Profiles, framing and blocks (M3.5, DESIGN.md §6.4, §7.1, §7.3, D51): `Canopy.Profile` (what selects a
   profile, what it starts, how it reads a block's status) and the generic one;

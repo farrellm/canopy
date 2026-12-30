@@ -24,7 +24,10 @@ tests =
         -- The scrollback alone, before which output is captured.
         cuts ["a\ESC[3Jb"] @?= [("a", Nothing), ("\ESC[3J", Nothing), ("b", Nothing)]
         -- What only looks like one.
-        cuts ["a\ESC[1Jb\ESC[?2Jc\ESC[2Kd\ESC[22J"] @?= [("a\ESC[1Jb\ESC[?2Jc\ESC[2Kd\ESC[22J", Nothing)],
+        cuts ["a\ESC[1Jb\ESC[?1Jc\ESC[2Kd\ESC[22J"] @?= [("a\ESC[1Jb\ESC[?1Jc\ESC[2Kd\ESC[22J", Nothing)],
+      testCase "regression 153: a selective erase of the screen is one too" $ do
+        let erases = [("\ESC[?J", Just BelowCursor), ("\ESC[?0J", Just BelowCursor), ("\ESC[?2J", Just Screenful), ("\ESC[?3J", Nothing)]
+        for_ erases $ \(bs, er) -> cuts ["a" <> bs <> "b"] @?= [("a", Nothing), (bs, er), ("b", Nothing)],
       testCase "what erases the screen is seen when a read splits it" $
         for_ [1 .. 3] $ \n -> do
           let (a, b) = BS.splitAt n "\ESC[2J"

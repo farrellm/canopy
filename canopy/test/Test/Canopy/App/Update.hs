@@ -18,7 +18,7 @@ import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Model
 import Canopy.App.Update (update)
-import Canopy.App.View (noChildFrame, view)
+import Canopy.App.View (Showing (..), noChildFrame, showing, view)
 import Canopy.Child.Model (ChildEvent (..), ChildId (..), Launch (..), SpawnError (..), Termios (..))
 import Canopy.Profile (Profile (..))
 import Canopy.Profile.Builtin (generic)
@@ -173,6 +173,33 @@ tests =
         let (m4, cs4) = run [Spawned (Right c0), gone "banner"]
         cs4 @?= [CommitOutput (whole "banner")]
         contents m4 @?= [],
+      -- Regression 151 (DESIGN.md §7.3): it was held back, and not drawn, until
+      -- the prompt after it.
+      testCase "regression 151: a queued input's output is shown as it comes from a child that marks only its prompts' starts" $ do
+        let (m, _) = run (atPrompt <> typed ["a", "b"])
+            (m1, cs1) = continue m [marks [primary], Scrolled c0 (whole "1")]
+        filter isSend cs1 @?= [SendChild c0 "b\n"]
+        filter isOutput cs1 @?= [CommitOutput (whole "1")]
+        showing m1 @?= ToLast,
+      -- Regression 152 (DESIGN.md §7.3): it was taken for the prompt's text.
+      testCase "regression 152: a job's output that scrolls the prompt away is printed, from a child that marks no prompt's end" $ do
+        let gone = Scrolled c0 (whole "1")
+            (m, _) = run (atPrompt <> typed ["a"] <> [marks ranTo])
+            (m1, cs1) = continue m [gone]
+        showing m @?= Hidden
+        cs1 @?= [CommitOutput (whole "1")]
+        -- The rest is shown, and printed before the next input.
+        showing m1 @?= ToCursor
+        take 1 (snd (continue m1 [enter])) @?= [CommitLoose]
+        -- The next prompt is one again.
+        showing (fst (continue m1 [marks [primary]])) @?= Hidden
+        -- In an input of several lines it is the next one's block's, if that ran.
+        let (m2, cs2) = run (atPrompt <> pasted "a\nb" <> [marks [primary], gone, marks [primary]])
+        filter isOutput cs2 @?= [CommitOutput (whole "1")]
+        map content (toList (blocks m2.store)) @?= ["", "1"]
+        -- One that marks its prompt's end is still drawing it.
+        let (m3, _) = run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks ranTo])
+        filter isOutput (snd (continue m3 [gone])) @?= [],
       testCase "regression 144: a command's end drawn again with its prompt ends no input" $ do
         -- PS1 is D, A, "$ ", B, and is drawn again before the input is read.
         let (m, cs) = run (atPrompt <> [marks (InputStart : ranTo <> [InputStart])] <> typed ["a", "b"] <> [marksAgain [CommandEnd (Just 0) "", primary, InputStart]])
@@ -369,6 +396,9 @@ tests =
       _ -> False
     isCommit = \case
       CommitDocs _ -> True
+      _ -> False
+    isOutput = \case
+      CommitOutput _ -> True
       _ -> False
     isMark = (== MoveWatermark)
     unmarked = filter (`notElem` [MoveWatermark, CommitLoose])

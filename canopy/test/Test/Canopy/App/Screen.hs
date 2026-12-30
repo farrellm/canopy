@@ -78,6 +78,28 @@ tests =
         -- What scrolls away after it is printed above them.
         long <- screens (started <> [wrote ("\ESC[?2026h\ESC[H\ESC[2J" <> BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 9 :: Int]])])
         viaNonEmpty last long @?= Just "> s\nline 1\nframe 1\n>\ncursor 3 2\n",
+      -- Regression 152 (DESIGN.md §7.3): none of it was printed.
+      testCase "regression 152: a job's output at the prompt of a child that marks no prompt's end is printed whole" $ do
+        let start = "\ESC]133;A\a$ "
+            ls = ["line " <> show i | i <- [1 .. 20 :: Int]]
+        shown <- screens [wrote start, keys "a" <> [enter], wrote ("a\r\n" <> outputStart <> ended "0" <> start), wrote ("\r\n" <> BS.concat (map (<> "\r\n") ls)), keys "s" <> [enter]]
+        let final = maybe [] T.lines (viaNonEmpty last shown)
+        filter ("line" `T.isPrefixOf`) final @?= map decodeUtf8 ls,
+      -- Regression 153 (DESIGN.md §7.3): only what was above the cursor's old
+      -- row was captured, which here is nothing.
+      testCase "regression 153: what follows a selective erase of the screen is in the block" $
+        for_ ["\ESC[H\ESC[?2J", "\ESC[H\ESC[?J"] $ \clear -> do
+          m <- blockOf [wrote "one", wrote (clear <> "after")]
+          map content m @?= ["after"],
+      -- Regression 154 (DESIGN.md §12.2): the frame drawn in the hold had the
+      -- alternate screen's rows.
+      testCase "regression 154: a full-screen program's rows are not drawn when it leaves in synchronized output" $ do
+        let started = [wrote prompt, keys "s" <> [enter], wrote ("s\r\n" <> outputStart <> "one"), wrote "\ESC[?1049h\ESC[Hfull\r\nscreen\r\nhere"]
+            leaves = wrote "\ESC[?2026h\ESC[?1049l"
+        during <- screens (started <> [leaves, keys "x"])
+        assertBool (show during) (not (any (\s -> any (`T.isInfixOf` s) ["full", "screen", "here"]) during))
+        after <- screens (started <> [leaves, wrote "\ESC[?2026l"])
+        viaNonEmpty last after @?= Just "> s\none\n>\ncursor 2 2\n",
       testCase "a cell's colours are the host's, but those the child has changed" $ do
         ls <- styled "\ESC[31ma\ESC[32mb\ESC[38;2;1;2;3mc\ESC[0m\ESC[41m\ESC[K\ESC]4;2;#040506\a"
         [(t, s.foreground, s.background) | Run s t <- take 3 ls]

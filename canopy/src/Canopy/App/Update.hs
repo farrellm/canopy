@@ -317,25 +317,31 @@ captured p b rest st = maybe st' (\s -> Store.finish b s st') $ do
 -- neither. Nor is the echo of an input a child runs, once it marks its
 -- output's start. So from a child that marks it, what comes before is held
 -- back until it does, or the block ends.
+--
+-- A child that marks no prompt's end always seems to be drawing its prompt.
+-- What scrolls away goes from the prompt's start on, so the prompt has gone
+-- with it: something else is being written there, a background job's output,
+-- say, and so is the rest of it, still on the screen (regression 152).
 scrolled :: Piece -> Model -> (Model, [Command])
 scrolled p m = case m.child of
   Starting _ -> loose
   -- It may be a later line's of an input of several, which gets its block only
   -- at the next mark (regression 148).
   Ready q
-    | q.unreadAtPrompt > 0 && not drawing -> (m & #child .~ Ready (q & #scrolledSince %~ (Seq.|> p)), [CommitOutput p])
+    | q.unreadAtPrompt > 0 && not promptText -> (pastPrompt & #child .~ Ready (q & #scrolledSince %~ (Seq.|> p)), [CommitOutput p])
     | otherwise -> loose
   Busy sub focus -> case sub.progress of
     Sent
-      | Frame.marksOutput m.marks || drawing -> (stored sub & #child .~ Busy (sub & #unshown %~ (Seq.|> p)) focus, [])
+      | Frame.marksOutput m.marks || Frame.awaitingPromptEnd m.marks -> (stored sub & #child .~ Busy (sub & #unshown %~ (Seq.|> p)) focus, [])
       | otherwise -> (stored sub, [CommitOutput p])
     Running -> (stored sub, [CommitOutput p])
     Finished -> loose
   Continuing _ -> (m, [])
   Exited _ -> (m, [])
   where
-    drawing = Frame.drawingPrompt m.marks
-    loose = (m, [CommitOutput p | not drawing])
+    promptText = Frame.drawingPrompt m.marks && not (Frame.omitsPromptEnd m.marks)
+    pastPrompt = m & #marks %~ Frame.wentOn
+    loose = if promptText then (m, []) else (pastPrompt, [CommitOutput p])
     stored sub = m & #store %~ Store.append sub.block p
 
 -- | Print what the child has written since the watermark that is no block's,

@@ -37,6 +37,8 @@ module Canopy.Session.Frame
     samePrompt,
     withinPrompt,
     drawingPrompt,
+    awaitingPromptEnd,
+    omitsPromptEnd,
   )
 where
 
@@ -68,9 +70,9 @@ scanStart = Ground
 -- | What the child erased, where that moves the start of what it is writing
 -- (§7.3).
 data Erased
-  = -- | the whole screen: @ED 2@, or a full reset
+  = -- | the whole screen: @ED 2@, @DECSED 2@, or a full reset
     Screenful
-  | -- | from the cursor to the screen's end: @ED 0@
+  | -- | from the cursor to the screen's end: @ED 0@, or @DECSED 0@
     BelowCursor
   deriving stock (Eq, Show)
 
@@ -98,9 +100,10 @@ introducer = "\ESC]133;"
 -- after the first of:
 --
 -- * an OSC 133 mark;
--- * a sequence that erases the screen, or the scrollback, or resets the
---   terminal, which is also a slice of its own, so that what it erases is
---   captured before it;
+-- * a sequence that erases the screen, or the scrollback (@ED@, or @DECSED@,
+--   which spares protected cells: regression 153), or resets the terminal,
+--   which is also a slice of its own, so that what it erases is captured
+--   before it;
 -- * the start of synchronized output, whose frame is what is on the screen
 --   there;
 -- * 'sliceLimit' bytes.
@@ -135,11 +138,11 @@ cut s0 whole = go s0 0
         b -> other b i
       Control len ps -> next i s $ \case
         0x4A
-          | len == 0 || ps == packed "0" -> clears len i (Just BelowCursor)
-          | ps == packed "2" -> clears len i (Just Screenful)
+          | ps `elem` [packed "", packed "0", packed "?", packed "?0"] -> clears len i (Just BelowCursor)
+          | ps `elem` [packed "2", packed "?2"] -> clears len i (Just Screenful)
           -- Of the scrollback alone, which the watermark is not in once what
           -- came before is captured.
-          | ps == packed "3" -> clears len i Nothing
+          | ps `elem` [packed "3", packed "?3"] -> clears len i Nothing
         0x68 | ps == packed "?2026" -> after (i + 1) Nothing Ground
         b
           | b >= 0x30 && b < 0x40 && len < 5 -> go (Control (len + 1) (pack ps b)) (i + 1)
@@ -255,3 +258,16 @@ withinPrompt k = k.drawing && k.promptEnd /= Omitted
 -- prompt's end, that is until it goes on from it.
 drawingPrompt :: Marks -> Bool
 drawingPrompt = (.drawing)
+
+-- | Whether what the child writes after it was sent an input may still be its
+-- prompt's text, with a mark to come that says so. An input that was queued is
+-- sent at the prompt's start, and a child that marks neither a prompt's end nor
+-- its output never says when it goes on from it (regression 151).
+awaitingPromptEnd :: Marks -> Bool
+awaitingPromptEnd k = k.drawing && (k.output || k.promptEnd /= Omitted)
+
+-- | Whether the child is known to mark no prompt's end, so that 'drawingPrompt'
+-- holds for as long as it is at its prompt, whatever else is written there
+-- (regression 152).
+omitsPromptEnd :: Marks -> Bool
+omitsPromptEnd k = k.promptEnd == Omitted

@@ -2540,7 +2540,8 @@ screen often come in one read, and by the time a feed of the whole read returned
 like at its `D` would be gone. So `Canopy.Session.Frame` finds each mark's end in the bytes, the core
 feeds the terminal up to it, and the commands that mark's event asks for are done before the next slice.
 The finder only decides where to cut, which is harmless anywhere; the terminal still parses the marks.
-A slice also ends (M3.6, D53) before and after a sequence that erases the screen (`ED` 0, 2 and 3, and `RIS`),
+A slice also ends (M3.6, D53) before and after a sequence that erases the screen (`ED` 0, 2 and 3, their
+selective forms `CSI ? J`, which libghostty-vt erases the screen for too (regression 153), and `RIS`),
 so that what is erased is captured first and the watermark follows; after the start of synchronized output, so
 that the rows to go on showing are known; and at 16,384 bytes, which cannot scroll more rows than the child's
 scrollback holds.
@@ -2560,8 +2561,14 @@ empty line too many: libghostty-vt 1.0.0 formats it as one and as a wrapped row.
 
 **Rows that scroll out are not always output** (M3.6). From a running block they are stored and printed. While
 an input has only been sent, to a child that marks its output or is drawing its prompt, they may be its echo,
-so they are held until a mark says: dropped at `C`, printed at the block's end otherwise. A prompt's own are
-dropped. What a child writes in no block (a banner before its first prompt, a background job's notice, a
+so they are held until a mark says: dropped at `C`, printed at the block's end otherwise. A child known to mark
+neither its prompt's end nor its output has no such mark to come, so its rows are shown and printed at once, also
+after a queued input, which goes out at the prompt's start (regression 151). A prompt's own are
+dropped. But a child known to send no `B` seems to be drawing its prompt for as long as it is at it, so there
+rows that scroll out from the prompt's start on are taken for something else's, a background job's say: they are
+printed, with the prompt's own text, which cannot be told from them, and so is what follows, up to the next prompt
+(regression 152). A job's output that does not scroll the prompt away still cannot be told from it, and is not
+shown; nor is any before the child's first input, when it is not yet known to send no `B`. What a child writes in no block (a banner before its first prompt, a background job's notice, a
 program that marks nothing) is printed and stored in none, unless it is blank. At a prompt with lines of an input
 still to read it is printed, and kept for the block of the next of them, if that turns out to have run
 (regression 148).
@@ -3248,7 +3255,8 @@ Nightly only, against pinned versions recorded in the suite.
 - Render-state updates and frames are coalesced to the host's refresh (at least 8 ms from the end of one
   frame to the start of the next; the first change after that is drawn at once). While the child holds
   synchronized output (`RenderHold`), its rows are drawn as they were when the hold began, for at most a second,
-  also if the program erases the screen meanwhile (regression 146).
+  also if the program erases the screen meanwhile (regression 146). A hold that begins on the alternate screen
+  draws none, also once the program has left that screen (regression 154).
 - Frames are laid out and written by a thread of their own (D52), so the next output is taken in while the host
   takes the last. At most one frame is under way. Once 4 MiB of output waits for it the loop does too, which
   holds the child back. The executable runs with three capabilities, for the child's reader, the loop and that

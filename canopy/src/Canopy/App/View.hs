@@ -52,7 +52,7 @@ showing m = case m.child of
   Starting _ -> ToLast
   Ready _ -> unlessPrompt ToCursor
   Busy sub _ -> case sub.progress of
-    Sent -> unlessPrompt ToLast
+    Sent -> if Frame.awaitingPromptEnd m.marks then Hidden else ToLast
     Running -> ToLast
     Finished -> unlessPrompt ToCursor
   Continuing _ -> Hidden

@@ -62,7 +62,7 @@ data ChildScreen s = ChildScreen
     -- | while the child holds synchronized output, the rows that were to be
     -- drawn when the hold began, which its render state still shows: none
     -- once the watermark has moved to a mark, where they are printed or are
-    -- no output
+    -- no output, or if it began on the alternate screen
     held :: Maybe (Maybe Shown),
     -- | the start of a line that has scrolled away in part, which the host is
     -- not given until the line ends or nothing will continue it (D53)
@@ -438,10 +438,11 @@ liveRows t = do
 
 -- | A synchronized-output hold has just begun, at the end of a slice, or
 -- ended. The render state keeps the screen as it was, and here is which of its
--- rows were to be drawn.
+-- rows were to be drawn: none if it is the alternate screen's, which the
+-- program may leave before the hold ends (regression 154).
 holding :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Bool -> Eff es ()
 holding t = \case
-  True -> liveRows t >>= \r -> update (\s -> s {held = Just (Just r)})
+  True -> whenPrimary t Nothing (Just <$> liveRows t) >>= \r -> update (\s -> s {held = Just r})
   False -> update (\s -> s {held = Nothing})
 
 -- | Run the action if the terminal's primary screen is active, or return the
