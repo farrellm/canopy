@@ -35,6 +35,8 @@ module Canopy.Session.Frame
     abandoned,
     marksOutput,
     samePrompt,
+    maybeSamePrompt,
+    endOmitted,
     withinPrompt,
     drawingPrompt,
     awaitingPromptEnd,
@@ -217,7 +219,7 @@ promptEnded k = k & #promptEnd %~ (if k.drawing then const Marked else id) & #dr
 
 -- | The child has gone on from its prompt, which it has drawn by now.
 wentOn :: Marks -> Marks
-wentOn = (#drawing .~ False) . unended
+wentOn = (#drawing .~ False) . endOmitted
 
 -- | The output's start (@C@).
 outputStarted :: Marks -> Marks
@@ -225,7 +227,7 @@ outputStarted = (#output .~ True) . wentOn
 
 -- | The output's end (@D@).
 outputEnded :: Marks -> Marks
-outputEnded = (#output .~ True) . unended
+outputEnded = (#output .~ True) . endOmitted
 
 -- | The prompt being drawn, if any, may never be finished: the next start is a
 -- new one's.
@@ -234,9 +236,9 @@ abandoned = #drawing .~ False
 
 -- | If the child was still drawing its prompt when it went on, it marks no
 -- prompt's end, unless it has marked one before.
-unended :: Marks -> Marks
-unended k
-  | k.drawing && k.promptEnd == NotKnown = k & #promptEnd .~ Omitted
+endOmitted :: Marks -> Marks
+endOmitted k
+  | maybeSamePrompt k = k & #promptEnd .~ Omitted
   | otherwise = k
 
 -- | Whether the child has ever marked its output's start or end.
@@ -247,6 +249,13 @@ marksOutput = (.output)
 -- given whether it is known to be no lower than the last mark.
 samePrompt :: Bool -> Marks -> Bool
 samePrompt notBelow k = k.drawing && (notBelow || k.promptEnd == Marked)
+
+-- | Whether a primary prompt's start, on a lower row than the last, may be one
+-- more of the prompt being drawn all the same: an input's echo came between
+-- them, and no prompt has yet shown whether the child marks its end
+-- (regression 159).
+maybeSamePrompt :: Marks -> Bool
+maybeSamePrompt k = k.drawing && k.promptEnd == NotKnown
 
 -- | Whether a continuation prompt's start is a later line of the primary
 -- prompt being drawn.

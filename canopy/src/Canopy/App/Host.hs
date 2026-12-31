@@ -20,6 +20,7 @@ module Canopy.App.Host
     commit,
     commitOutput,
     alarm,
+    Timer (..),
 
     -- * On a terminal
     HostTty,
@@ -37,10 +38,11 @@ import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.STM (TBQueue, check, orElse, registerDelay, retry, swapTVar, tryReadTBQueue)
 import Control.Exception (bracket, catch)
 import Data.ByteString qualified as BS
+import Data.Map.Strict qualified as Map
 import Data.Sequence ((|>))
 import Effectful (Dispatch (..), DispatchOf, Eff, Effect, IOE, inject, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
-import Effectful.State.Static.Local (modify, runState, state)
+import Effectful.State.Static.Local (evalState, get, modify, put, runState, state)
 import Effectful.TH (makeEffect)
 import GHC.Clock (getMonotonicTimeNSec)
 import Tendril.Render.Doc (Doc)
@@ -58,6 +60,14 @@ data Next
     NoMore
   deriving stock (Eq, Show)
 
+-- | What an alarm is for. There is one alarm for each.
+data Timer
+  = -- | the end of a synchronized-output hold that lasts (§12.2)
+    HoldTimer
+  | -- | a child that has gone quiet (§6.4)
+    QuietTimer
+  deriving stock (Eq, Ord, Show)
+
 -- | The host terminal.
 data Host :: Effect where
   -- | What is next, waiting for it, given whether something has changed
@@ -73,8 +83,8 @@ data Host :: Effect where
   -- (§7.3, D53).
   CommitOutput :: ByteString -> Host m ()
   -- | Have 'NextEvents' give this event once so many microseconds have
-  -- passed. There is one alarm: a new one replaces it.
-  Alarm :: Int -> Event -> Host m ()
+  -- passed. A new alarm replaces the one for the same thing.
+  Alarm :: Timer -> Int -> Event -> Host m ()
 
 type instance DispatchOf Host = Dynamic
 
@@ -96,8 +106,8 @@ data HostTty = HostTty
     unprinted :: IORef (Seq Queued, Int),
     -- | the frame being drawn, or when the last had been
     drawer :: TVar Drawer,
-    -- | the alarm, if one is set: whether it is time, and its event
-    alarmed :: TVar (Maybe (TVar Bool, Event))
+    -- | the alarms that are set: whether it is time, and the event
+    alarmed :: TVar (Map Timer (TVar Bool, Event))
   }
 
 -- | What the drawing thread is doing.
@@ -119,7 +129,7 @@ data Drawer
 -- output, until more output waits than 'unprintedLimit' (§12.2, D52).
 withHostTty :: Screen -> TBQueue Event -> TVar Bool -> (HostTty -> IO a) -> IO a
 withHostTty screen events winched act = do
-  h <- HostTty screen events winched <$> newIORef (mempty, 0) <*> newTVarIO (Idle 0) <*> newTVarIO Nothing
+  h <- HostTty screen events winched <$> newIORef (mempty, 0) <*> newTVarIO (Idle 0) <*> newTVarIO mempty
   bracket (forkIO (draws h)) killThread $ \_ -> act h <* atomically (idleSince h)
 
 -- | The drawing thread: each frame it is given, until it is stopped or one
@@ -173,9 +183,9 @@ runHostTty h = interpret $ \_ -> \case
     atomically (idleSince h >> writeTVar h.drawer (Given docs d))
   Commit ds -> liftIO (traverse_ (queue 0 . Screen.Document) ds)
   CommitOutput bs -> liftIO (queue (BS.length bs) (Screen.Output bs))
-  Alarm us ev -> liftIO $ do
+  Alarm timer us ev -> liftIO $ do
     time <- registerDelay us
-    atomically (writeTVar h.alarmed (Just (time, ev)))
+    atomically (modifyTVar' h.alarmed (Map.insert timer (time, ev)))
   where
     queue n q = modifyIORef' h.unprinted (\(qs, m) -> let !m' = m + n in (qs |> q, m'))
 
@@ -216,10 +226,10 @@ burst h limit = do
     arrived = do
       resizing <- swapTVar h.winched False
       evs <- upTo burstLimit
-      rung <-
-        readTVar h.alarmed >>= \case
-          Just (time, ev) -> ifM (readTVar time) ([ev] <$ writeTVar h.alarmed Nothing) (pure [])
-          Nothing -> pure []
+      alarms <- readTVar h.alarmed
+      (due, later) <- Map.partition fst <$> traverse (\a@(time, _) -> (,a) <$> readTVar time) alarms
+      let rung = map (snd . snd) (Map.elems due)
+      unless (null rung) (writeTVar h.alarmed (snd <$> later))
       when (not resizing && null evs && null rung) retry
       pure (resizing, evs <> rung)
     upTo :: Int -> STM [Event]
@@ -257,24 +267,26 @@ data Drawn
 -- 'nextEvents' first takes what the other feeders have (the first action,
 -- such as a scripted child's events gathered by its sink), and if they have
 -- nothing, the next burst; none when both are out. A frame is due after each
--- burst. An alarm is never rung.
+-- burst. Alarms are rung, all that are set, by a burst of no events.
 runHostScripted :: Eff es [Event] -> [[Event]] -> Eff (Host : es) a -> Eff es (a, [Drawn])
 runHostScripted feeders bursts act = do
   ((a, _), ds) <-
     reinterpret
-      (runState [] . runState bursts)
+      (runState [] . evalState (mempty :: Map Timer Event) . runState bursts)
       ( \_ -> \case
           NextEvents True -> pure FrameDue
           NextEvents False ->
             inject feeders >>= \case
-              [] -> state @[[Event]] $ \case
-                [] -> (NoMore, [])
-                b : rest -> (Events b, rest)
+              [] ->
+                get @[[Event]] >>= \case
+                  [] -> pure NoMore
+                  [] : rest -> put rest >> state (\alarms -> (Events (Map.elems alarms), mempty))
+                  b : rest -> Events b <$ put rest
               evs -> pure (Events evs)
           Draw d -> modify @[Drawn] (Live d :)
           Commit docs -> modify @[Drawn] (Committed docs :)
           CommitOutput bs -> modify (Printed bs :)
-          Alarm _ _ -> pass
+          Alarm timer _ ev -> modify (Map.insert timer ev)
       )
       act
   pure (a, reverse ds)

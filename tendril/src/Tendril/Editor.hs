@@ -69,6 +69,7 @@ module Tendril.Editor
     Time,
     millis,
     step,
+    discardSince,
   )
 where
 
@@ -820,6 +821,13 @@ newTree u s = s {edUndo = carrying s.state u, edTrees = s.edTrees + 1, edExpande
 fresh :: EditorState app -> EditorState app
 fresh s =
   clearAnswers (newTree (undoable (withBuffer mempty s.state)) (resetKeys s)) {edHold = Nothing, edBrowse = Nothing, edSearch = Nothing}
+
+-- | The editor with an empty input, and nothing in it that was typed since it
+-- had this state: the kill ring and the registers are that state's, so
+-- neither undo nor a yank brings any of it back. For an application that must
+-- forget what was typed, such as a password.
+discardSince :: EditState -> EditorState app -> EditorState app
+discardSince old s = fresh s {edUndo = carrying old s.edUndo}
 
 -- | The keymap back at its start, with no argument awaited.
 resetKeys :: EditorState app -> EditorState app

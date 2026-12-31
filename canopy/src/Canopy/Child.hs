@@ -33,6 +33,8 @@ module Canopy.Child
     submit,
     interrupt,
     resize,
+    settings,
+    foreground,
 
     -- * On a pseudo-terminal
     runChildPty,
@@ -66,9 +68,10 @@ import Effectful (Dispatch (..), DispatchOf, Eff, Effect, IOE, raise, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.Error.Static (Error, throwError)
 import Effectful.Exception (bracket)
-import Effectful.State.Static.Local (evalState, get, put)
+import Effectful.State.Static.Local (evalState, get, gets, put)
 import Effectful.TH (makeEffect)
 import System.Posix.Process (ProcessStatus)
+import System.Posix.Types (ProcessGroupID)
 import Tendril.Term.Input (Size)
 
 -- | A child process on a terminal.
@@ -93,6 +96,13 @@ data Child :: Effect where
   Interrupt :: ChildId -> Child m ()
   -- | Set its terminal's size; the kernel tells it with @SIGWINCH@.
   Resize :: ChildId -> Size -> Child m ()
+  -- | Its terminal's settings, read now: a child can change them and write
+  -- nothing, and then no event says so (§6.4). 'Nothing' if it is gone.
+  Settings :: ChildId -> Child m (Maybe Termios)
+  -- | Its terminal's foreground process group, read now, which says whether a
+  -- shell or a command it runs has the terminal (§6.4). 'Nothing' if it is
+  -- gone.
+  Foreground :: ChildId -> Child m (Maybe ProcessGroupID)
 
 type instance DispatchOf Child = Dynamic
 
@@ -160,6 +170,8 @@ runChildPty sink act =
               lookupChild cs c
                 -- One ioctl; it fails only once the terminal is closing.
                 >>= traverse_ (\r -> void (try @IOException (Pty.resize r.pty sz)))
+          Settings c -> liftIO (lookupChild cs c >>= fmap join . traverse (\r -> terminalSettings r.pty))
+          Foreground c -> liftIO (lookupChild cs c >>= fmap join . traverse (\r -> join . rightToMaybe <$> try @IOException (Pty.foreground r.pty)))
       )
       act
 
@@ -229,28 +241,32 @@ nextTerminal interrupted queue =
   (Interruption <$ (readTVar interrupted >>= check) <* writeTVar interrupted False)
     `orElse` readTQueue queue
 
--- | The reader: the terminal's settings at the start, then each read and
--- the settings after it when they changed, until the terminal hangs up.
+-- | The reader: the terminal's settings at the start, then each read, until
+-- the terminal hangs up. Settings that have changed by a read are told before
+-- its output: a prompt in it may have an input sent, which depends on them
+-- (regression 171).
 -- The child's end is 'start''s to say, once its writers are stopped and its
 -- terminal closed, so that no write's failure comes after it.
 readLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> IO ()
 readLoop sink cid pty = do
-  t0 <- settings
+  t0 <- terminalSettings pty
   for_ t0 (sink . TermiosChanged cid)
   loop t0 >>= traverse_ (sink . Failed cid . ReadFailed)
   where
-    -- Fails only once close has begun, when the next read ends the loop.
-    settings :: IO (Maybe Termios)
-    settings = rightToMaybe <$> try @IOException (Pty.termios pty)
     loop prev =
       try @IOException (Pty.readSome pty) >>= \case
         Left e -> pure (Just (describe e))
         Right Nothing -> pure Nothing
         Right (Just bs) -> do
+          now <- terminalSettings pty
+          when (now /= prev) (for_ now (sink . TermiosChanged cid))
           sink (Output cid bs)
-          settings >>= \case
-            Just t | Just t /= prev -> sink (TermiosChanged cid t) >> loop (Just t)
-            _ -> loop prev
+          loop (now <|> prev)
+
+-- | The terminal's settings. Reading them fails only once 'Pty.close' has
+-- begun, when the next read ends the reader.
+terminalSettings :: Pty -> IO (Maybe Termios)
+terminalSettings pty = rightToMaybe <$> try @IOException (Pty.termios pty)
 
 -- | A writer: each write in turn, until it is stopped, which is before the
 -- child's terminal closes. What the write says failed, or throws, is
@@ -343,7 +359,8 @@ data ScriptError
 -- events to the sink at once, on the caller's thread. A child plays its
 -- steps up to the first 'Expect' when it starts, and on to the next each
 -- time it is sent what that one expects. One that has exited drops what
--- it is sent, as on a terminal; one whose steps have run out fails on it.
+-- it is sent, as on a terminal; one whose steps have run out fails on it. Its
+-- settings are those it last changed to, and it has no process group.
 runChildScripted ::
   (Error ScriptError :> es) =>
   (ChildEvent -> Eff es ()) ->
@@ -359,7 +376,7 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \
       Runs steps : rest -> do
         -- An exited child stays in the map, so its size names the next.
         let cid = ChildId (Map.size live)
-        left <- raise (play cid steps)
+        left <- raise (play cid Nothing steps)
         put (rest, Map.insert cid left live)
         pure (Right cid)
   Send c bs -> received c (Sent bs)
@@ -367,20 +384,23 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \
   Submit c bs -> received c (Submitted bs)
   Interrupt c -> received c Interrupted
   Resize c sz -> received c (Resized sz)
+  Settings c -> gets (\(_, live) -> fst =<< join (Map.lookup c live))
+  Foreground _ -> pure Nothing
   where
     received cid s = do
       (ss, live) <- get
       case Map.lookup cid live of
         Nothing -> pass
         Just Nothing -> pass
-        Just (Just (Expect e : rest))
+        Just (Just (set, Expect e : rest))
           | e == s -> do
-              left <- raise (play cid rest)
+              left <- raise (play cid set rest)
               put (ss, Map.insert cid left live)
-        Just (Just steps) -> raise (throwError (Unexpected cid s (viaNonEmpty head steps)))
-    -- Play up to the next Expect: the steps left, or Nothing once exited.
-    play cid = \case
-      Write bs : rest -> sink (Output cid bs) >> play cid rest
-      Change t : rest -> sink (TermiosChanged cid t) >> play cid rest
+        Just (Just (_, steps)) -> raise (throwError (Unexpected cid s (viaNonEmpty head steps)))
+    -- Play up to the next Expect, from these settings: the settings and the
+    -- steps left, or Nothing once exited.
+    play cid set = \case
+      Write bs : rest -> sink (Output cid bs) >> play cid set rest
+      Change t : rest -> sink (TermiosChanged cid t) >> play cid (Just t) rest
       Exit st : _ -> Nothing <$ sink (Ended cid (Just st))
-      steps -> pure (Just steps)
+      steps -> pure (Just (set, steps))

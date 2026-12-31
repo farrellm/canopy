@@ -9,12 +9,14 @@ import Canopy.Child
     Sent (..),
     Step (..),
     channelFrame,
+    foreground,
     interrupt,
     resize,
     runChildPty,
     runChildScripted,
     send,
     sendUnechoed,
+    settings,
     spawn,
     submit,
   )
@@ -131,6 +133,47 @@ pty =
         sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
         es <- liftIO (eventsUntilEnd q)
         liftIO $ [(t.echo, t.echoNewline) | TermiosChanged _ t <- es] @?= [(True, False)],
+    -- Regression 171 (DESIGN.md §6.3): they came after it, so an input queued for
+    -- the prompt in that output was not pasted, but sent line by line.
+    testCase "regression 171: settings that changed before an output are reported before it" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "read x; stty -icanon -echo; echo raw; read y"])
+        send cid "go\r"
+        let upTo acc =
+              event q >>= \case
+                Output _ bs | "raw" `BS.isInfixOf` bs -> pure acc
+                TermiosChanged _ t -> upTo (t.canonical : acc)
+                _ -> upTo acc
+        told <- liftIO (upTo [])
+        liftIO $ viaNonEmpty head told @?= Just False,
+    -- The child writes nothing after the change, so no event says so (§6.4).
+    testCase "settings are read as they are now, and are none of a child that has ended" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "echo ready; read x; stty -echo; read y"])
+        _ <- liftIO (outputUntil q cid "ready")
+        send cid "a\n"
+        let silent (n :: Int) = do
+              set <- settings cid
+              if n == 0 || fmap (.echo) set == Just False then pure set else liftIO (threadDelay 10_000) >> silent (n - 1)
+        set <- silent 500
+        liftIO $ fmap (.echo) set @?= Just False
+        send cid "b\n"
+        _ <- liftIO (eventsUntilEnd q)
+        settings cid >>= liftIO . (@?= Nothing)
+        foreground cid >>= liftIO . (@?= Nothing),
+    testCase "a command that a shell runs has the terminal in its place" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "set -m; echo one; read x; (echo two; read x); echo three; read x"])
+        let at t = liftIO (outputUntil q cid t) >> foreground cid
+        shell <- at "one"
+        send cid "a\n"
+        job <- at "two"
+        send cid "b\n"
+        after <- at "three"
+        liftIO $ do
+          assertBool "the shell has it" (isJust shell)
+          assertBool "the command has it" (isJust job && job /= shell)
+          after @?= shell,
     testCase "a resize reaches the child" $
       withChildren 64 $ \q -> do
         cid <- spawnOk (child "sh" ["-c", "read x; stty size"])

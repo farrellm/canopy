@@ -18,7 +18,7 @@ module Canopy.App.View
   )
 where
 
-import Canopy.App.Model (ChildState (..), Model (..), Progress (..), Queued (..), Settings (..), Submission (..))
+import Canopy.App.Model (ChildState (..), Echo (..), InputFocus (..), Model (..), Progress (..), Queued (..), Settings (..), Submission (..), inputFocus)
 import Canopy.Session.Frame qualified as Frame
 import Data.List (dropWhileEnd)
 import Data.Text qualified as T
@@ -27,9 +27,11 @@ import Ghostty.Effectful.Cell (Cell (..), CellWidth (..), Hyperlink (..))
 import Ghostty.Effectful.Color (Palette, paletteColor)
 import Ghostty.Effectful.Color qualified as G
 import Ghostty.Effectful.Style qualified as G
+import Tendril.Editor.View (Theme (..))
 import Tendril.Editor.View qualified as Editor
 import Tendril.Render.Doc (Doc (..), Inline (..), Line (..))
 import Tendril.Render.Style (Color (..), Style (..), Underline (..), plain)
+import Tendril.Widget.Prompt (textPrompt)
 
 -- | How much of the child's screen is output to draw, from the commit
 -- watermark on.
@@ -86,9 +88,24 @@ view m f
       Busy _ _ -> shown
       Continuing _ -> shown
   where
-    editor = Editor.view m.settings.widthMode m.settings.plugins m.settings.theme m.editor
-    waiting = concat [d.lines | QueuedInput _ d <- toList m.queued]
+    mode = m.settings.widthMode
+    editing th = Editor.view mode m.settings.plugins th m.editor
+    -- The prompt says that what is typed goes to the running program (§6.4).
+    editor = case inputFocus m.child of
+      TypeAhead -> editing m.settings.theme
+      ToProgram Visible -> editing (asking "input> ")
+      ToProgram Masked -> Editor.viewMasked mode (asking "hidden> ") m.editor
+    asking t = m.settings.theme {prompt = textPrompt plain {bold = True} t}
+    waiting = map dimmed (concat [d.lines | QueuedInput _ d <- toList m.queued])
     shown = Just editor {lines = map (rowLine f) f.rows <> waiting <> editor.lines}
+
+-- | A line of an input that waits, set apart from one that was sent.
+dimmed :: Line -> Line
+dimmed l = Line (map faintly l.inlines)
+  where
+    faintly = \case
+      Run s t -> Run s {faint = True} t
+      Cursor -> Cursor
 
 -- | A row of the child's screen as a line: its cells' text in their styles,
 -- without the blank ones at its end.

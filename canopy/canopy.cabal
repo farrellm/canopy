@@ -55,6 +55,7 @@ library
     Canopy.Session.Frame
     Canopy.Session.Line
     Canopy.Session.Store
+    Canopy.Session.Submit
     Canopy.Units
   other-modules:    Paths_canopy
   autogen-modules:  Paths_canopy
@@ -147,6 +148,7 @@ test-suite canopy-test
     Test.Canopy.Optics
     Test.Canopy.Profile
     Test.Canopy.Session.Frame
+    Test.Canopy.Session.Submit
     Test.Canopy.Units
 
   build-depends:

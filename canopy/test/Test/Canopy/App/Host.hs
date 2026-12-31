@@ -74,6 +74,13 @@ tests =
           liftIO (putMVar gate ())
           pure told
         r @?= Just (Just (Events [HostGone, HostResized testSize])),
+      testCase "each thing has one alarm, which a new one replaces, and none holds back another" $ do
+        r <- onHost (\_ -> pure True) $ \_ -> do
+          alarm HoldTimer 60_000 (HoldExpired 1)
+          alarm QuietTimer 1_000 (Quiet 1)
+          alarm QuietTimer 5_000 (Quiet 2)
+          (,) <$> nextEvents False <*> nextEvents False
+        r @?= Just (Events [Quiet 2], Events [HoldExpired 1]),
       testCase "what fails in drawing is the loop's to throw" $ do
         r <- try . onHost (\_ -> throwIO Overflow) $ \_ -> do
           commitOutput "a"

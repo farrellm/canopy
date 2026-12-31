@@ -48,6 +48,42 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- Submission, queueing and input focus (M3.7, DESIGN.md §6.4, §7.3, §7.5, D54):
+  - `Canopy.Session.Submit`: a profile says how an input is sent (`Lines`, `Bracketed`, `Wrapped`,
+    `BlankLineTerminated`, `Custom`, `Channel`). The generic one pastes, in brackets, whenever the child's line
+    editor takes a paste, so an input of several lines is one submission in bash, zsh and python. A line sent to
+    the terminal ends in a carriage return, as Enter does, where it was a line feed.
+  - A running program can be typed to. When it stops in the middle of a row, or turns its echo off, the prompt
+    becomes `input> ` or `hidden> `, and what is entered goes to it at once, in no history. `C-x o` switches by hand.
+    A password is drawn as stars, and dropped if the program stops asking.
+    `Tendril.Editor.View` draws it (`viewMasked`), and `Tendril.Editor`'s `discardSince` drops it.
+  - Inputs that wait for the child are dimmed.
+  - A child that writes nothing for 100 ms has gone quiet, which ends the waits below without a mark
+    (`Canopy.Child`'s `settings` reads its terminal then). `Canopy.App.Host` has an alarm for each purpose.
+  - An input queued behind one of several lines, or entered at a prompt between them, waits until they are read, and
+    has its own output and status (regression 157). One sent where such lines are still unread leaves them counted,
+    so that no output is left out of every block (regression 158).
+  - Inputs typed before the first prompt of bash with Ghostty's integration no longer have each other's output
+    (regression 159).
+  - An input queued behind a C-d that zsh answers with no mark goes out, where it waited until C-c (regression 160),
+    and one entered just after a C-d waits for its answer (regression 162).
+  - C-c at a prompt with lines of an input still to read interrupts the child (regression 161).
+  - A history search opened while a password is typed does not show it (regression 163), and undo does not bring back
+    one that was deleted once the program stops asking (regression 164), nor a yank one that was killed or put in a
+    register (regression 170).
+  - An input queued behind one of several lines goes out once the child is quiet also where those were sent at its
+    first prompt (regression 165), and waits for them too where one of them is continued (regression 166).
+  - A password is masked also in a shell that marks its commands' ends and not their starts (regression 167), also at
+    a prompt that reads keys, as sudo's with `pwfeedback` does, if the shell gives the command a process group
+    (regression 169).
+  - The quiet timer of the output before an input does not ring for that input (regression 168).
+  - An input queued for bash is pasted if its line editor takes a paste at the prompt's start: the terminal's settings
+    were told only after the prompt, so it could go out line by line (regression 171).
+  - From a child that marks only its prompts' starts, output before a line that is continued is kept, also where the
+    input was entered before the first prompt (regression 172), and so is that of a later line that C-c interrupts
+    (regression 173).
+  - The prompt stops saying `hidden> ` once a program has taken a password, also if it then writes nothing
+    (regression 174).
 - The view (M3.6, DESIGN.md §7.3, §8.3, §12.2, D52, D53): a running block's output is shown as it comes, so a
   progress bar animates in place, and is printed into the host's scrollback, once, as it scrolls out of the
   child's screen or the block ends. A block longer than the child's scrollback keeps its start. Synchronized

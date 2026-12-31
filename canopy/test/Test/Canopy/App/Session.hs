@@ -65,6 +65,18 @@ tests =
           writeAll p "\ESC[48;30;100;0;0t"
           shown <- exitsShowing p 7
           input `BS.isInfixOf` shown @?= True,
+      -- The script's prompt, then a question with the echo off.
+      testCase "a password typed for a running program reaches it, and is not drawn" $ do
+        let script = "printf '\\033]133;A\\007$ \\033]133;B\\007'; read x; printf '\\033]133;C\\007Password: '; stty -echo; read p; [ \"$x$p\" = asks3cret ] && exit 7"
+        withCanopy [] ["sh", "-c", script] $ \p -> do
+          waitFor p "> "
+          writeAll p "ask\r"
+          waitFor p "hidden> "
+          writeAll p "s3cret"
+          waitFor p "*"
+          writeAll p "\r"
+          shown <- exitsShowing p 7
+          ("s3" `BS.isInfixOf` shown) @?= False,
       testCase "regression 114: a submitted input is drawn once" $
         withCanopy [] ["canopy-fake-repl"] $ \p -> do
           waitFor p "> "

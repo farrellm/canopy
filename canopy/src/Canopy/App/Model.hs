@@ -12,6 +12,8 @@ module Canopy.App.Model
     Settings (..),
     initialModel,
     liveChild,
+    inputFocus,
+    AppCommand (..),
 
     -- * The child's lifecycle
     ChildState (..),
@@ -23,11 +25,12 @@ module Canopy.App.Model
     Queued (..),
     InputFocus (..),
     Echo (..),
+    Chosen (..),
     ExitStatus (..),
   )
 where
 
-import Canopy.App.Command (Command (..))
+import Canopy.App.Command (Command (SpawnChild))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
 import Canopy.Profile (Profile)
 import Canopy.Session.Block (BlockId, Piece)
@@ -36,9 +39,11 @@ import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
 import Optics (makeFieldLabelsNoPrefix)
 import System.Posix.Process (ProcessStatus)
+import Tendril.Edit.Command qualified as Edit (Command (App), EditState)
 import Tendril.Editor (EditorState, Plugins)
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (Theme)
+import Tendril.Keymap (Key (..), bind, key, withCtrl)
 import Tendril.Keymap.Emacs (emacs)
 import Tendril.Render.Doc (Doc)
 import Tendril.Term.Input (Size)
@@ -76,7 +81,11 @@ data PromptInfo = PromptInfo
     unreadAtPrompt :: Word,
     -- | output that has scrolled away since, and is printed, while there are
     -- such lines: it is the next one's, if that turns out to have run
-    scrolledSince :: Seq Piece
+    scrolledSince :: Seq Piece,
+    -- | whether the child has been quiet at this prompt. Until it has, while
+    -- there are such lines, it is taken to be reading them, and what is
+    -- submitted waits for the prompt after them
+    settled :: Bool
   }
   deriving stock (Eq, Show)
 
@@ -118,13 +127,34 @@ data Submission = Submission
     -- | the lines sent that no continuation prompt has followed yet. The
     -- child asks for more only at the prompt after the last
     unread :: Word,
+    -- | the lines of earlier inputs that the child had still to read when it
+    -- was sent. They are apart from its own, which alone say whether a
+    -- continuation prompt asks for more: a program may have read these itself
+    ahead :: Word,
+    -- | whether a prompt has started since on a lower row, from a child not
+    -- known to mark a prompt's end. It is one more start of the prompt that the
+    -- submission was sent at if an end or output is marked next, and a new one
+    -- if the child goes quiet
+    promptSeen :: Bool,
     -- | which prompt ends it with no other mark
     endedBy :: EndedBy,
     -- | output of its that scrolled away and is not yet printed, since it may
     -- be the echo of the input: the child marks its output's start, and has
     -- not yet
-    unshown :: Seq Piece
+    unshown :: Seq Piece,
+    -- | where the user said that typed input goes while it runs, if they did
+    chosen :: Maybe Chosen
   }
+  deriving stock (Eq, Show)
+
+-- | Where the user said that typed input goes (§6.4), in place of the guess.
+data Chosen
+  = -- | to the running program
+    ToRunning
+  | -- | to the queue; and whether that was said while the child's echo was off,
+    -- since a child that turns it off later is asking for a password, which
+    -- must not be queued as an input
+    ToQueue Bool
   deriving stock (Eq, Show)
 
 makeFieldLabelsNoPrefix ''Submission
@@ -147,8 +177,7 @@ data Echo
     Masked
   deriving stock (Eq, Show)
 
--- | Where what is typed while the child is busy goes (§6.4, D26). Until
--- M3.7's quiet timer it is always 'TypeAhead'.
+-- | Where what is typed while the child is busy goes (§6.4, D26).
 data InputFocus
   = -- | the next submission: queued, sent at the prompt
     TypeAhead
@@ -181,6 +210,13 @@ data ChildState
     Exited ExitStatus
   deriving stock (Eq, Show)
 
+-- | What the application binds keys to, beside the editor's commands.
+data AppCommand
+  = -- | send what is typed while the child is busy to the running program, or
+    -- queue it, whichever it does not do now (§6.4)
+    ToggleFocus
+  deriving stock (Eq, Show)
+
 -- | The whole state.
 data Model = Model
   { settings :: Settings,
@@ -198,11 +234,18 @@ data Model = Model
     -- | how many times the child has begun or ended a synchronized-output
     -- hold, so that a hold's number is this only while it is on
     holds :: Word,
+    -- | the number of the quiet timer last set, the only one that counts
+    quiets :: Word,
+    -- | whether the child's line editor takes a bracketed paste (mode 2004)
+    pastes :: Bool,
     -- | the session's blocks
     store :: Store,
-    -- | the line editor (§5.8). The application binds none of its own
-    -- commands yet.
-    editor :: EditorState Void,
+    -- | the line editor (§5.8)
+    editor :: EditorState AppCommand,
+    -- | once something was typed in the editor while it was masked, and is
+    -- never to be shown: what the editor held before that, whose kill ring and
+    -- registers have none of it
+    secret :: Maybe Edit.EditState,
     -- | submissions made while the child was not at a prompt, oldest first,
     -- each sent at a prompt (§6.4)
     queued :: Seq Queued,
@@ -214,7 +257,8 @@ data Model = Model
 
 makeFieldLabelsNoPrefix ''Model
 
--- | The model at the start, with the Emacs keymap, and the command that
+-- | The model at the start, with the Emacs keymap and C-x o, on which Emacs
+-- goes to its other window, for 'ToggleFocus'; and the command that
 -- starts the child at the host's size.
 initialModel :: Settings -> Size -> (Model, [Command])
 initialModel s sz =
@@ -226,8 +270,11 @@ initialModel s sz =
         scan = scanStart,
         unfed = "",
         holds = 0,
+        quiets = 0,
+        pastes = False,
         store = Store.noBlocks,
-        editor = Editor.editor emacs,
+        editor = Editor.editor (bind (withCtrl (key (Char 'x')) :| [key (Char 'o')]) (Edit.App ToggleFocus) emacs),
+        secret = Nothing,
         queued = mempty,
         hostSize = sz,
         done = False
@@ -244,3 +291,12 @@ liveChild = \case
   Busy sub _ -> Just sub.childId
   Continuing sub -> Just sub.childId
   Exited _ -> Nothing
+
+-- | Where what is typed goes: to the running program only while one runs.
+inputFocus :: ChildState -> InputFocus
+inputFocus = \case
+  Busy _ focus -> focus
+  Starting _ -> TypeAhead
+  Ready _ -> TypeAhead
+  Continuing _ -> TypeAhead
+  Exited _ -> TypeAhead

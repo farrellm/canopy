@@ -1696,7 +1696,9 @@ default), in the styles `highlight` gives it with the selection and the diagnost
 over them; the hint after the input's end; the diagnostic's message or the search's line below; and the
 menu as a popup below the cursor, a page of eight at a time, its details in a column of their own.
 It measures only the prompt and the menu's columns, so it takes the host's width mode; the layout
-does the rest. Canopy, which has to interleave host input with child output, calls `step` and `view`
+does the rest. `viewMasked` is the same for an input that must not be read, a password: a star for each
+character, and nothing made from its text; a history search's match is shown, since it was entered before
+(regression 163). Canopy, which has to interleave host input with child output, calls `step` and `view`
 from its own `update` and view (§6.4, §8.3), and turns each `Request` into a `Command`.
 
 ```haskell
@@ -2115,7 +2117,7 @@ names, fallbacks from `function.builtin` to `function`) is the application's.
 | :--- | :--- | :--- |
 | C0 | `Canopy.Optics`, `Canopy.Units`, `Canopy.Config.Codec` | Shared vocabulary |
 | C1 engines | `Canopy.Child`, `Canopy.Child.Model`, `Canopy.Child.Pty`, `Canopy.Child.Process`, `Canopy.Ffi.Pty`; `Canopy.Syntax.GrammarStore`, `Canopy.Syntax.Grammars` (the known grammars' splices); `Canopy.Lsp.Transport`, `.Client`, `.Capabilities`; `Canopy.Watch` | Talk to the outside world; each also exposes a pure model module |
-| C2 domain | `Canopy.Profile`, `Canopy.Profile.Builtin.*`, `Canopy.Session.Frame`, `.Block`, `.Line`, `.Store` (the transcript: the blocks in order), `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
+| C2 domain | `Canopy.Profile`, `Canopy.Profile.Builtin.*`, `Canopy.Session.Frame`, `.Block`, `.Line`, `.Submit`, `.Store` (the transcript: the blocks in order), `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
 | C3 app core | `Canopy.App.Model`, `.Event`, `.Command`, `.Update`, `.View` | The state machine and the view; pure (§2.6 rule 4) |
 | C4 shell | `Canopy.App.Run`, `Canopy.App.Interpret`, `Canopy.App.Host`, `Canopy.Cli`, `Main` | Wire effects, threads and interpreters. `Main` only calls into `Canopy.Cli`: lint trusts no `Main` (§2.6) |
 
@@ -2221,7 +2223,9 @@ Where the interrupt is a signal nothing is typed: the signal ends the child's re
 was discarded with the rest of its input. Where that input was kept (`NOFLSH`, or a flush that
 failed), the paste is closed after the signal (regression 107).
 
-Ctrl-C while editing clears the input and never reaches the child. Ctrl-D on an empty input sends `VEOF`,
+Ctrl-C while editing clears the input and never reaches the child, unless the child has lines of an earlier
+input still to read (§6.4): it may be running one that no mark has told of, so it is interrupted (regression
+161), and that one line stays counted, so that its output is in a block (regression 173). Ctrl-D on an empty input sends `VEOF`,
 after any inputs still queued for the child's next prompt (§6.4): sent before them, it would end the
 child with them unread (regression 110).
 
@@ -2235,11 +2239,13 @@ data Child :: Effect where
   Submit   :: ChildId -> ByteString -> Child m ()   -- one frame on the side channel (§7.5)
   Interrupt :: ChildId -> Child m ()                -- as Ctrl-C does (§6.2)
   Resize   :: ChildId -> Size -> Child m ()
+  Settings :: ChildId -> Child m (Maybe Termios)    -- read now; for a child gone quiet (§6.4)
+  Foreground :: ChildId -> Child m (Maybe ProcessGroupID)  -- read now, tcgetpgrp on the master (§6.4)
   -- output, termios changes and exit arrive as ChildEvents through a sink, not as return values
 
 data ChildEvent                                    -- Canopy.Child.Model, with Launch and Termios
   = Output ChildId ByteString
-  | TermiosChanged ChildId Termios                 -- at the start, and after a read when changed
+  | TermiosChanged ChildId Termios                 -- at the start, and before a read's output when changed
   | Failed ChildId ChildFailure                    -- NoChannel, WriteFailed, ReadFailed
   | Ended ChildId (Maybe ProcessStatus)            -- hung up and exited; the child's last event
 ```
@@ -2271,8 +2277,8 @@ order holds within the terminal and within the side channel, not between them: a
 after a `Submit` may reach the child before it has read the whole frame. `Interrupt` waits behind
 nothing the child is not reading: it drops the writes queued for the terminal and sets a flag, which
 cuts short the write under way, and the terminal's writer then makes the interrupt (§6.2) before any
-write sent after it. Submissions stay, since a frame cut short would break the next. `Resize` is one
-`ioctl`, made on the caller's thread. A write that fails is `Failed`. When the terminal hangs up
+write sent after it. Submissions stay, since a frame cut short would break the next. `Resize` and
+`Settings` are one `ioctl` each, made on the caller's thread. A write that fails is `Failed`. When the terminal hangs up
 the reader forgets the child and stops its writers, then closes the terminal and sends `Ended`: a
 child's threads stop before its terminal closes, so no write meets a closing terminal, and what is
 sent after is dropped. A sink that throws ends the thread that called it, and the child is closed,
@@ -2350,7 +2356,30 @@ send no `B`, "between `A` and `B`" says nothing, and only the row and the lines 
 A C-d queued behind an unfinished input goes out at its continuation prompt, and ends the submission. So
 the inputs queued behind the C-d wait for the child's next prompt, of either kind and on any row, rather
 than go out as more of what has ended (regression 133). A child that ignores the C-d and prompts again
-gets them then. One that ignores it and prints nothing leaves them waiting until `C-c`.
+gets them then. A C-d sent at once does the same, so an input entered just after it waits too (regression 162).
+zsh answers a C-d there with its completions, or a question about them, and no mark, so once the child has gone
+quiet it is taken to be asking for more still, and what is queued goes out (regression 160). If zsh was asking
+whether to list them, it takes the first key as the answer.
+
+**What waits for a mark has a way out that needs none: the quiet timer** (M3.7, D54). Each time the child's
+terminal has taken all that the child wrote, and canopy may be waiting for something, a one-shot timer of
+100 ms is set in place of the last. Sending an input cancels it, since the child has yet to answer that
+(regression 168). When it rings, the child has gone quiet, and what waited goes on. An idle
+session has none (§12.1). It settles three things besides the input focus below: that C-d; a prompt that may
+be the old one (§7.3, regression 159); and the lines of an input that are still unread.
+
+**While a child is taken to be reading the later lines of an input, nothing else is sent** (M3.7, regression
+157). It answers each line with a prompt, so what was sent at the first of those would be read after the rest,
+and its block would have a later line's output and status. Each primary prompt counts off a line, and what is
+queued or entered waits for the last. The count can be wrong: continuation prompts may not be marked, or a
+program may have read the lines itself. So once the child is quiet at such a prompt the wait is over, and from a
+child that marks its output, which would have by then, the count is dropped. From one that does not, a line may
+be running silently, so the count is kept: an input sent then carries it (`ahead`), apart from its own lines, so
+that all the output that follows is in some block (regression 158), and a continuation prompt still asks for more
+of the input once its own lines are read. Where the quiet itself tells that a prompt was a new one, the child is quiet
+at that one already, and no second timer is needed (regression 165). At a continuation prompt with such lines
+still unread, what is queued waits in the same way (regression 166); an input entered there with nothing
+queued goes out, counted after them (regression 130).
 
 A later line that ran with no `C` of its own (every line, from a child that sends only `A` and `B`; a
 syntax error, from a shell) ends at its `D`, the next prompt or the child's exit. Any of them while
@@ -2364,16 +2393,36 @@ typed input goes (D26):
 
 - The focus starts as `TypeAhead`.
 - When a busy child's output goes quiet, a one-shot timer fires and canopy reads the termios again
-  (§6.2), because a child can change mode without writing anything. Output arms the timer, so an
+  (§6.2), because a child can change mode without writing anything. Output arms the timer, and so does
+  what is sent to the running program, which may take a password and write nothing (regression 174). So an
   idle session still polls nothing (§12.1). If the child has cleared `ECHO`, the focus becomes
   `ToProgram Masked`: that is a password prompt, and canopy never leaves `ECHO` cleared itself
   (§7.4), so the child did it. Otherwise, if the cursor is not at the start of a row (a program
   that printed `Name? ` and stopped), it becomes `ToProgram Visible`. Output that ends a line
-  returns it to `TypeAhead`.
-- The second rule is a guess, so the prompt shows the focus and a key toggles it.
+  returns it to `TypeAhead`: while the focus is the program's, the child is looked at again after each output.
+- The second rule is a guess, so the prompt shows the focus (`input> `, or `hidden> ` when masked) and a key
+  (`C-x o`) toggles it. What the user says holds until the submission ends, but for a password prompt that comes
+  after it: queueing a password would run it as an input.
+- A child that marks its output and has not yet marked this submission's runs nothing: its own line editor has
+  the terminal, echo off, at a continuation prompt that it does not mark, say. There the focus stays `TypeAhead`
+  unless the user says otherwise. A line editor reads keys, so where the terminal reads lines (`ICANON`) with its
+  echo off it is a password prompt all the same: a shell may mark `D` and never `C` (regression 167).
+  So it is with its echo off and another process group in the foreground than at the prompt, however it reads: a
+  shell gives a command a group of its own, and a prompt that draws a star for each key reads keys (regression
+  169). The group at the prompt is noted just before an input is sent, and is not taken to be the child's own: a
+  wrapper that canopy started may have started the shell. What the shell runs in its own group cannot be told from
+  its line editor: a command in `$(…)`, or after `set +m`, and a builtin that reads keys (zsh's `read -sk`,
+  fish's `read -s`). In a shell that marks no `C`, what is typed there is not masked, nor is it after `C-x o`.
+- Until M3.12's `Paging Primary`, a program that reads keys itself is `Masked` too, since it cleared `ECHO`, and
+  gets lines. A password prompt that draws a star for each key does the same, so raw mode does not say that
+  the input may be shown.
 - A `ToProgram` line is sent with `Send`. The line discipline echoes it, as in any terminal, so it
   is part of the block's output and not an input: it is not in history. Masked input is drawn
-  masked, and is never written to the journal (§8.7) or to history (§8.8).
+  masked, and is never written to the journal (§8.7) or to history (§8.8). Nor are completions or a hint asked
+  for either kind. What was typed while masked is dropped if the program stops asking before it is entered, and with
+  it what undo would bring back (regression 164). The kill ring and the registers are then put back as they were
+  before any of it was typed, also if it was entered: `C-u` after a mistake is common, and a later yank would show
+  the password, and Enter put it in the history (regression 170). While the program asks, a yank still works.
 
 A wrong guess is cheap. Where submissions travel on a side channel (§7.5) the two streams cannot
 mix: a line sent to the PTY that no program read is discarded by the bootstrap at the next prompt
@@ -2410,7 +2459,7 @@ data Profile = Profile
 ```
 
 A field arrives with the step that uses it (PLAN.md). M3.5 has the name, `detect`, `launch`, the
-block-status recogniser (§7.3), and `command`. `launch` is a function, `Launch -> Launch`, from what
+block-status recogniser (§7.3), and `command`; M3.7 adds `submit`. `launch` is a function, `Launch -> Launch`, from what
 canopy's command line asked for to what is started, so that a bootstrap can wrap the user's own
 arguments.
 
@@ -2521,11 +2570,15 @@ and an unfinished input sent from the queue would wait for good (regression 132)
 from a prompt (a `C`, a `D`, or an input typed at it) with no `B` ever sent, a `k=s` below the watermark
 is a continuation prompt's.
 
+Until a child's first `B`, `C` or `D` neither can be told, and bash with a slow prompt echoes an input queued
+before its first prompt between the two start marks. So a lower start there is held as a maybe (M3.7, regression
+159): the next mark says that it was the same prompt's, or the child goes quiet (§6.4) and it was a new one's.
+The watermark stays until then, also at a continuation mark, which may be either's (regression 172).
+
 That leaves five limits:
 
-- Until a child's first `B` it cannot be told, so inputs queued before its first prompt may still go out
-  together. Each one's output is then in the next one's block: bash with a slow prompt does this (`PLAN.md`,
-  M3.7).
+- From a child that sends only `A`, the block of an input queued before its first prompt ends with the text of the
+  next prompt, which was drawn by the time that it was known to be one.
 - What a child has marked is kept for the session, not for each program in it. In a shell that sends `B`,
   a REPL that sends only `A` has its next prompt taken for the same one, so a second queued input can wait
   until `C-c`.
@@ -2666,15 +2719,23 @@ says `CookedChild` but the child is raw at a prompt, canopy shows a one-time not
 ```haskell
 data SubmitStyle
   = Lines                          -- send text with \r line endings
-  | Bracketed                      -- wrap in bracketed paste if the child enabled mode 2004
+  | Bracketed                      -- wrap in bracketed paste if the child enabled mode 2004, else Lines
   | Wrapped Text Text              -- e.g. ghci's ":{\n" … "\n:}"
   | BlankLineTerminated            -- python's basic REPL: compound statements need a trailing blank line
   | Custom (Text -> [ByteString])  -- built-in profiles only
   | Channel                        -- one frame on the side channel; needs a bootstrap (§7.2)
 ```
 
-Bracketed is chosen automatically whenever the child has enabled mode 2004 (read from the child
-terminal's modes), encoded by libghostty's paste encoder so the child's own safety expectations hold.
+`Bracketed` is `Generic`'s: the paste is chosen for each input by whether the child has mode 2004 on (read from
+the child terminal's modes), and encoded by libghostty's paste encoder so the child's own safety expectations
+hold. A child that reads cooked lines gets `Lines` even so, since a killed program can leave the mode on.
+`Lines` is for a child whose pastes are broken. A paste is one line for the child to read (§6.4): checked
+2026-12-30, bash 5.3, zsh and python's PyREPL each take one as one submission, with one prompt after it, and
+bash may mark `C` for each command in it. An input queued for zsh still goes out as lines, since zsh turns the mode
+on only after its prompt's `B`. `Wrapped` and `BlankLineTerminated` act on an input of several lines, and not
+on more of an unfinished one, which is already inside what they add. Lines end in a carriage return, as Enter
+types; a cooked child's line discipline makes it a line feed. `Canopy.Session.Submit` has all of this as one pure
+function.
 
 **Where the profile has a bootstrap, submissions do not go through the terminal at all** (D26).
 `Channel` writes each input as one frame (its length in bytes, a newline, then the UTF-8) to a pipe
@@ -2754,7 +2815,7 @@ held it is the one from when the hold began, as the rows are (§4.3, regression 
 keeps palette indexes either way, since the formatter writes them (D53). The result is tendril's `Doc`, as its
 own driver's is, and `Nothing` is no live region.
 
-The live region is the running output, then the inputs that wait for the child, then the editor. An input is
+The live region is the running output, then the inputs that wait for the child, dimmed, then the editor. An input is
 printed above it once it is sent, not when it is entered, so that it comes after the output of those before it
 (regression 142).
 
@@ -3713,6 +3774,7 @@ input; a per-session toggle hides them.
 | D51 | The child's output is fed to its terminal in slices, each ending where an OSC 133 mark does, so that what a mark asks for (moving the watermark, capturing a block) is done while the terminal shows what it did at the mark. The core holds the rest of the read and feeds the next slice when the terminal's report on the last comes back. Slicing is canopy's, over plain `feed`: D20 took the stops out of `feed` because each cost its parser a setup, and only a caller that acts at a mark needs one (M3.5) | §7.3 |
 | D52 | Canopy's frames are laid out and written by a drawing thread, one at a time, and what is captured meanwhile waits for the next; the loop waits for that thread only at the session's end or once 4 MiB waits. Drawing on the loop's thread, as M3.4 did, put the host's write in series with the feed and the capture, and a flood ran at a third of raw `cat` with everything else done. It is D28's rule for the host: a slow or stopped one no longer holds back keys and `C-c`. What drawing throws, the loop throws. The executable gets three capabilities for it (M3.6) | §1.4, §12.2, §12.3 |
 | D53 | Output is committed to the host as the VT the formatter captured it as, byte for byte, and not through tendril's cells: it is what the store holds, soft wraps removed so that the host wraps it, and costs one format of each row. A line is committed whole: the start of one that has scrolled away in part is held back until the line ends, or 1 MiB of it waits, since a commit ends in a line break. Going on from the row last printed was rejected: the live region usually fills the screen, so that row is in the host's scrollback, out of reach. The formatter emits only text, styles, links, line breaks, and erasures and movements within a row. What is captured, and when, is decided by the slices (§7.3): they end at the marks (D51), on both sides of an erase, at the start of a hold, and at 16 KiB. So committed output keeps palette indexes, though the child may have changed its palette, where the live region resolves them (M3.6) | §5.8, §7.3, §8.3 |
+| D54 | What canopy holds until the child sends a mark has a way out that needs no mark: 100 ms in which the child writes nothing, by one timer that its output sets again. It ends the wait for an input's later lines, for the prompt that answers a C-d, and for the end of a first prompt whose start may be marked twice, and has the child looked at for the input focus. A rule by marks alone either hangs on a child that does not send them, until C-c, or sends early to one that does; a child slower than the timer gets type-ahead, which is the lesser mistake (M3.7) | §6.4, §7.3 |
 
 ### 15.2 Deferred
 

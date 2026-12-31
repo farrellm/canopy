@@ -8,7 +8,7 @@ module Canopy.App.Event
   )
 where
 
-import Canopy.Child.Model (ChildEvent (..), ChildId, SpawnError)
+import Canopy.Child.Model (ChildEvent (..), ChildId, SpawnError, Termios)
 import Canopy.Session.Block (BlockId, Piece)
 import Data.ByteString qualified as BS
 import Ghostty.Effectful.Event (TerminalEvent)
@@ -48,6 +48,9 @@ data Event
     -- the rest, in order; and where that left the child's cursor, which is
     -- looked up only if there is a prompt mark, and is otherwise 'Unplaced'.
     Fed ChildId Place [TerminalEvent]
+  | -- | Whether the child's line editor takes a bracketed paste (mode 2004),
+    -- which has changed with the output whose 'Fed' comes next (§7.5).
+    PasteMode ChildId Bool
   | -- | Rows from the watermark down that scrolled out of the child's active
     -- area as it took output or a resize, captured, since nothing can change
     -- them now (§7.3). It comes before that output's 'Fed'.
@@ -58,6 +61,14 @@ data Event
   | -- | The child has held synchronized output for as long as it may, since
     -- the hold of this number began ('Canopy.App.Command.LimitHold').
     HoldExpired Word
+  | -- | The child has written nothing for a while since the quiet timer was
+    -- last set, with this number ('Canopy.App.Command.WatchQuiet').
+    Quiet Word
+  | -- | How the child is found to be ('Canopy.App.Command.LookAt'): its
+    -- terminal's settings, if they could be read, and whether its cursor is
+    -- past the start of a row, and whether another process group has the
+    -- terminal than at the last prompt an input was sent at.
+    Looked ChildId (Maybe Termios) Bool Bool
   | -- | An answer to one of the editor's requests (§5.5).
     EditorAnswer Answer
   deriving stock (Eq, Show)

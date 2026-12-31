@@ -21,7 +21,7 @@ where
 
 import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
-import Canopy.App.Host (Host, alarm, commit, commitOutput)
+import Canopy.App.Host (Host, Timer (..), alarm, commit, commitOutput)
 import Canopy.App.View (ChildFrame (..), Showing (..), noChildFrame)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
@@ -40,6 +40,7 @@ import Effectful.State.Static.Local (State, evalState, get, gets, put)
 import Ghostty.Effectful (Ghostty)
 import Ghostty.Effectful.Cell (Cell (..))
 import Ghostty.Effectful.Color (Palette)
+import Ghostty.Effectful.Encode (Bracketing (..), encodePaste)
 import Ghostty.Effectful.Event (TerminalEvent (..))
 import Ghostty.Effectful.Format (Format (..), FormatOptions (..), Range (..), RowEnd (..), formatOptions, formatRange, rowEnd, rowWraps)
 import Ghostty.Effectful.Mode (ModeKey (..))
@@ -48,6 +49,7 @@ import Ghostty.Effectful.Render (FrameData (..), RenderState, cells, dirtyRows, 
 import Ghostty.Effectful.Style (defaultStyle)
 import Ghostty.Effectful.Terminal (GridSize (..), Screen (..), Terminal, TerminalData (..), TerminalOption (..), TrackedRef, extent, feed, fromExtent, getT, moveRef, noCellPixels, refPoint, setT, track)
 import Ghostty.Effectful.Terminal qualified as Terminal
+import System.Posix.Types (ProcessGroupID)
 import Tendril.Editor (Answer (..))
 import Tendril.Effect (Completer, History, completions, recall, remember, suggestion)
 import Tendril.Term.Input (Size (..))
@@ -70,6 +72,11 @@ data ChildScreen s = ChildScreen
     -- | the active area's rows as last copied. A frame copies only the rows
     -- that changed (§12.2)
     copied :: IntMap (Vector Cell),
+    -- | whether the child's line editor takes a bracketed paste, as last told
+    pastes :: Bool,
+    -- | the process group that had the child's terminal at the last prompt an
+    -- input was sent at, if it is known
+    promptGroup :: Maybe ProcessGroupID,
     -- | the palette the terminal started with
     basePalette :: Palette
   }
@@ -107,7 +114,7 @@ withChildScreen t act = do
   ref <- track t (Point @'Active 0 0)
   base <- getT t ColorPalette
   withRenderState t $ \rs ->
-    evalState ChildScreen {watermark = ref, placed = AtMark, held = Nothing, unended = noLine, copied = mempty, basePalette = base} (act rs)
+    evalState ChildScreen {watermark = ref, placed = AtMark, held = Nothing, unended = noLine, copied = mempty, pastes = False, promptGroup = Nothing, basePalette = base} (act rs)
 
 -- | Have the terminal's scrollback hold at least 20,000 rows of this many
 -- columns: a row takes 8 bytes a cell, and a little more. The limit is in bytes
@@ -126,6 +133,10 @@ command ::
 command t = \case
   SpawnChild l sz -> one . Spawned <$> Child.spawn l sz
   SendChild c bs -> [] <$ Child.send c bs
+  PasteToChild c txt -> do
+    bs <- encodePaste Bracketed (encodeUtf8 txt)
+    [] <$ Child.send c (bs <> "\r")
+  SubmitToChild c txt -> [] <$ Child.submit c (encodeUtf8 txt)
   InterruptChild c -> [] <$ Child.interrupt c
   ResizeChild c sz -> do
     Child.resize c sz
@@ -142,7 +153,19 @@ command t = \case
   CommitOutput p -> [] <$ commitPiece t p
   CommitDocs ds -> [] <$ unless (null ds) (releaseLine t >> commit ds)
   -- As long as Ghostty lets a program hold its screen.
-  LimitHold n -> [] <$ alarm 1_000_000 (HoldExpired n)
+  LimitHold n -> [] <$ alarm HoldTimer 1_000_000 (HoldExpired n)
+  WatchQuiet n -> [] <$ alarm QuietTimer quietAfter (Quiet n)
+  LookAt c -> do
+    -- The group after the settings: were it read first, a program that took
+    -- the terminal between the two would pass for the line editor.
+    set <- Child.settings c
+    now <- Child.foreground c
+    atPrompt <- gets (.promptGroup)
+    x <- getT t CursorX
+    pure [Looked c set (x > 0) (fromMaybe False ((/=) <$> atPrompt <*> now))]
+  NotePrompt c -> do
+    g <- Child.foreground c
+    [] <$ update (\s -> s {promptGroup = g})
   EndHold -> [] <$ (setT t (SetMode ModeSynchronizedOutput) False >> holding t False)
   Remember e -> [] <$ remember e
   AskHistory q -> one . EditorAnswer . Recalled q <$> recall q
@@ -157,11 +180,20 @@ command t = \case
       p <- if any isMark tevs then place t else pure Unplaced
       gone <- captureScrolled t
       traverse_ (holding t) (viaNonEmpty last [begun | RenderHold begun <- tevs])
-      pure (map (Scrolled c) gone <> [Fed c p tevs])
+      now <- getT t (Mode ModeBracketedPaste)
+      before <- gets (.pastes)
+      when (now /= before) (update (\s -> s {pastes = now}))
+      pure (map (Scrolled c) gone <> [PasteMode c now | now /= before] <> [Fed c p tevs])
     isMark = \case
       SemanticPrompt _ -> True
       _ -> False
     blank p = BS.all (`BS.elem` " \r\n") p.vt
+
+-- | How long a child writes nothing before it has gone quiet, in microseconds
+-- (§6.4): more than a shell takes between the marks of one prompt, and less
+-- than a person takes to answer a question.
+quietAfter :: Int
+quietAfter = 100_000
 
 -- | The emulator's grid for a host of this size, if it has one: a size the
 -- terminal does not say is 0, which a grid cannot be.
