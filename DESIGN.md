@@ -2225,7 +2225,7 @@ failed), the paste is closed after the signal (regression 107).
 
 Ctrl-C while editing clears the input and never reaches the child, unless the child has lines of an earlier
 input still to read (§6.4): it may be running one that no mark has told of, so it is interrupted (regression
-161). Ctrl-D on an empty input sends `VEOF`,
+161), and that one line stays counted, so that its output is in a block (regression 173). Ctrl-D on an empty input sends `VEOF`,
 after any inputs still queued for the child's next prompt (§6.4): sent before them, it would end the
 child with them unread (regression 110).
 
@@ -2245,7 +2245,7 @@ data Child :: Effect where
 
 data ChildEvent                                    -- Canopy.Child.Model, with Launch and Termios
   = Output ChildId ByteString
-  | TermiosChanged ChildId Termios                 -- at the start, and after a read when changed
+  | TermiosChanged ChildId Termios                 -- at the start, and before a read's output when changed
   | Failed ChildId ChildFailure                    -- NoChannel, WriteFailed, ReadFailed
   | Ended ChildId (Maybe ProcessStatus)            -- hung up and exited; the child's last event
 ```
@@ -2393,7 +2393,8 @@ typed input goes (D26):
 
 - The focus starts as `TypeAhead`.
 - When a busy child's output goes quiet, a one-shot timer fires and canopy reads the termios again
-  (§6.2), because a child can change mode without writing anything. Output arms the timer, so an
+  (§6.2), because a child can change mode without writing anything. Output arms the timer, and so does
+  what is sent to the running program, which may take a password and write nothing (regression 174). So an
   idle session still polls nothing (§12.1). If the child has cleared `ECHO`, the focus becomes
   `ToProgram Masked`: that is a password prompt, and canopy never leaves `ECHO` cleared itself
   (§7.4), so the child did it. Otherwise, if the cursor is not at the start of a row (a program
@@ -2572,7 +2573,7 @@ is a continuation prompt's.
 Until a child's first `B`, `C` or `D` neither can be told, and bash with a slow prompt echoes an input queued
 before its first prompt between the two start marks. So a lower start there is held as a maybe (M3.7, regression
 159): the next mark says that it was the same prompt's, or the child goes quiet (§6.4) and it was a new one's.
-The watermark stays until then.
+The watermark stays until then, also at a continuation mark, which may be either's (regression 172).
 
 That leaves five limits:
 

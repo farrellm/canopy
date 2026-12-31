@@ -133,6 +133,19 @@ pty =
         sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
         es <- liftIO (eventsUntilEnd q)
         liftIO $ [(t.echo, t.echoNewline) | TermiosChanged _ t <- es] @?= [(True, False)],
+    -- Regression 171 (DESIGN.md §6.3): they came after it, so an input queued for
+    -- the prompt in that output was not pasted, but sent line by line.
+    testCase "regression 171: settings that changed before an output are reported before it" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "read x; stty -icanon -echo; echo raw; read y"])
+        send cid "go\r"
+        let upTo acc =
+              event q >>= \case
+                Output _ bs | "raw" `BS.isInfixOf` bs -> pure acc
+                TermiosChanged _ t -> upTo (t.canonical : acc)
+                _ -> upTo acc
+        told <- liftIO (upTo [])
+        liftIO $ viaNonEmpty head told @?= Just False,
     -- The child writes nothing after the change, so no event says so (§6.4).
     testCase "settings are read as they are now, and are none of a child that has ended" $
       withChildren 64 $ \q -> do

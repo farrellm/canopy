@@ -411,6 +411,9 @@ continuationPrompt :: ChildId -> Place -> Model -> (Model, [Command])
 continuationPrompt c at m = case m.child of
   Busy sub focus
     | sub.progress /= Sent -> (m, [])
+    -- Whose prompt it is in is not known yet, so the watermark stays above what
+    -- may be output (regression 172).
+    | inPrimary && sub.promptSeen -> (m, [])
     | inPrimary || (at == NotBelow && sub.endedBy /= AnyPrompt) -> (m, [MoveWatermark])
     | sub.unread > 1 -> let (sub', m') = echoed sub m in (m' & #child .~ Busy (sub' & #unread %~ lineRead) focus, [MoveWatermark])
     | otherwise -> uncurry asks (echoed sub m)
@@ -690,17 +693,23 @@ enterInput t shown m
       Starting _ -> queue
       Busy sub focus -> case focus of
         TypeAhead -> queue
-        ToProgram _ -> (m, map (sendBy sub.childId) (fst (sending Bracketed (takesPastes m) False t)))
+        ToProgram _ -> answers (map (sendBy sub.childId) (fst (sending Bracketed (takesPastes m) False t))) m
       Exited _ -> (m, [])
   where
     queue = (m & #queued %~ (Seq.|> QueuedInput t shown), [])
+
+-- | Send the running program what was typed for it. It may take that and write
+-- nothing, as one that reads a password does, so the quiet timer is set, to
+-- look whether it still asks (regression 174).
+answers :: [Command] -> Model -> (Model, [Command])
+answers cs m = second (cs <>) (watchQuiet m)
 
 -- | C-d on an empty input: the child's end-of-file character, as its
 -- terminal would send it (§6.2), at once if it is for the running program, or
 -- after the inputs still queued.
 endInput :: Model -> (Model, [Command])
 endInput m
-  | inputFocus m.child /= TypeAhead = (m, sendEnd m)
+  | inputFocus m.child /= TypeAhead = answers (sendEnd m) m
   | Seq.null m.queued = case m.child of
       Continuing sub | end@(_ : _) <- sendEnd m -> endUnfinished sub end m
       Continuing _ -> (m, [])
@@ -720,6 +729,7 @@ sendEnd m = [SendChild c (one eof) | Just c <- [liveChild m.child], Just eof <- 
 -- input, which gives the input up. At a primary prompt the editor has already
 -- cleared the input, and the child is left alone, unless it has lines of an
 -- earlier input still to read, one of which it may be running (regression 161).
+-- That one is still counted, so that its output is in a block (regression 173).
 interruptChild :: Model -> (Model, [Command])
 interruptChild m = case m.child of
   Busy sub focus -> interrupted sub focus
@@ -727,7 +737,7 @@ interruptChild m = case m.child of
   Starting (Started c) -> (m & #queued .~ mempty, [InterruptChild c])
   Starting Spawning -> (m & #queued .~ mempty, [])
   Ready p
-    | p.unreadAtPrompt > 0 -> (m & #queued .~ mempty & #child .~ Ready (p & #unreadAtPrompt .~ 0), [InterruptChild p.childId])
+    | p.unreadAtPrompt > 0 -> (m & #queued .~ mempty & #child .~ Ready (p & #unreadAtPrompt .~ 1), [InterruptChild p.childId])
     | otherwise -> (m, [])
   Exited _ -> (m, [])
   where

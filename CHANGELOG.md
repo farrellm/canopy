@@ -77,6 +77,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
     a prompt that reads keys, as sudo's with `pwfeedback` does, if the shell gives the command a process group
     (regression 169).
   - The quiet timer of the output before an input does not ring for that input (regression 168).
+  - An input queued for bash is pasted if its line editor takes a paste at the prompt's start: the terminal's settings
+    were told only after the prompt, so it could go out line by line (regression 171).
+  - From a child that marks only its prompts' starts, output before a line that is continued is kept, also where the
+    input was entered before the first prompt (regression 172), and so is that of a later line that C-c interrupts
+    (regression 173).
+  - The prompt stops saying `hidden> ` once a program has taken a password, also if it then writes nothing
+    (regression 174).
 - The view (M3.6, DESIGN.md §7.3, §8.3, §12.2, D52, D53): a running block's output is shown as it comes, so a
   progress bar animates in place, and is printed into the host's scrollback, once, as it scrolls out of the
   child's screen or the block ends. A block longer than the child's scrollback keeps its start. Synchronized

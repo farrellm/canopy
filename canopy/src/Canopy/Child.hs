@@ -241,8 +241,10 @@ nextTerminal interrupted queue =
   (Interruption <$ (readTVar interrupted >>= check) <* writeTVar interrupted False)
     `orElse` readTQueue queue
 
--- | The reader: the terminal's settings at the start, then each read and
--- the settings after it when they changed, until the terminal hangs up.
+-- | The reader: the terminal's settings at the start, then each read, until
+-- the terminal hangs up. Settings that have changed by a read are told before
+-- its output: a prompt in it may have an input sent, which depends on them
+-- (regression 171).
 -- The child's end is 'start''s to say, once its writers are stopped and its
 -- terminal closed, so that no write's failure comes after it.
 readLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> IO ()
@@ -256,10 +258,10 @@ readLoop sink cid pty = do
         Left e -> pure (Just (describe e))
         Right Nothing -> pure Nothing
         Right (Just bs) -> do
+          now <- terminalSettings pty
+          when (now /= prev) (for_ now (sink . TermiosChanged cid))
           sink (Output cid bs)
-          terminalSettings pty >>= \case
-            Just t | Just t /= prev -> sink (TermiosChanged cid t) >> loop (Just t)
-            _ -> loop prev
+          loop (now <|> prev)
 
 -- | The terminal's settings. Reading them fails only once 'Pty.close' has
 -- begun, when the next read ends the reader.

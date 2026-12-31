@@ -335,6 +335,25 @@ tests =
             -- The C-d has the script wait until the inputs are entered.
             [[ctrl 'd'] <> keys "a" <> [enter] <> keys "b" <> [enter]]
         stored m @?= [("a", "one", Just Succeeded), ("b", "two", Just Succeeded)],
+      -- Regression 172 (DESIGN.md §7.3): the watermark moved to the continuation
+      -- prompt while it was not yet known whose the start before it was.
+      testCase "regression 172: output before a continued line is kept, from a child that marks only its prompts' starts" $ do
+        let start = "\ESC]133;A\a$ "
+        (m, _) <-
+          play
+            [Expect (Sent "\EOT"), Write start, Expect (Sent "a\rfor\r"), Write ("a\r\none\r\n" <> start <> "for\r\n\ESC]133;A;k=s\a> ")]
+            [[ctrl 'd'] <> pasted "a\nfor", []]
+        assertBool "in the block" (any ("one" `BS.isInfixOf`) (contents m)),
+      -- Regression 173 (DESIGN.md §6.2): the C-c forgot the line, so its output
+      -- was printed nowhere and in no block.
+      testCase "regression 173: a later line that is interrupted keeps its output, from a child that marks only its prompts' starts" $ do
+        let start = "\ESC]133;A\a$ "
+        (m, drawn) <-
+          play
+            [Write start, Expect (Sent "a\rb\r"), Write ("a\r\none\r\n" <> start <> "b\r\ntwo\r\n"), Expect Interrupted, Write ("^C\r\n" <> start)]
+            [pasted "a\nb", [ctrl 'c']]
+        assertBool "in a block" (any ("two" `BS.isInfixOf`) (contents m))
+        assertBool "printed" (any ("two" `BS.isInfixOf`) [p | Printed p <- drawn]),
       testCase "a program reads a line in the middle of a block" $ do
         (m, _) <-
           play

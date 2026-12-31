@@ -225,7 +225,9 @@ tests =
             (m1, cs1) = continue m [ctrl 'c']
         filter (== InterruptChild c0) cs1 @?= [InterruptChild c0]
         waiting m1 @?= mempty
-        m1.child @?= ready,
+        -- The line that it may be running is counted until the next prompt.
+        m1.child @?= Ready (PromptInfo c0 1 mempty False)
+        (fst (continue m1 [marks [InputStart, primary]])).child @?= ready,
       testCase "an input is a paste while the child's line editor takes one" $ do
         let raw = FromChild (TermiosChanged c0 cooked {canonical = False, echo = False})
             sends evs = filter isSend (snd (run (atPrompt <> [PasteMode c0 True] <> evs)))
@@ -279,6 +281,16 @@ tests =
         shown m2 @?= ["> "]
         -- What was typed before it asked is the user's still.
         shown (fst (continue running (keys "ls" <> [asksPassword, Looked c0 (Just cooked) False False]))) @?= ["> ls"],
+      -- Regression 174 (DESIGN.md §6.4): bash's @read -s@ echoes nothing of Enter,
+      -- so no output had the child looked at again, and what was typed ahead
+      -- of a silent command was taken for more of the password.
+      testCase "regression 174: a program that takes a password and writes nothing is looked at again" $
+        for_ [keys "s3cret" <> [enter], [ctrl 'd']] $ \answered -> do
+          let (m, _) = continue running [asksPassword]
+              (m1, cs) = continueWatched m answered
+          filter (== WatchQuiet m1.quiets) cs @?= [WatchQuiet m1.quiets]
+          snd (continue m1 [quiet m1]) @?= [LookAt c0]
+          focus (fst (continue m1 [quiet m1, Looked c0 (Just cooked) False False])) @?= TypeAhead,
       -- Regression 163 (DESIGN.md §6.4): with no match to show, the search drew
       -- the input itself.
       testCase "regression 163: a history search opened over a password does not show it" $ do
