@@ -2419,8 +2419,9 @@ typed input goes (D26):
   is part of the block's output and not an input: it is not in history. Masked input is drawn
   masked, and is never written to the journal (§8.7) or to history (§8.8). Nor are completions or a hint asked
   for either kind. What was typed while masked is dropped if the program stops asking before it is entered, and with
-  it what undo would bring back (regression 164). What
-  was killed in it stays in the editor's kill ring, which only a yank shows.
+  it what undo would bring back (regression 164). The kill ring and the registers are then put back as they were
+  before any of it was typed, also if it was entered: `C-u` after a mistake is common, and a later yank would show
+  the password, and Enter put it in the history (regression 170). While the program asks, a yank still works.
 
 A wrong guess is cheap. Where submissions travel on a side channel (§7.5) the two streams cannot
 mix: a line sent to the PTY that no program read is discarded by the bootstrap at the next prompt

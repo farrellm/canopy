@@ -290,6 +290,19 @@ tests =
           let (m, _) = continue running (asksPassword : keys "s3cret" <> before <> [marks [CommandEnd (Just 1) "", primary]])
           shown m @?= ["> "]
           shown (fst (continue m [ctrl '_'])) @?= ["> "],
+      -- Regression 170 (DESIGN.md §6.4): a yank brought it back, in the open,
+      -- and Enter then put it in the history.
+      testCase "regression 170: a password that was killed or copied cannot be yanked once the program stops asking" $
+        for_ [([ctrl 'u'], [ctrl 'y'], 6), ([ctrl 'a', ctrl 'k'], [ctrl 'y'], 6), ([ctrl ' ', ctrl 'a', ctrl 'w'], [ctrl 'y'], 6), ([ctrl ' ', ctrl 'a', ctrl 'x'] <> keys "rsa", ctrl 'x' : keys "ria", 12)] $ \(kills, yanks, stars) ->
+          for_ [[], keys "right" <> [enter]] $ \entered -> do
+            let (m, _) = continue running (asksPassword : keys "s3cret" <> kills)
+                (m1, _) = continue m (entered <> [marks [CommandEnd (Just 1) "", primary]])
+            -- It can be while the program asks; a copy leaves the text there too.
+            shown (fst (continue m yanks)) @?= ["hidden> " <> T.replicate stars "*"]
+            shown (fst (continue m1 yanks)) @?= ["> "],
+      testCase "what was killed before a password was asked for can be yanked after it" $ do
+        let (m, _) = continue running (keys "ls" <> [ctrl 'u', asksPassword] <> keys "s3cret" <> [ctrl 'u', marks [CommandEnd (Just 1) "", primary], ctrl 'y'])
+        shown m @?= ["> ls"],
       -- Regression 167 (DESIGN.md §6.4): it was typed, or queued as an input, in
       -- the open. A shell may mark its command's end and never its start.
       testCase "regression 167: a password is masked in a shell that marks no output's start" $ do

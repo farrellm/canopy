@@ -42,17 +42,20 @@ update ev m = first (keepSecret m) (handle ev m)
 -- entered as an input: if the program stops asking for a password before it is
 -- entered, it is dropped. What was typed before it asked is kept, if it was
 -- not changed since. An empty input is dropped too, since undo would bring back
--- what was deleted from it (regression 164). The model before the event, and
--- after it.
+-- what was deleted from it (regression 164), and the kill ring and registers
+-- are again what they were, since a yank would bring back what was killed
+-- (regression 170), also of one that was entered. The model before the event,
+-- and after it.
 keepSecret :: Model -> Model -> Model
-keepSecret before m
-  | not secret = m
-  | masked = m & #secret .~ True
-  | otherwise = m & #secret .~ False & #editor %~ Editor.fresh
+keepSecret before m = case secret of
+  Nothing -> m
+  Just old
+    | masked -> m & #secret .~ secret
+    | otherwise -> m & #secret .~ Nothing & #editor %~ Editor.discardSince old
   where
     masked = inputFocus m.child == ToProgram Masked
     changed = m.editor.revision /= before.editor.revision
-    secret = m.secret || masked && changed
+    secret = m.secret <|> before.editor.state <$ guard (masked && changed)
 
 -- | 'update', but for what 'keepSecret' does.
 handle :: Event -> Model -> (Model, [Command])

@@ -56,7 +56,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A running program can be typed to. When it stops in the middle of a row, or turns its echo off, the prompt
     becomes `input> ` or `hidden> `, and what is entered goes to it at once, in no history. `C-x o` switches by hand.
     A password is drawn as stars, and dropped if the program stops asking.
-    `Tendril.Editor.View` draws it (`viewMasked`), and `Tendril.Editor`'s `fresh` drops it.
+    `Tendril.Editor.View` draws it (`viewMasked`), and `Tendril.Editor`'s `discardSince` drops it.
   - Inputs that wait for the child are dimmed.
   - A child that writes nothing for 100 ms has gone quiet, which ends the waits below without a mark
     (`Canopy.Child`'s `settings` reads its terminal then). `Canopy.App.Host` has an alarm for each purpose.
@@ -69,7 +69,8 @@ Written as changes land, not at release (DESIGN.md §2.9).
     and one entered just after a C-d waits for its answer (regression 162).
   - C-c at a prompt with lines of an input still to read interrupts the child (regression 161).
   - A history search opened while a password is typed does not show it (regression 163), and undo does not bring back
-    one that was deleted once the program stops asking (regression 164).
+    one that was deleted once the program stops asking (regression 164), nor a yank one that was killed or put in a
+    register (regression 170).
   - An input queued behind one of several lines goes out once the child is quiet also where those were sent at its
     first prompt (regression 165), and waits for them too where one of them is continued (regression 166).
   - A password is masked also in a shell that marks its commands' ends and not their starts (regression 167), also at

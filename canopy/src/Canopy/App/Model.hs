@@ -39,7 +39,7 @@ import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
 import Optics (makeFieldLabelsNoPrefix)
 import System.Posix.Process (ProcessStatus)
-import Tendril.Edit.Command qualified as Edit (Command (App))
+import Tendril.Edit.Command qualified as Edit (Command (App), EditState)
 import Tendril.Editor (EditorState, Plugins)
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (Theme)
@@ -242,9 +242,10 @@ data Model = Model
     store :: Store,
     -- | the line editor (§5.8)
     editor :: EditorState AppCommand,
-    -- | whether some of the editor's text was typed while it was masked, so
-    -- that it is never shown
-    secret :: Bool,
+    -- | once something was typed in the editor while it was masked, and is
+    -- never to be shown: what the editor held before that, whose kill ring and
+    -- registers have none of it
+    secret :: Maybe Edit.EditState,
     -- | submissions made while the child was not at a prompt, oldest first,
     -- each sent at a prompt (§6.4)
     queued :: Seq Queued,
@@ -273,7 +274,7 @@ initialModel s sz =
         pastes = False,
         store = Store.noBlocks,
         editor = Editor.editor (bind (withCtrl (key (Char 'x')) :| [key (Char 'o')]) (Edit.App ToggleFocus) emacs),
-        secret = False,
+        secret = Nothing,
         queued = mempty,
         hostSize = sz,
         done = False

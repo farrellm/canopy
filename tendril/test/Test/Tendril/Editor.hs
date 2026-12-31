@@ -24,6 +24,7 @@ import Tendril.Editor
     Revision,
     Validity (..),
     defaultPlugins,
+    discardSince,
     editor,
     historyPage,
     millis,
@@ -131,6 +132,13 @@ tests =
         let s1 = fst (run defaultPlugins (typing "ab" <> [c 'x']) start)
             (s2, rs) = run defaultPlugins [c 'c'] s1
         (text s2, rs, s2.pending, s2.revision > s1.revision) @?= ("", [Interrupt], False, True),
+      testCase "discardSince forgets the input, its undo and what was killed since, and keeps older kills" $ do
+        let old = fst (run defaultPlugins (typing "old" <> [c 'u']) start)
+            s1 = fst (run defaultPlugins (typing "new" <> [c 'u'] <> typing "er") old)
+            s2 = discardSince old.state s1
+        (text s2, s2.revision > s1.revision) @?= ("", True)
+        text (fst (run defaultPlugins [c '_'] s2)) @?= ""
+        text (fst (run defaultPlugins [c 'y'] s2)) @?= "old",
       testCase "history: up on the first line recalls, down comes back to the input" $ do
         let s1 = fst (run defaultPlugins (typing "dr") start)
             (s2, rs2) = run defaultPlugins [key' ArrowUp] s1
