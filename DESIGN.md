@@ -2117,7 +2117,7 @@ names, fallbacks from `function.builtin` to `function`) is the application's.
 | :--- | :--- | :--- |
 | C0 | `Canopy.Optics`, `Canopy.Units`, `Canopy.Config.Codec` | Shared vocabulary |
 | C1 engines | `Canopy.Child`, `Canopy.Child.Model`, `Canopy.Child.Pty`, `Canopy.Child.Process`, `Canopy.Ffi.Pty`; `Canopy.Syntax.GrammarStore`, `Canopy.Syntax.Grammars` (the known grammars' splices); `Canopy.Lsp.Transport`, `.Client`, `.Capabilities`; `Canopy.Watch` | Talk to the outside world; each also exposes a pure model module |
-| C2 domain | `Canopy.Profile`, `Canopy.Profile.Builtin.*`, `Canopy.Session.Frame`, `.Block`, `.Line`, `.Submit`, `.Store` (the transcript: the blocks in order), `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
+| C2 domain | `Canopy.Profile`, `Canopy.Profile.Builtin.*`, `Canopy.Session.Frame`, `.Block`, `.Line`, `.Submit`, `.Echo`, `.Store` (the transcript: the blocks in order), `.Projection`, `Canopy.Intel.*`; `Canopy.Syntax.Edit`, `.Highlight`, `.Complete`, `.Structure`, `.Indent` (over `tree-sitter-effectful`) | REPL-specific logic and canopy's use of tree-sitter, pure |
 | C3 app core | `Canopy.App.Model`, `.Event`, `.Command`, `.Update`, `.View` | The state machine and the view; pure (§2.6 rule 4) |
 | C4 shell | `Canopy.App.Run`, `Canopy.App.Interpret`, `Canopy.App.Host`, `Canopy.Cli`, `Main` | Wire effects, threads and interpreters. `Main` only calls into `Canopy.Cli`: lint trusts no `Main` (§2.6) |
 
@@ -2445,7 +2445,7 @@ data Profile = Profile
   , launch       :: Launch                -- argv, env, cwd; project-aware variants
   , setup        :: [SetupStep]           -- sent once after spawn (§7.2)
   , framing      :: Framing               -- how prompts and output are delimited (§7.3)
-  , echo         :: EchoPolicy            -- (§7.4)
+  , echoes       :: EchoPolicy            -- (§7.4)
   , submit       :: SubmitStyle           -- how a multi-line input is sent (§7.5)
   , transport    :: Transport             -- Pty, for now (§7.6)
   , grammar      :: Maybe GrammarRef      -- tree-sitter (§9.1)
@@ -2459,7 +2459,7 @@ data Profile = Profile
 ```
 
 A field arrives with the step that uses it (PLAN.md). M3.5 has the name, `detect`, `launch`, the
-block-status recogniser (§7.3), and `command`; M3.7 adds `submit`. `launch` is a function, `Launch -> Launch`, from what
+block-status recogniser (§7.3), and `command`; M3.7 adds `submit`, and M3.8 `echoes`. `launch` is a function, `Launch -> Launch`, from what
 canopy's command line asked for to what is started, so that a bootstrap can wrap the user's own
 arguments.
 
@@ -2527,8 +2527,8 @@ data Framing
 ```
 
 OSC 133's marks, transcribed: `A` prompt start, `B` prompt end / input start, `C` input end / output
-start, `D[;exit]` command finished. Most REPL prompts give only `A` and `B`; canopy derives `C` as
-"first byte after the echoed submission" (§7.4) and `D` as the next `A`. A bootstrap that reads from
+start, `D[;exit]` command finished. Most REPL prompts give only `A` and `B`; canopy derives `C` from
+the end of the submission's echo (§7.4) and `D` as the next `A`. A bootstrap that reads from
 a side channel (§7.5) sends all four itself, `D` with a status: 0, 1 when the input raised, 2 when it did not compile.
 
 **A prompt is a new one only if something ran, or it is on a later row** (M3.5). A shell sends `A`
@@ -2542,10 +2542,16 @@ commit watermark's (below). A mark's own row is the active area's, which scrolls
 carries the answer to the core. A prompt redrawn lower down (zsh does so after a background job's notice) is taken as
 new, and a queued input goes out early: that is type-ahead to the shell, where the other mistake never
 sends it. For the same reason an `A` on the alternate screen, which a killed program can leave on and where
-the row says nothing, is a new prompt's (regression 131). A blank input and an interrupted one end at any `A`. So does any submission to a child that
-sends only `A` and `B` (ghci), until the end of the echo can tell (M3.8).
+the row says nothing, is a new prompt's (regression 131). An interrupted input ends at any `A`.
 
-The row misleads after a clear or a cursor movement up, which can put a new prompt at the watermark's row
+**Once the child has echoed the input, any prompt is a new one** (M3.8, §7.4), whatever its row and the child's
+other marks. Until then, an `A` no lower than the input may be the old prompt's, also from a child that sends
+only `A` and `B` (ghci) and for a blank input, for both of which any `A` was first taken as new
+(regression 175). If no echo follows and the child goes quiet, it was a new one; if the start of one does, it was
+the old one, also if the rest is never found (regression 183). Where no echo is looked for, any
+such `A` is new, as it was.
+
+Where the echo is not found, the row misleads after a clear or a cursor movement up, which can put a new prompt at the watermark's row
 or above it. From a REPL that marks only `A` and `B`, inside a shell that marks its output, that prompt is
 taken for the old one: the child stays `Busy`, and inputs queued wait until `C-c`. So the clear itself is
 seen (M3.6): once the program has erased the screen from above the watermark, the watermark goes to where it
@@ -2625,15 +2631,18 @@ dropped. But a child known to send no `B` seems to be drawing its prompt for as 
 rows that scroll out from the prompt's start on are taken for something else's, a background job's say: they are
 printed, with the prompt's own text, which cannot be told from them, and so is what follows, up to the next prompt
 (regression 152). A job's output that does not scroll the prompt away still cannot be told from it, and is not
-shown; nor is any before the child's first input, when it is not yet known to send no `B`. The way out is a shell
-profile that has the shell send it (`PLAN.md`, M6.16). What a child writes in no block (a banner before its first
+shown until an input is sent. Then what is on more rows than one is printed, with the prompt's own text (regression
+186), since a wrong guess must not hide output (D55): so a prompt of several rows is printed too, each time. What is on
+one row is taken for the prompt's, or each prompt would be printed, so a job's output that ends no line is lost.
+It is the same at a continuation prompt. Nor is any shown that comes before the child's first input, when it is not
+yet known to send no `B`. The way out is a shell profile that has the shell send it (`PLAN.md`, M6.16). What a child writes in no block (a banner before its first
 prompt, a background job's notice, a program that marks nothing) is printed and stored in none, unless it is blank. At a prompt with lines of an input
 still to read it is printed, and kept for the block of the next of them, if that turns out to have run
 (regression 148).
 
 The watermark is put at the cursor by each mark up to the output's start: `A`, `B`, then `C`. So a child
 that sends all of them has exactly its output captured, and one that sends no `C` has its echo of the
-input as well, until M3.8. If the watermark's cell is gone (a reset, or pruning), all that the terminal
+input dropped once that ends (§7.4). If the watermark's cell is gone (a reset, or pruning), all that the terminal
 holds was written after it, and is captured. If the program erases the screen from above the watermark, the
 capture begins again where it does. If it only moves its cursor above the watermark, what the block is when it
 ends is from the watermark to the last row that holds anything: what it wrote over earlier blocks' rows is
@@ -2693,25 +2702,64 @@ own editor, so the echo is noise. `EchoPolicy`:
 - `NoEcho`: submissions travel on a side channel (§7.5), where nothing echoes, and canopy never
   touches the child's termios. Python's bootstrap (§7.2).
 - `CookedChild`: the child reads cooked lines from its terminal, so the echo comes from the line
-  discipline, which echoes as it receives. `SendUnechoed` (§6.3) clears `ECHO` and sets `ECHONL`,
-  writes the submission, and restores both, unless the child changed `ICANON`, `ISIG`, `ECHO` or
-  `ECHONL` meanwhile: then they are the child's, and stay. The text is not echoed and its newlines are, so output
-  starts on a fresh row; and the change does not outlast the write, which matters twice. A program
-  that reads its terminal later gets its echo, and an `ECHO` that is off at any other time was
-  turned off by the child, which is how canopy knows a password prompt (§6.4). To be checked in
-  M3.8: that the echo is decided at the write, not at the child's read. A cooked line is at most
-  4095 bytes (Linux's canonical mode discards what is past it), so this is for a REPL that cannot
-  be given a bootstrap. A submission with a longer line is refused with a notice, not sent to be cut.
+  discipline, which is had not to. `SendUnechoed` (§6.3) sends a line at a time: it clears `ECHO`, writes the
+  line's text, waits until the line discipline has taken it, sets `ECHO` again, and only then writes the
+  line's end. So the text is not echoed and its end is, and output starts on a fresh row. The child reads
+  nothing before the line's end, so it never reads while the echo is off: a program that reads its terminal
+  later gets its echo, and an `ECHO` that is off at any other time was turned off by the child, which is how
+  canopy knows a password prompt (§6.4).
+  - *The echo is decided neither at the write nor at the child's read*, but when a worker of the kernel's
+    hands the line discipline what was written (checked, M3.8, §14.2). The first version set `ECHONL`, wrote
+    everything and restored, and on a busy machine one text in five was echoed (regression 176). Nothing says
+    that the worker is done but a poll of the slave: when it finds nothing to read, it waits for the worker. So
+    canopy opens the slave for that one call (`TIOCGPTPEER`, as for an interrupt, §6.2). This is why the line's
+    end is held back: with it the poll could find something to read.
+  - The next line waits until the child has read the last, for the same reason, and an interrupt or a close ends
+    that wait. The lines wait in canopy and not in the terminal, which the child cannot tell. So a line's end may be
+    echoed while the line before still runs, and is looked for from then on (regression 179).
+  - The settings are put back unless the child changed `ICANON`, `ISIG`, `ECHO` or `ECHONL` in between. That is
+    a few microseconds, in which only a program that an earlier line started can be running.
+  - A cooked line is at most 4095 bytes (Linux's canonical mode discards what is past it; a test shows it), so
+    this is for a REPL that cannot be given a bootstrap. A submission with a longer line is refused with a
+    notice, not sent to be cut; the child stays at its prompt, and what is queued behind goes out.
 - `ChildEditorEchoes`: the child runs its own line editor in raw mode, which echoes and possibly
-  redraws. Canopy hides the child-terminal rows from `B` to the first output, identified by comparing
-  against the bytes it sent and by the editor's end-of-input sequence where the profile knows one.
-  For ghci (haskeline) this is checked: the echoed input is followed by `ESC E` (NEL) and
-  `ESC [?1l ESC >` (keypad mode off) before the output starts, which is an exact boundary.
-  Note that haskeline enters raw mode even with `TERM=dumb` (checked), so there is no cooked ghci
-  over a PTY; `TERM=dumb` only makes haskeline's echo simpler, which is still worth setting.
+  redraws. Canopy hides the child-terminal rows from `B` to the end of the echo. `Generic` has this policy, which
+  serves a cooked child as well: its line discipline's echo is found in the same way, and nothing is changed
+  under a program that canopy knows nothing about. (A line editor that starts while `ECHO` is cleared would take
+  that for the terminal's own setting, and put it back for each command.) The end is found in one of two ways:
+  - *By text.* While an echo may come, a slice (§7.3) also ends at each line feed or `NEL`. There the text of
+    the child's terminal from the watermark to the cursor, with what has scrolled away before it, is
+    compared with the line that was sent, blanks and line breaks left out: an editor colours, moves and wraps
+    in ways of its own, so the bytes would not do. The same text is the end; the start of it, not yet; anything
+    else is output, and nothing more is looked for until the next prompt. So a child that echoes nothing loses
+    nothing, unless its first line of output is the input itself.
+  - *By a sequence*, where the profile knows one. For ghci (haskeline) this is checked: the echoed input is
+    followed by `ESC E` (NEL) and `ESC [?1l ESC >` (keypad mode off) before the output starts, which is an
+    exact boundary. It is needed there: §7.2's prompt marks `B` before its text, which is then in the way of
+    the comparison. Note that haskeline enters raw mode even with `TERM=dumb` (checked), so there is no cooked
+    ghci over a PTY, and `TERM=dumb` drops this sequence.
+
+**The end of the echo is a derived `C`** (D55): the watermark goes there (by text, to the start of the row, since a
+carriage return may still follow the line feed, regression 182), what the block had is dropped, and
+the submission is `Echoed`, a state between `Sent` and `Running`. The child has read the input, so its next
+prompt is a new one (§7.3). A `C` of the child's own still counts when it comes. An input of several lines is
+expected a line at a time: a later line's echo at a prompt opens its block, with the line as its input, before
+any mark says that it ran.
+
+Until the end is found, the rows are not drawn, and those that scroll away are held back, for a later line too
+(regression 184); both only until the child
+goes quiet (regression 187) or writes more than the input could be, in text or in lines (regression 188). A program that asks `Name? ` and echoes nothing is seen
+after the quiet timer (§6.4).
+
+Where the echo is not found, the block has it, as before M3.8, and nothing else changes. That is so for an
+editor that writes more than the input (a right prompt, a suggestion, continuation prompts within a paste); for an
+input over 16 KiB, which is not looked for; for an input queued to a child that marks no prompt's end, since the
+prompt's text comes first; and in bash for a paste that ends in a blank line. Bash draws a paste twice, with its
+prompt between, and the first already has all of the text, so such a paste must show as many line breaks as it has
+(regression 177), which bash never writes.
 
 The policy is chosen per profile and confirmed at run time by the termios reads of §6.2: if a profile
-says `CookedChild` but the child is raw at a prompt, canopy shows a one-time notice and falls back to
+says `CookedChild` but the child is raw at a prompt, canopy shows a one-time notice and that input is sent as to
 `ChildEditorEchoes`.
 
 ### 7.5 Submission
@@ -3674,19 +3722,11 @@ reading the pinned sources. A ✗ changed the design, in the section named.
 | unicode.org's UCD files at libghostty-vt's Unicode version are the ones it builds from, and a width rule computed from them agrees with `codepointWidth` | ✓ 2026-11-14, libghostty-vt 1.0.0: its uucode's 18.0.0 copies have the sums the generator pins, and a probe of the generated `width` against `codepointWidth` agreed on all 1,114,112 code points (M2.1; `tendril-test` checks every code point, M2.3) | §5.3 |
 | A block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells | ✓ 2026-12-28, 1.0.0, by property in `canopy-test` (styles, links, wide characters, erased backgrounds), once a row that a wide character did not fit is captured without the column left for it: the formatter gives the character with both rows (regression 145) (M3.6) | §7.3 |
 | A feed slice cannot outrun the scrollback | ✓ 2026-12-28, 1.0.0, for text and line breaks, by property (any chunking of up to 3,000 lines) and a probe (16 KiB of newlines at 10 to 1,000 columns); sequences that scroll or repeat can (`CSI S`, `REP`) (M3.6) | §7.3, §12.2 |
+| The line discipline decides the echo at the write, so clearing `ECHO` from the master around it suffices | ✗ 2026-12-31, Linux 7.3: a kernel worker decides it after the write returns. With every CPU busy, 565 of 3,000 texts were echoed; a poll of the slave before the restore, with the line's end held back until after it, left none (M3.8). A child that clears `ECHO` alone in those microseconds, as python's `getpass` does, still has it put back | §7.4 |
+| Linux's canonical mode keeps 4095 bytes of a line | ✓ 2026-12-31: 4096 and 5,000 bytes give 4095 and the line's end (M3.8) | §7.4 |
 
 Still open, each to be checked when its milestone starts: the node and julia setups (§7.2); musl
-spawn, by running it, with a replacement for glibc's `addclosefrom_np` (§6.2); clearing `ECHO` and setting `ECHONL` on a cooked child from the master side
-around a submission's write, and that the echo is decided at the write (§7.4): M3.3's test saw
-it fail under load, the text echoed, since the line discipline reads a write after it returns
-and the restore had come first, so M3.8 needs a way to know the text was read. M3.3's review: the
-restore copied `ECHO` back even when the child had cleared it during the write (getpass, or
-readline going raw), which showed what it read next, a password included. It now restores only if
-`ICANON`, `ISIG`, `ECHO` and `ECHONL` are still as the write set them, which catches a raw line
-editor and glibc's `getpass` (which clears `ISIG` too) but not a child that clears only `ECHO`, as
-python's `getpass` does: its settings are then the write's own. A read and a set are not one step,
-so a change between them is also undone. Restoring once the child has read the text, which M3.8's
-check needs anyway, would close both; python's bootstrap
+spawn, by running it, with a replacement for glibc's `addclosefrom_np` (§6.2); python's bootstrap
 reading its submissions from fd 3 (§7.2); Helix's
 query collection loading under canopy's `inherits` and predicate support (§9.1); HLS type-checking
 a shadow file that is in no component against the project's packages, by a probe before M5 starts
@@ -3775,6 +3815,7 @@ input; a per-session toggle hides them.
 | D52 | Canopy's frames are laid out and written by a drawing thread, one at a time, and what is captured meanwhile waits for the next; the loop waits for that thread only at the session's end or once 4 MiB waits. Drawing on the loop's thread, as M3.4 did, put the host's write in series with the feed and the capture, and a flood ran at a third of raw `cat` with everything else done. It is D28's rule for the host: a slow or stopped one no longer holds back keys and `C-c`. What drawing throws, the loop throws. The executable gets three capabilities for it (M3.6) | §1.4, §12.2, §12.3 |
 | D53 | Output is committed to the host as the VT the formatter captured it as, byte for byte, and not through tendril's cells: it is what the store holds, soft wraps removed so that the host wraps it, and costs one format of each row. A line is committed whole: the start of one that has scrolled away in part is held back until the line ends, or 1 MiB of it waits, since a commit ends in a line break. Going on from the row last printed was rejected: the live region usually fills the screen, so that row is in the host's scrollback, out of reach. The formatter emits only text, styles, links, line breaks, and erasures and movements within a row. What is captured, and when, is decided by the slices (§7.3): they end at the marks (D51), on both sides of an erase, at the start of a hold, and at 16 KiB. So committed output keeps palette indexes, though the child may have changed its palette, where the live region resolves them (M3.6) | §5.8, §7.3, §8.3 |
 | D54 | What canopy holds until the child sends a mark has a way out that needs no mark: 100 ms in which the child writes nothing, by one timer that its output sets again. It ends the wait for an input's later lines, for the prompt that answers a C-d, and for the end of a first prompt whose start may be marked twice, and has the child looked at for the input focus. A rule by marks alone either hangs on a child that does not send them, until C-c, or sends early to one that does; a child slower than the timer gets type-ahead, which is the lesser mistake (M3.7) | §6.4, §7.3 |
+| D55 | The echo of an input is found on the child's terminal, by its text, at the end of each line, or by what a profile says its editor writes; its end stands in for `C`. Comparing the bytes was rejected, since editors redraw, and so was turning the echo off for any child whose terminal reads lines, since a line editor that starts just then would take it for the terminal's own setting. What does not match is output, so a wrong guess shows an echo and never hides output, but for a first line that is the input itself (M3.8) | §7.3, §7.4 |
 
 ### 15.2 Deferred
 

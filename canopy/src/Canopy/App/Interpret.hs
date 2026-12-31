@@ -133,6 +133,7 @@ command ::
 command t = \case
   SpawnChild l sz -> one . Spawned <$> Child.spawn l sz
   SendChild c bs -> [] <$ Child.send c bs
+  SendUnechoed c bs -> [] <$ Child.sendUnechoed c bs
   PasteToChild c txt -> do
     bs <- encodePaste Bracketed (encodeUtf8 txt)
     [] <$ Child.send c (bs <> "\r")
@@ -147,9 +148,14 @@ command t = \case
     tevs <- feed t s.bytes
     traverse_ (startAgain t) s.erased
     fed c tevs
+  ReadEcho c -> one . EchoRead c <$> whenPrimary t Nothing (Just . fromMaybe Piece {vt = "", wraps = False, continues = True} <$> captureRest t False)
   MoveWatermark -> [] <$ whenPrimary t () (moveWatermark t)
+  MoveWatermarkToRow -> [] <$ whenPrimary t () (cursorAt t >>= \p -> putWatermark t AtMark (Point 0 p.row))
   CaptureOutput b -> one . Captured b <$> commitRest t True (const True)
   CommitLoose -> [] <$ commitRest t False (not . blank)
+  CommitBelowPrompt -> do
+    below <- whenPrimary t False (belowWatermark t)
+    if below then command t CommitLoose else command t MoveWatermark
   CommitOutput p -> [] <$ commitPiece t p
   CommitDocs ds -> [] <$ unless (null ds) (releaseLine t >> commit ds)
   -- As long as Ghostty lets a program hold its screen.
@@ -273,6 +279,15 @@ place t = whenPrimary t Unplaced $ do
 watermarkAt :: forall c s es. (State (ChildScreen s) :> es, Ghostty :> es, KnownCoord c) => Eff es (Maybe (Point c))
 watermarkAt = get @(ChildScreen s) >>= maybe (pure Nothing) (refPoint @c) . (.watermark)
 
+-- | Whether the child's cursor is on a lower row than the watermark, which it is
+-- if that has scrolled away.
+belowWatermark :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es Bool
+belowWatermark t = do
+  mark <- watermarkAt @'Active
+  p <- cursorAt t
+  how <- gets (.placed)
+  pure (how == Scrolling || maybe True ((< p.row) . (.row)) mark)
+
 -- | Where the child's cursor is.
 cursorAt :: (Ghostty :> es) => Terminal s -> Eff es (Point 'Active)
 cursorAt t = Point <$> getT t CursorX <*> (fromIntegral <$> getT t CursorY)
@@ -371,7 +386,12 @@ captureRest t above = do
         | otherwise = Nothing
       piece vt = Piece {vt, wraps = False, continues}
   case end of
-    Just e | (start.row, start.col) <= (e.row, e.col) -> Just . piece <$> captureSpan t start e
+    Just e | (start.row, start.col) <= (e.row, e.col) -> do
+      vt <- captureSpan t start e
+      -- The terminal starts a prompt on a row of its own, so what is left of
+      -- the row before it, if nothing was written there, is no line of output
+      -- (regression 178).
+      pure (piece vt <$ guard (not (BS.null vt && start.col > 0 && start.row == e.row)))
     _
       | above && (y, x) < (start.row, start.col) -> do
           vt <- fromMaybe "" <$> formatRange t (vtOptions {trim = True}) (Span start (Point (cols - 1) (top + fromIntegral rows - 1)))

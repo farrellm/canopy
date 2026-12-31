@@ -48,6 +48,34 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- Echo suppression (M3.8, DESIGN.md §7.3, §7.4, §14.2, D55):
+  - `Canopy.Session.Echo`: a REPL that marks only its prompts, as ghci does, no longer has its echo of each input
+    in the input's output, on the screen or in its block. The echo is found by its text on the child's terminal, or
+    by what the profile says that the child's line editor ends an input with.
+  - A profile says how its child echoes (`NoEcho`, `CookedChild`, `ChildEditorEchoes`). One that reads cooked lines
+    is sent them unechoed, and a line too long for it is refused with a notice.
+  - A later line of an input of several has the line as its block's input.
+  - Regression 175: a prompt drawn again before the child had read the input, by one that marks only its prompts
+    or after a blank input, ended the input and sent the next queued one early.
+  - Regression 176: on a busy machine an unechoed text was echoed, one time in five.
+  - Regression 177: a paste that ends in a blank line, which bash draws twice, is one input still.
+  - Regression 178: a line that wrote nothing, sent among others, printed a blank one.
+  - Regression 179: the end of a later unechoed line, echoed while the one before it ran, was a blank line of that
+    one's output.
+  - Regression 180: a line whose echo came at a continuation prompt was not counted as read, so the next queued input
+    waited, and what the last one wrote was lost where it scrolled away.
+  - Regression 181: after a prompt drawn again and an echo not found, the text of a prompt for more of the input was
+    taken for part of its echo, which was then not found either.
+  - Regression 182: output was lost after an echo that ended in a line feed and then a carriage return.
+  - Regression 183: a paste that ends in a blank line, which bash draws twice with its prompt between, was taken to
+    have ended once the child was quiet, though it still ran, and the next queued input was sent.
+  - Regression 184: a later line's echo that was longer than the screen was printed.
+  - Regression 185: an echo was not found at a prompt for more of an input whose end the child does not mark.
+  - Regression 186: what a background job wrote at a prompt whose end the child does not mark was lost when an input
+    was sent.
+  - Regression 187: what a program wrote before a question was not printed while it waited for the answer, where it
+    had scrolled away and might have been an echo.
+  - Regression 188: thousands of blank lines from a child that echoes nothing held canopy up for seconds.
 - Submission, queueing and input focus (M3.7, DESIGN.md §6.4, §7.3, §7.5, D54):
   - `Canopy.Session.Submit`: a profile says how an input is sent (`Lines`, `Bracketed`, `Wrapped`,
     `BlankLineTerminated`, `Custom`, `Channel`). The generic one pastes, in brackets, whenever the child's line

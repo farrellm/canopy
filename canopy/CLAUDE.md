@@ -35,6 +35,11 @@ sees only its target, so it names nothing (D48).
   `wentQuiet`, and to `outputTaken` if it may wait in a state that sets no timer. What is typed for the running
   program is no input: it goes through neither the queue, the history nor a completer, and `keepSecret` drops
   masked text that is not entered. In a scripted session a burst of no events (`[]`) rings the alarms.
+- **The echo of an input is not output** (§7.4, M3.8, D55). `Canopy.Session.Echo` says what is expected, and
+  `awaitsEcho` when: a slice then also ends at each line's end, `ReadEcho` reads the terminal there, and the end
+  of the echo makes the submission `Echoed`, which is a derived `C`. A test's fake child that echoes should write
+  `input\r\n` as a real one does; what does not match stays in the block. `Child.sendUnechoed` is for a profile
+  that says `CookedChild`: never clear the echo of a child canopy knows nothing about.
 - **`Canopy.Profile`** (§7.1) gains each field with the step that uses it. A new built-in goes in
   `Canopy.Profile.Builtin.builtins`; a command selects by its program's name, never by the project.
 

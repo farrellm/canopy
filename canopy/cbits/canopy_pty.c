@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -68,6 +69,12 @@ int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, u
   return ioctl(fd, TIOCSWINSZ, &ws) == 0 ? 0 : errno;
 }
 
+/* Open the master's slave, for canopy alone: not as its controlling terminal,
+ * and not for a child started meanwhile. */
+static int open_slave(int fd) {
+  return ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+}
+
 int canopy_pty_interrupt(int fd) {
   struct termios t;
   if (tcgetattr(fd, &t) != 0) {
@@ -83,7 +90,7 @@ int canopy_pty_interrupt(int fd) {
      * Not tcsetattr's TCSAFLUSH on the master, which waits for a child that
      * is blocked writing. A flush that fails does not stop the signal. */
     tcflush(fd, TCOFLUSH);
-    int slave = ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    int slave = open_slave(fd);
     if (slave != -1) {
       discarded = tcflush(slave, TCIFLUSH) == 0;
       close(slave);
@@ -113,6 +120,93 @@ long canopy_pty_read(int fd, uint8_t *buf, size_t len) {
       return -(long)errno;
     }
   }
+}
+
+/* Wait until the line discipline has taken what was written to the master,
+ * which a worker of the kernel's hands it after the write returns. A poll of
+ * the slave does that, if it finds nothing for the child to read. 1 if there
+ * is something, when what the line discipline has taken is not known; 0 if
+ * not; -1 with errno. */
+static int unread_after_flush(int slave) {
+  struct pollfd p = {.fd = slave, .events = POLLIN};
+  int n;
+  do {
+    n = poll(&p, 1, 0);
+  } while (n == -1 && errno == EINTR);
+  return n == -1 ? -1 : (p.revents & POLLIN) != 0;
+}
+
+/* Write as much as there is room for: the count, and the errno in *err if it
+ * is short. */
+static size_t write_some(int fd, const uint8_t *buf, size_t len, int *err) {
+  size_t done = 0;
+  while (done < len) {
+    ssize_t n = write(fd, buf + done, len - done);
+    if (n > 0) {
+      done += (size_t)n;
+    } else if (n == 0 || errno != EINTR) {
+      *err = n == 0 ? EAGAIN : errno;
+      break;
+    }
+  }
+  return done;
+}
+
+long canopy_pty_write_unechoed(int fd, const uint8_t *buf, size_t len) {
+  /* What a child that takes its terminal over changes. The same settings as
+   * echoingAgain's in Canopy.Child.Pty, which must agree. */
+  const tcflag_t watched = ICANON | ISIG | ECHO | ECHONL;
+  struct termios t;
+  if (tcgetattr(fd, &t) != 0) {
+    return -(long)errno;
+  }
+  if (len == 0 || !(t.c_lflag & ICANON) || !(t.c_lflag & ECHO)) {
+    return 0;
+  }
+  /* Canopy holds the slave open for this call alone, or the terminal would
+   * not hang up when the child exits. */
+  int slave = open_slave(fd);
+  if (slave == -1) {
+    return -(long)errno;
+  }
+  int err = 0;
+  size_t done = 0;
+  size_t text = buf[len - 1] == '\r' || buf[len - 1] == '\n' ? len - 1 : len;
+  int unread = unread_after_flush(slave);
+  if (unread != 0) {
+    err = unread == 1 ? EAGAIN : errno;
+    goto out;
+  }
+  /* Again: that may have waited a while, and the child, which has read its
+   * last line, may have changed its settings, which are not to be undone. */
+  if (tcgetattr(fd, &t) != 0) {
+    err = errno;
+    goto out;
+  }
+  if (!(t.c_lflag & ICANON) || !(t.c_lflag & ECHO)) {
+    goto out;
+  }
+  if (text > 0) {
+    tcflag_t before = t.c_lflag;
+    t.c_lflag &= ~(tcflag_t)ECHO;
+    if (tcsetattr(fd, TCSANOW, &t) != 0) {
+      err = errno;
+      goto out;
+    }
+    done = write_some(fd, buf, text, &err);
+    unread_after_flush(slave);
+    struct termios now;
+    if (tcgetattr(fd, &now) == 0 && (now.c_lflag & watched) == (before & watched & ~(tcflag_t)ECHO)) {
+      now.c_lflag |= ECHO;
+      tcsetattr(fd, TCSANOW, &now);
+    }
+  }
+  if (done == text && text < len) {
+    done += write_some(fd, buf + text, 1, &err);
+  }
+out:
+  close(slave);
+  return done > 0 ? (long)done : -(long)err;
 }
 
 /* Open the master, unlocked, sized, with IUTF8 set (canopy sends UTF-8, and

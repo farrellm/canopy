@@ -15,6 +15,7 @@ module Canopy.Session.Block
     -- * Output
     Piece (..),
     content,
+    joined,
     plainText,
   )
 where
@@ -78,7 +79,11 @@ newBlock t = Block {input = t, pieces = mempty, status = Nothing}
 -- | A block's output captured so far, whole: VT with its soft wraps removed
 -- and no line break after its last line.
 content :: Block -> ByteString
-content b = BS.concat (go (toList b.pieces))
+content b = joined b.pieces
+
+-- | Pieces that were captured one after another, whole, as 'content' is.
+joined :: Seq Piece -> ByteString
+joined = BS.concat . go . toList
   where
     go = \case
       [] -> []

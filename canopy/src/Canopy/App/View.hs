@@ -18,7 +18,7 @@ module Canopy.App.View
   )
 where
 
-import Canopy.App.Model (ChildState (..), Echo (..), InputFocus (..), Model (..), Progress (..), Queued (..), Settings (..), Submission (..), inputFocus)
+import Canopy.App.Model (ChildState (..), Echo (..), InputFocus (..), Model (..), Progress (..), Queued (..), Settings (..), Submission (..), hidesEcho, inputFocus)
 import Canopy.Session.Frame qualified as Frame
 import Data.List (dropWhileEnd)
 import Data.Text qualified as T
@@ -50,9 +50,12 @@ data Showing
 showing :: Model -> Showing
 showing m = case m.child of
   Starting _ -> ToLast
-  Ready _ -> unlessPrompt ToCursor
+  -- As below, for a later line of an input of several.
+  Ready _ -> if hidesEcho m then Hidden else unlessPrompt ToCursor
   Busy sub _ -> case sub.progress of
-    Sent -> if Frame.awaitingPromptEnd m.marks then Hidden else ToLast
+    -- Until it ends a line, or goes quiet, it may be echoing the input.
+    Sent -> if Frame.awaitingPromptEnd m.marks || hidesEcho m then Hidden else ToLast
+    Echoed -> ToLast
     Running -> ToLast
     Finished -> unlessPrompt ToCursor
   Continuing _ -> Hidden

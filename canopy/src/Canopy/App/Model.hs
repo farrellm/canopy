@@ -13,6 +13,9 @@ module Canopy.App.Model
     initialModel,
     liveChild,
     inputFocus,
+    beforeOutput,
+    awaitsEcho,
+    hidesEcho,
     AppCommand (..),
 
     -- * The child's lifecycle
@@ -34,7 +37,8 @@ import Canopy.App.Command (Command (SpawnChild))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
 import Canopy.Profile (Profile)
 import Canopy.Session.Block (BlockId, Piece)
-import Canopy.Session.Frame (Marks, Scan, noMarks, scanStart)
+import Canopy.Session.Echo (Echoes, awaited, noEchoes, overdue)
+import Canopy.Session.Frame (Marks, Scan, drawingPrompt, noMarks, scanStart)
 import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
 import Optics (makeFieldLabelsNoPrefix)
@@ -79,9 +83,12 @@ data PromptInfo = PromptInfo
     -- | the lines sent that the child had still to read when the prompt came:
     -- only one of them can be continued there, or run with no mark of its own
     unreadAtPrompt :: Word,
-    -- | output that has scrolled away since, and is printed, while there are
+    -- | output that has scrolled away since, while there are
     -- such lines: it is the next one's, if that turns out to have run
     scrolledSince :: Seq Piece,
+    -- | the last of that, not yet printed, since it may be the echo of the next
+    -- one (§7.4)
+    unshownSince :: Seq Piece,
     -- | whether the child has been quiet at this prompt. Until it has, while
     -- there are such lines, it is taken to be reading them, and what is
     -- submitted waits for the prompt after them
@@ -95,6 +102,9 @@ makeFieldLabelsNoPrefix ''PromptInfo
 data Progress
   = -- | nothing yet
     Sent
+  | -- | the child has echoed the input, so it is reading it no more. What it
+    -- writes now is output (§7.4), or it marks where that starts
+    Echoed
   | -- | it runs: the child marked its output's start (@C@)
     Running
   | -- | it finished: the child marked its end (@D@), and its block has ended
@@ -136,6 +146,10 @@ data Submission = Submission
     -- submission was sent at if an end or output is marked next, and a new one
     -- if the child goes quiet
     promptSeen :: Bool,
+    -- | whether a prompt has started since on the row it was sent at, before
+    -- its echo. It was drawn again if the echo comes, and is a new one if the
+    -- child goes quiet
+    redrawn :: Bool,
     -- | which prompt ends it with no other mark
     endedBy :: EndedBy,
     -- | output of its that scrolled away and is not yet printed, since it may
@@ -228,6 +242,13 @@ data Model = Model
     marks :: Marks,
     -- | where the child's output so far leaves the search for marks
     scan :: Scan,
+    -- | the echoes that are to come of what it was sent (§7.4)
+    expected :: Echoes,
+    -- | whether the slice its terminal was last fed ends where an echo may
+    echoStop :: Bool,
+    -- | whether the user was told that the child does not read cooked lines, as
+    -- its profile says it does
+    rawNoticed :: Bool,
     -- | output the child wrote after the slice its terminal was last fed
     -- (§7.3); fed, a slice at a time, before the loop reads its next event
     unfed :: ByteString,
@@ -268,6 +289,9 @@ initialModel s sz =
         termios = Nothing,
         marks = noMarks,
         scan = scanStart,
+        expected = noEchoes,
+        echoStop = False,
+        rawNoticed = False,
         unfed = "",
         holds = 0,
         quiets = 0,
@@ -300,3 +324,39 @@ inputFocus = \case
   Ready _ -> TypeAhead
   Continuing _ -> TypeAhead
   Exited _ -> TypeAhead
+
+-- | Whether the child has not said that the submission runs, or ran.
+beforeOutput :: Submission -> Bool
+beforeOutput sub = case sub.progress of
+  Sent -> True
+  Echoed -> True
+  Running -> False
+  Finished -> False
+
+-- | Whether what the child writes now may be its echo of a line that it was
+-- sent: it was sent one and has not said that it runs, or is at a prompt with
+-- some left to read. While it draws its prompt it is not: the line discipline
+-- may echo there what a line editor is about to echo again (regression 125),
+-- and from a child that marks no prompt's end, the prompt's text comes first.
+awaitsEcho :: Model -> Bool
+awaitsEcho m = awaited m.expected && not (drawingPrompt m.marks) && reading
+  where
+    reading = case m.child of
+      Busy sub _ -> beforeOutput sub
+      Continuing sub -> sub.unread > 0
+      Ready p -> p.unreadAtPrompt > 0
+      Starting _ -> False
+      Exited _ -> False
+
+-- | Whether what the child has written is kept from view as what may be an
+-- echo. Not once the child has gone quiet, though one may still come: it may
+-- be a question.
+hidesEcho :: Model -> Bool
+hidesEcho m = awaitsEcho m && not quiet
+  where
+    quiet = case m.child of
+      Ready p -> p.settled
+      Busy _ _ -> overdue m.expected
+      Continuing _ -> overdue m.expected
+      Starting _ -> False
+      Exited _ -> False

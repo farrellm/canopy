@@ -70,7 +70,7 @@ import Data.ByteString qualified as BS
 import Data.Ord (clamp)
 import Foreign.C.Error (Errno (..), eAGAIN, eBADF, eINTR, eIO, errnoToIOError)
 import Foreign.C.Types (CInt)
-import GHC.Conc (closeFdWith, orElse, retry, threadWaitReadSTM, threadWaitWriteSTM)
+import GHC.Conc (closeFdWith, orElse, registerDelay, retry, threadWaitReadSTM, threadWaitWriteSTM)
 import GHC.IO.Exception (IOException (..))
 import System.Posix.IO (closeFd)
 import System.Posix.IO.ByteString (fdWrite)
@@ -80,11 +80,9 @@ import System.Posix.Terminal
   ( ControlCharacter (..),
     TerminalAttributes,
     TerminalMode (..),
-    TerminalState (..),
     controlChar,
     getTerminalAttributes,
     getTerminalProcessGroupID,
-    setTerminalAttributes,
     terminalMode,
     withMode,
     withoutMode,
@@ -154,12 +152,20 @@ data Wait = Closing | Stopped | Ready
 -- transaction succeeds or the descriptor is ready, the first of these that
 -- holds.
 ready :: Guard -> STM () -> (Fd -> IO (STM (), IO ())) -> Fd -> IO Wait
-ready g stop register fd =
-  bracket (register fd) snd $ \(isReady, _) ->
-    atomically $
-      (Closing <$ (readTVar g.closing >>= \c -> unless c retry))
-        `orElse` (Stopped <$ stop)
-        `orElse` (Ready <$ isReady)
+ready g stop register fd = bracket (register fd) snd (waitFor g stop . fst)
+
+-- | Wait until 'close' has begun, or the first or the second transaction
+-- succeeds, the first of these that holds.
+waitFor :: Guard -> STM () -> STM () -> IO Wait
+waitFor g stop isReady =
+  atomically $
+    (Closing <$ (readTVar g.closing >>= \c -> unless c retry))
+      `orElse` (Stopped <$ stop)
+      `orElse` (Ready <$ isReady)
+
+-- | Whether the transaction succeeds now.
+holds :: STM () -> IO Bool
+holds t = atomically ((True <$ t) `orElse` pure False)
 
 -- | What a use of a closed 'Pty' throws: @EBADF@.
 closed :: String -> IOException
@@ -331,43 +337,58 @@ sendInterrupt p stop =
       n <- writeFd "sendInterrupt" p.fds p.master stop (owed <> key)
       writeIORef p.paste noPaste {owed = BS.drop n owed}
 
--- | Write all the bytes to the terminal with @ECHO@ cleared and @ECHONL@
--- set, and put both back as they were after (§7.4): a cooked child reads
--- the text unechoed, and its newlines echoed, so its output starts on a
--- row of its own. They are put back only if @ICANON@, @ISIG@, @ECHO@ and
--- @ECHONL@ are still as the write set them; otherwise the child changed its
--- settings meanwhile (a password prompt, or a line editor going raw), and
--- they are left as it made them, so its input is not echoed. A child that
--- clears only @ECHO@ cannot be told apart, and gets it back (§14.2).
--- Whether the line discipline decides the echo at this write or at the
--- child's read is M3.8's check (§14.2).
--- Cut short as 'writeUntil' is, and the settings are put back then too.
+-- | Write all the bytes to the terminal, their text unechoed and the ends of
+-- their lines echoed (§7.4), so that a cooked child's output starts on a row of
+-- its own. A line at a time: @ECHO@ is cleared while the line discipline takes
+-- a line's text, and set again before its end is written, so the child reads
+-- nothing while it is off. The next waits until the child has read that line,
+-- as nothing says before then what the line discipline has taken. @ECHO@ stays
+-- as it is if the child changes its settings within those few microseconds (a
+-- password prompt, or a line editor going raw). Where the terminal echoes no
+-- lines, they are only written.
+-- Cut short as 'writeUntil' is, with the settings as they were.
 -- Throws @EBADF@ once 'close' has begun.
 writeUnechoed :: Pty -> STM () -> ByteString -> IO ()
-writeUnechoed p stop bytes = usingOpen "writeUnechoed" p.fds $ do
-  before <- getTerminalAttributes p.master
-  let set a = setTerminalAttributes p.master a Immediately
-      -- Said before the settings change, and unsaid once they are back.
-      say b = atomicModifyIORef' p.unechoed (\(Unechoed n _) -> (Unechoed (n + 1) b, ()))
-      restore = getTerminalAttributes p.master >>= traverse_ set . echoingAgain before
-  bracket_ (say (Just before)) (say Nothing)
-    . bracket_ (set (unechoing before)) restore
-    $ writeUntil p stop bytes
-
--- | The settings an unechoed write makes of the ones before it.
-unechoing :: TerminalAttributes -> TerminalAttributes
-unechoing before = (before `withoutMode` EnableEcho) `withMode` EchoLF
-
--- | The settings now, with the echo as it was before an unechoed write, or
--- 'Nothing' if the child has changed them since the write set them.
-echoingAgain :: TerminalAttributes -> TerminalAttributes -> Maybe TerminalAttributes
-echoingAgain before now
-  | all (\m -> terminalMode m now == terminalMode m (unechoing before)) watched =
-      Just (as EnableEcho (as EchoLF now))
-  | otherwise = Nothing
+writeUnechoed p stop bytes = usingOpen "writeUnechoed" p.fds (go firstWait bytes)
   where
-    as m to = if terminalMode m before then to `withMode` m else to `withoutMode` m
-    -- What a child that takes its terminal over changes.
+    go delay bs = unless (BS.null bs) $ do
+      before <- getTerminalAttributes p.master
+      let (text, rest) = BS.break (`BS.elem` "\r\n") bs
+          line = text <> BS.take 1 rest
+      -- Said before the settings change, and unsaid once they are back.
+      r <- bracket_ (say (Just before)) (say Nothing) (Ffi.writeUnechoed p.master line)
+      case r of
+        Right 0 -> writeUntil p stop line >> goOn (BS.drop (BS.length line) bs)
+        Right n -> modifyIORef' p.paste (\o -> afterWrite o line n) >> goOn (BS.drop n bs)
+        Left e
+          | e == eAGAIN -> pause p.fds stop delay >>= bool pass (go (min 32_000 (delay * 2)) bs)
+          | otherwise -> throwIO (errnoToIOError "Canopy.Child.Pty.writeUnechoed" e Nothing Nothing)
+    goOn bs = holds stop >>= bool (go firstWait bs) pass
+    say b = atomicModifyIORef' p.unechoed (\(Unechoed n _) -> (Unechoed (n + 1) b, ()))
+    firstWait = 500
+
+-- | Wait for so many microseconds while 'using' the descriptors: whether that
+-- was all of them, and neither 'close' nor the transaction came first. The
+-- first throws @EBADF@.
+pause :: Guard -> STM () -> Int -> IO Bool
+pause g stop us = do
+  over <- registerDelay us
+  waitFor g stop (readTVar over >>= \o -> unless o retry) >>= \case
+    Closing -> throwIO (closed "writeUnechoed")
+    Stopped -> pure False
+    Ready -> pure True
+
+-- | The settings now, with the echo as it was before an unechoed write,
+-- unless they are not as the write makes them: the child's own.
+echoingAgain :: TerminalAttributes -> TerminalAttributes -> TerminalAttributes
+echoingAgain before now
+  | terminalMode EnableEcho before && all (\m -> terminalMode m now == terminalMode m unechoed) watched = now `withMode` EnableEcho
+  | otherwise = now
+  where
+    unechoed = before `withoutMode` EnableEcho
+    -- What a child that takes its terminal over changes. The same settings as
+    -- canopy_pty_write_unechoed's in canopy_pty.c, which must agree: if not,
+    -- 'termios' may say that the echo is off, as for a password.
     watched = [ProcessInput, KeyboardInterrupts, EnableEcho, EchoLF]
 
 -- | Set the terminal's size. The kernel sends @SIGWINCH@ to the child's
@@ -403,9 +424,7 @@ termios p = do
       if n /= n'
         then settled
         else
-          pure $! case before of
-            Nothing -> now
-            Just b -> fromMaybe now (echoingAgain b now)
+          pure $! maybe now (`echoingAgain` now) before
 
 -- | The terminal's foreground process group, read from the master
 -- (@tcgetpgrp@; on Linux a master reports its slave's), if it has one: a
@@ -444,7 +463,7 @@ writeFd name g fd stop bytes = (\left -> BS.length bytes - left) <$> usingOpen n
               let rest = BS.drop (fromIntegral n) bs
               if BS.null rest
                 then pure 0
-                else atomically ((True <$ stop) `orElse` pure False) >>= bool (loop rest) (pure (BS.length rest))
+                else holds stop >>= bool (loop rest) (pure (BS.length rest))
             Left e
               | errnoIs eAGAIN e ->
                   ready g stop threadWaitWriteSTM fd >>= \case

@@ -52,6 +52,7 @@ library
     Canopy.Profile.Builtin
     Canopy.Profile.Builtin.Generic
     Canopy.Session.Block
+    Canopy.Session.Echo
     Canopy.Session.Frame
     Canopy.Session.Line
     Canopy.Session.Store
@@ -147,6 +148,7 @@ test-suite canopy-test
     Test.Canopy.Child.Pty
     Test.Canopy.Optics
     Test.Canopy.Profile
+    Test.Canopy.Session.Echo
     Test.Canopy.Session.Frame
     Test.Canopy.Session.Submit
     Test.Canopy.Units

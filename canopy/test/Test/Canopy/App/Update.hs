@@ -226,7 +226,7 @@ tests =
         filter (== InterruptChild c0) cs1 @?= [InterruptChild c0]
         waiting m1 @?= mempty
         -- The line that it may be running is counted until the next prompt.
-        m1.child @?= Ready (PromptInfo c0 1 mempty False)
+        m1.child @?= Ready (PromptInfo c0 1 mempty mempty False)
         (fst (continue m1 [marks [InputStart, primary]])).child @?= ready,
       testCase "an input is a paste while the child's line editor takes one" $ do
         let raw = FromChild (TermiosChanged c0 cooked {canonical = False, echo = False})
@@ -463,7 +463,7 @@ tests =
         m.child @?= Continuing (sent 1) {unread = 3}
         -- One drawn again follows no line.
         let (m1, _) = continue m [marksAgain more, marks (more <> ran)]
-        m1.child @?= Ready (PromptInfo c0 1 mempty False)
+        m1.child @?= Ready (PromptInfo c0 1 mempty mempty False)
         let (m2, _) = continue m1 [marks more]
         m2.child @?= Continuing (sent 2) {unread = 0}
         filter (== InterruptChild c0) (snd (continue m2 [ctrl 'c'])) @?= [InterruptChild c0],
@@ -648,7 +648,7 @@ tests =
     isCapture = \case
       CaptureOutput _ -> True
       _ -> False
-    ready = Ready (PromptInfo c0 0 mempty False)
+    ready = Ready (PromptInfo c0 0 mempty mempty False)
     primary = PromptStart PrimaryPrompt
     -- The marks of a command that ran, up to the next prompt, and to its end.
     ranTo = [OutputStart "", CommandEnd (Just 0) "", primary]
@@ -666,7 +666,7 @@ tests =
     -- Each input typed and entered.
     typed = concatMap (\t -> keys t <> [enter])
     -- A submission of one line, of the block with this number.
-    sent b = Submission {childId = c0, block = BlockId b, progress = Sent, unread = 1, ahead = 0, promptSeen = False, endedBy = NewPrompt, unshown = mempty, chosen = Nothing}
+    sent b = Submission {childId = c0, block = BlockId b, progress = Sent, unread = 1, ahead = 0, promptSeen = False, redrawn = False, endedBy = NewPrompt, unshown = mempty, chosen = Nothing}
     inputs m = map (.input) (toList (blocks m.store))
     statuses m = map (.status) (toList (blocks m.store))
 
