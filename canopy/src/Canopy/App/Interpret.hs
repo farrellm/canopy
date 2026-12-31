@@ -150,8 +150,12 @@ command t = \case
     fed c tevs
   ReadEcho c -> one . EchoRead c <$> whenPrimary t Nothing (Just . fromMaybe Piece {vt = "", wraps = False, continues = True} <$> captureRest t False)
   MoveWatermark -> [] <$ whenPrimary t () (moveWatermark t)
+  MoveWatermarkToRow -> [] <$ whenPrimary t () (cursorAt t >>= \p -> putWatermark t AtMark (Point 0 p.row))
   CaptureOutput b -> one . Captured b <$> commitRest t True (const True)
   CommitLoose -> [] <$ commitRest t False (not . blank)
+  CommitBelowPrompt -> do
+    below <- whenPrimary t False (belowWatermark t)
+    if below then command t CommitLoose else command t MoveWatermark
   CommitOutput p -> [] <$ commitPiece t p
   CommitDocs ds -> [] <$ unless (null ds) (releaseLine t >> commit ds)
   -- As long as Ghostty lets a program hold its screen.
@@ -274,6 +278,15 @@ place t = whenPrimary t Unplaced $ do
 -- | Where the watermark's cell is, if it still has one there.
 watermarkAt :: forall c s es. (State (ChildScreen s) :> es, Ghostty :> es, KnownCoord c) => Eff es (Maybe (Point c))
 watermarkAt = get @(ChildScreen s) >>= maybe (pure Nothing) (refPoint @c) . (.watermark)
+
+-- | Whether the child's cursor is on a lower row than the watermark, which it is
+-- if that has scrolled away.
+belowWatermark :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Eff es Bool
+belowWatermark t = do
+  mark <- watermarkAt @'Active
+  p <- cursorAt t
+  how <- gets (.placed)
+  pure (how == Scrolling || maybe True ((< p.row) . (.row)) mark)
 
 -- | Where the child's cursor is.
 cursorAt :: (Ghostty :> es) => Terminal s -> Eff es (Point 'Active)

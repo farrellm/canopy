@@ -46,6 +46,9 @@ data Command
   | -- | Put the commit watermark at the child's cursor: output starts there
     -- (§7.3).
     MoveWatermark
+  | -- | Put it at the start of the cursor's row: the child ended a line of its
+    -- echo, and may still go back to where the next one starts (§7.4).
+    MoveWatermarkToRow
   | -- | Capture the rest of the block's output, from the watermark to the
     -- child's cursor, print it above the live region, and put the watermark
     -- at the cursor; answered by 'Canopy.App.Event.Captured'.
@@ -54,6 +57,10 @@ data Command
     -- blank, and put the watermark there: output that is no block's, such as
     -- a banner before the first prompt.
     CommitLoose
+  | -- | The same, if the child's cursor is on a lower row than the watermark, and
+    -- otherwise only put the watermark there: what is on the one row is the
+    -- text of a prompt whose end the child does not mark (§7.3).
+    CommitBelowPrompt
   | -- | Print captured output above the live region.
     CommitOutput Piece
   | -- | Report 'Canopy.App.Event.HoldExpired' with this number once a

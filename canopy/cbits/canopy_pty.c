@@ -169,6 +169,15 @@ long canopy_pty_write_unechoed(int fd, const uint8_t *buf, size_t len) {
     err = unread == 1 ? EAGAIN : errno;
     goto out;
   }
+  /* Again: that may have waited a while, and the child, which has read its
+   * last line, may have changed its settings, which are not to be undone. */
+  if (tcgetattr(fd, &t) != 0) {
+    err = errno;
+    goto out;
+  }
+  if (!(t.c_lflag & ICANON) || !(t.c_lflag & ECHO)) {
+    goto out;
+  }
   if (text > 0) {
     tcflag_t before = t.c_lflag;
     t.c_lflag &= ~(tcflag_t)ECHO;

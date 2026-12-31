@@ -2547,7 +2547,8 @@ the row says nothing, is a new prompt's (regression 131). An interrupted input e
 **Once the child has echoed the input, any prompt is a new one** (M3.8, §7.4), whatever its row and the child's
 other marks. Until then, an `A` no lower than the input may be the old prompt's, also from a child that sends
 only `A` and `B` (ghci) and for a blank input, for both of which any `A` was first taken as new
-(regression 175). If no echo follows and the child goes quiet, it was a new one. Where no echo is looked for, any
+(regression 175). If no echo follows and the child goes quiet, it was a new one; if the start of one does, it was
+the old one, also if the rest is never found (regression 183). Where no echo is looked for, any
 such `A` is new, as it was.
 
 Where the echo is not found, the row misleads after a clear or a cursor movement up, which can put a new prompt at the watermark's row
@@ -2630,8 +2631,11 @@ dropped. But a child known to send no `B` seems to be drawing its prompt for as 
 rows that scroll out from the prompt's start on are taken for something else's, a background job's say: they are
 printed, with the prompt's own text, which cannot be told from them, and so is what follows, up to the next prompt
 (regression 152). A job's output that does not scroll the prompt away still cannot be told from it, and is not
-shown; nor is any before the child's first input, when it is not yet known to send no `B`. The way out is a shell
-profile that has the shell send it (`PLAN.md`, M6.16). What a child writes in no block (a banner before its first
+shown until an input is sent. Then what is on more rows than one is printed, with the prompt's own text (regression
+186), since a wrong guess must not hide output (D55): so a prompt of several rows is printed too, each time. What is on
+one row is taken for the prompt's, or each prompt would be printed, so a job's output that ends no line is lost.
+It is the same at a continuation prompt. Nor is any shown that comes before the child's first input, when it is not
+yet known to send no `B`. The way out is a shell profile that has the shell send it (`PLAN.md`, M6.16). What a child writes in no block (a banner before its first
 prompt, a background job's notice, a program that marks nothing) is printed and stored in none, unless it is blank. At a prompt with lines of an input
 still to read it is printed, and kept for the block of the next of them, if that turns out to have run
 (regression 148).
@@ -2711,7 +2715,8 @@ own editor, so the echo is noise. `EchoPolicy`:
     canopy opens the slave for that one call (`TIOCGPTPEER`, as for an interrupt, §6.2). This is why the line's
     end is held back: with it the poll could find something to read.
   - The next line waits until the child has read the last, for the same reason, and an interrupt or a close ends
-    that wait. The lines wait in canopy and not in the terminal, which the child cannot tell.
+    that wait. The lines wait in canopy and not in the terminal, which the child cannot tell. So a line's end may be
+    echoed while the line before still runs, and is looked for from then on (regression 179).
   - The settings are put back unless the child changed `ICANON`, `ISIG`, `ECHO` or `ECHONL` in between. That is
     a few microseconds, in which only a program that an earlier line started can be running.
   - A cooked line is at most 4095 bytes (Linux's canonical mode discards what is past it; a test shows it), so
@@ -2734,13 +2739,15 @@ own editor, so the echo is noise. `EchoPolicy`:
     the comparison. Note that haskeline enters raw mode even with `TERM=dumb` (checked), so there is no cooked
     ghci over a PTY, and `TERM=dumb` drops this sequence.
 
-**The end of the echo is a derived `C`** (D55): the watermark goes there, what the block had is dropped, and
+**The end of the echo is a derived `C`** (D55): the watermark goes there (by text, to the start of the row, since a
+carriage return may still follow the line feed, regression 182), what the block had is dropped, and
 the submission is `Echoed`, a state between `Sent` and `Running`. The child has read the input, so its next
 prompt is a new one (§7.3). A `C` of the child's own still counts when it comes. An input of several lines is
 expected a line at a time: a later line's echo at a prompt opens its block, with the line as its input, before
 any mark says that it ran.
 
-Until the end is found, the rows are not drawn, and those that scroll away are held back; both only until the child
+Until the end is found, the rows are not drawn, and those that scroll away are held back, for a later line too
+(regression 184); both only until the child
 goes quiet or writes more than the input could be. A program that asks `Name? ` and echoes nothing is seen
 after the quiet timer (§6.4).
 

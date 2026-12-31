@@ -30,7 +30,7 @@ tests =
         other @?= [Printed "four", Printed "five"]
         document <- drawnBy [CommitOutput (part "four"), CommitDocs [typed]]
         document @?= [Printed "four", Committed [typed]]
-        for_ [MoveWatermark, CommitLoose] $ \c -> do
+        for_ [MoveWatermark, CommitLoose, CommitBelowPrompt] $ \c -> do
           moved <- drawnBy [CommitOutput (part "four"), c, CommitOutput (part "five") {wraps = False}]
           (c, moved) @?= (c, [Printed "four", Printed "five"]),
       testCase "a line over the limit is broken there only" $ do

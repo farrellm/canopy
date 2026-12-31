@@ -38,6 +38,7 @@ module Canopy.Session.Echo
     bySequence,
     Heard (..),
     heard,
+    begun,
     ended,
     outgrownBy,
   )
@@ -200,6 +201,21 @@ heard t e = case e.lines of
   where
     got = visible t
     breaks = T.count "\n"
+
+-- | Whether this text starts as the next echo does, though it may not be the
+-- whole of it, or may have more after it.
+--
+-- >>> let e = expecting (ByText False) [Expected "f x" "f x"]
+-- >>> map (`begun` e) ["", "f", "f x  right", "1"]
+-- [False,True,True,False]
+begun :: Text -> Echoes -> Bool
+begun t e = case e.lines of
+  [] -> False
+  next : _ -> not (T.null got) && not (T.null want) && (got `T.isPrefixOf` want || want `T.isPrefixOf` got)
+    where
+      want = visible next.shows
+  where
+    got = visible t
 
 -- | A text without its blanks and line breaks.
 visible :: Text -> Text

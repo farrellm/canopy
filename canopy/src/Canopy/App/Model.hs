@@ -82,9 +82,12 @@ data PromptInfo = PromptInfo
     -- | the lines sent that the child had still to read when the prompt came:
     -- only one of them can be continued there, or run with no mark of its own
     unreadAtPrompt :: Word,
-    -- | output that has scrolled away since, and is printed, while there are
+    -- | output that has scrolled away since, while there are
     -- such lines: it is the next one's, if that turns out to have run
     scrolledSince :: Seq Piece,
+    -- | the last of that, not yet printed, since it may be the echo of the next
+    -- one (§7.4)
+    unshownSince :: Seq Piece,
     -- | whether the child has been quiet at this prompt. Until it has, while
     -- there are such lines, it is taken to be reading them, and what is
     -- submitted waits for the prompt after them
