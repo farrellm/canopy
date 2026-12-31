@@ -65,7 +65,6 @@ import Canopy.Child.Model (Launch (..), SpawnError (..), Termios (..))
 import Canopy.Child.Paste (Paste (..), afterWrite, noPaste)
 import Canopy.Ffi.Pty qualified as Ffi
 import Control.Concurrent (forkIO, modifyMVar_, threadWaitRead, withMVar)
-import Control.Concurrent.STM (check)
 import Control.Exception (bracket, bracket_, finally, mask, mask_, onException, throwIO, try, uninterruptibleMask_)
 import Data.ByteString qualified as BS
 import Data.Ord (clamp)
@@ -153,12 +152,20 @@ data Wait = Closing | Stopped | Ready
 -- transaction succeeds or the descriptor is ready, the first of these that
 -- holds.
 ready :: Guard -> STM () -> (Fd -> IO (STM (), IO ())) -> Fd -> IO Wait
-ready g stop register fd =
-  bracket (register fd) snd $ \(isReady, _) ->
-    atomically $
-      (Closing <$ (readTVar g.closing >>= \c -> unless c retry))
-        `orElse` (Stopped <$ stop)
-        `orElse` (Ready <$ isReady)
+ready g stop register fd = bracket (register fd) snd (waitFor g stop . fst)
+
+-- | Wait until 'close' has begun, or the first or the second transaction
+-- succeeds, the first of these that holds.
+waitFor :: Guard -> STM () -> STM () -> IO Wait
+waitFor g stop isReady =
+  atomically $
+    (Closing <$ (readTVar g.closing >>= \c -> unless c retry))
+      `orElse` (Stopped <$ stop)
+      `orElse` (Ready <$ isReady)
+
+-- | Whether the transaction succeeds now.
+holds :: STM () -> IO Bool
+holds t = atomically ((True <$ t) `orElse` pure False)
 
 -- | What a use of a closed 'Pty' throws: @EBADF@.
 closed :: String -> IOException
@@ -356,7 +363,7 @@ writeUnechoed p stop bytes = usingOpen "writeUnechoed" p.fds (go firstWait bytes
         Left e
           | e == eAGAIN -> pause p.fds stop delay >>= bool pass (go (min 32_000 (delay * 2)) bs)
           | otherwise -> throwIO (errnoToIOError "Canopy.Child.Pty.writeUnechoed" e Nothing Nothing)
-    goOn bs = atomically ((True <$ stop) `orElse` pure False) >>= bool (go firstWait bs) pass
+    goOn bs = holds stop >>= bool (go firstWait bs) pass
     say b = atomicModifyIORef' p.unechoed (\(Unechoed n _) -> (Unechoed (n + 1) b, ()))
     firstWait = 500
 
@@ -366,28 +373,19 @@ writeUnechoed p stop bytes = usingOpen "writeUnechoed" p.fds (go firstWait bytes
 pause :: Guard -> STM () -> Int -> IO Bool
 pause g stop us = do
   over <- registerDelay us
-  r <-
-    atomically $
-      (Closing <$ (readTVar g.closing >>= check))
-        `orElse` (Stopped <$ stop)
-        `orElse` (Ready <$ (readTVar over >>= check))
-  case r of
+  waitFor g stop (readTVar over >>= \o -> unless o retry) >>= \case
     Closing -> throwIO (closed "writeUnechoed")
     Stopped -> pure False
     Ready -> pure True
 
--- | The settings an unechoed write makes of the ones before it.
-unechoing :: TerminalAttributes -> TerminalAttributes
-unechoing before = before `withoutMode` EnableEcho
-
--- | The settings now, with the echo as it was before an unechoed write, or
--- 'Nothing' if they are not as the write makes them: the child's own.
-echoingAgain :: TerminalAttributes -> TerminalAttributes -> Maybe TerminalAttributes
+-- | The settings now, with the echo as it was before an unechoed write,
+-- unless they are not as the write makes them: the child's own.
+echoingAgain :: TerminalAttributes -> TerminalAttributes -> TerminalAttributes
 echoingAgain before now
-  | all (\m -> terminalMode m now == terminalMode m (unechoing before)) watched =
-      Just (if terminalMode EnableEcho before then now `withMode` EnableEcho else now)
-  | otherwise = Nothing
+  | terminalMode EnableEcho before && all (\m -> terminalMode m now == terminalMode m unechoed) watched = now `withMode` EnableEcho
+  | otherwise = now
   where
+    unechoed = before `withoutMode` EnableEcho
     -- What a child that takes its terminal over changes.
     watched = [ProcessInput, KeyboardInterrupts, EnableEcho, EchoLF]
 
@@ -424,9 +422,7 @@ termios p = do
       if n /= n'
         then settled
         else
-          pure $! case before of
-            Nothing -> now
-            Just b -> fromMaybe now (echoingAgain b now)
+          pure $! maybe now (`echoingAgain` now) before
 
 -- | The terminal's foreground process group, read from the master
 -- (@tcgetpgrp@; on Linux a master reports its slave's), if it has one: a
@@ -465,7 +461,7 @@ writeFd name g fd stop bytes = (\left -> BS.length bytes - left) <$> usingOpen n
               let rest = BS.drop (fromIntegral n) bs
               if BS.null rest
                 then pure 0
-                else atomically ((True <$ stop) `orElse` pure False) >>= bool (loop rest) (pure (BS.length rest))
+                else holds stop >>= bool (loop rest) (pure (BS.length rest))
             Left e
               | errnoIs eAGAIN e ->
                   ready g stop threadWaitWriteSTM fd >>= \case

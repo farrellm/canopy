@@ -18,7 +18,7 @@ import Canopy.Child.Model (ChildEvent (..), ChildFailure (..), ChildId, SpawnErr
 import Canopy.Profile (Profile (..))
 import Canopy.Session.Block (Block (..), BlockId, BlockStatus, Piece)
 import Canopy.Session.Block qualified as Block
-import Canopy.Session.Echo (EchoPolicy (..), Ending (..), Expected (..), Heard (..))
+import Canopy.Session.Echo (EchoPolicy (CookedChild), Heard (..))
 import Canopy.Session.Echo qualified as Echo
 import Canopy.Session.Frame (Slice (..), cut)
 import Canopy.Session.Frame qualified as Frame
@@ -149,7 +149,7 @@ feedNext :: ChildId -> Model -> (Model, [Command])
 feedNext c m
   | BS.null m.unfed = (m, [])
   | otherwise =
-      let stop = guard (awaitsEcho m) >> Echo.stopAt m.expected m.unfed
+      let stop = guard (awaitsEcho m) >> Echo.stopAt m.expected (BS.take Frame.sliceLimit m.unfed)
           (now, left, scan') = cut m.scan (maybe id BS.take stop m.unfed)
        in ( m
               & #unfed %~ BS.drop (BS.length now.bytes)
@@ -205,7 +205,7 @@ echoRead r m
 
 -- | The text of these rows.
 plainly :: Seq Piece -> Text
-plainly ps = Block.plainText (Block.content (Block.newBlock "") {pieces = ps})
+plainly = Block.plainText . Block.joined
 
 -- | The child has echoed the next line of what it was sent, and what it writes
 -- from here on is that line's output, as a mark of the output's start would
@@ -223,9 +223,7 @@ echoEnded m = case m.child of
   where
     (line, rest) = Echo.ended m.expected
     m' = m & #expected .~ rest & #marks %~ Frame.wentOn
-    goesOn sub focus m'' =
-      let (sub', m3) = echoed sub m''
-       in (m3 & #child .~ Busy (sub' & #progress .~ Echoed & #promptSeen .~ False) focus, [starts])
+    goesOn sub focus m'' = (goneOn Echoed sub focus m'', [starts])
     -- A line feed alone leaves the cursor in its column, and a carriage return
     -- may follow: output starts at the row's start all the same (regression 182).
     starts = if Echo.bySequence m.expected then MoveWatermark else MoveWatermarkToRow
@@ -528,7 +526,7 @@ continuationPrompt c at m = case m.child of
     -- may be output (regression 172).
     | inPrimary && sub.promptSeen -> (m, [])
     | inPrimary || (at == NotBelow && sub.progress == Sent && sub.endedBy /= AnyPrompt) -> (m, [MoveWatermark])
-    | sub.unread > 1 -> let (sub', m') = echoed sub m in (m' & #child .~ Busy (sub' & #unread %~ lineRead & #progress .~ Sent) focus & #expected %~ Echo.atPrompt (lineRead sub.unread), [MoveWatermark])
+    | sub.unread > 1 -> let (sub', m') = uncurry lineAnswered (echoed sub m) in (m' & #child .~ Busy (sub' & #progress .~ Sent) focus, [MoveWatermark])
     | otherwise -> uncurry asks (echoed sub m)
   -- A later line of an input of several, which was taken to have ended at
   -- the prompt after an earlier one. The lines after it are still counted, so
@@ -545,7 +543,14 @@ continuationPrompt c at m = case m.child of
     -- It follows a line, and is no part of a primary prompt.
     continues = not inPrimary && at /= NotBelow
     inPrimary = Frame.withinPrompt m.marks
-    asks sub m' = second (MoveWatermark :) (nextQueued c (Continuing (sub & #unread %~ lineRead)) (m' & #expected %~ Echo.atPrompt (lineRead sub.unread)))
+    asks sub m' = let (sub', m'') = lineAnswered sub m' in second (MoveWatermark :) (nextQueued c (Continuing sub') m'')
+
+-- | A prompt for more says that the child has read one more line of the
+-- submission: the echo to come is that of the next.
+lineAnswered :: Submission -> Model -> (Submission, Model)
+lineAnswered sub m = (sub & #unread .~ left, m & #expected %~ Echo.atPrompt left)
+  where
+    left = lineRead sub.unread
 
 -- | The child's output starts: it runs something. One taken to be at a prompt
 -- is not: an input of several lines gets a prompt after each, and a later line
@@ -564,9 +569,13 @@ outputStarted c line m = case m.child of
   Exited _ -> (m, [])
   where
     unasked (sub, m') = runs sub TypeAhead m'
-    runs sub focus m' =
-      let (sub', m'') = echoed sub m'
-       in (m'' & #child .~ Busy (sub' & #progress .~ Running & #promptSeen .~ False) focus, [MoveWatermark])
+    runs sub focus m' = (goneOn Running sub focus m', [MoveWatermark])
+
+-- | The child has read the submission's input, and is this far on with it.
+goneOn :: Progress -> Submission -> InputFocus -> Model -> Model
+goneOn to sub focus m = m' & #child .~ Busy (sub' & #progress .~ to & #promptSeen .~ False) focus
+  where
+    (sub', m') = echoed sub m
 
 -- | What the child has written of a submission so far was the echo of its
 -- input, and is dropped from its block. The child has read that, so a prompt
@@ -641,7 +650,7 @@ scrolled p m = case m.child of
   -- at the next mark (regression 148).
   Ready q
     -- Its echo, perhaps, is held back as an input's is (regression 184).
-    | awaitsEcho m && not q.settled && not (outgrown (q.scrolledSince Seq.|> p)) ->
+    | hidesEcho m && not (outgrown (q.scrolledSince Seq.|> p)) ->
         (m & #child .~ Ready (q & #scrolledSince %~ (Seq.|> p) & #unshownSince %~ (Seq.|> p)), [])
     | not (Seq.null q.unshownSince) -> andThen (scrolled p) (printHeld (m & #expected %~ Echo.muted))
     | q.unreadAtPrompt > 0 && not promptText -> (pastPrompt & #child .~ Ready (q & #scrolledSince %~ (Seq.|> p)), [CommitOutput p])
@@ -735,38 +744,21 @@ sendInput c prompt t shown m
           & #child .~ Busy (sub & #progress .~ Sent & #unread %~ (+ fromIntegral (length typed)) & #endedBy .~ (if T.null (T.strip t) then AnyPrimary else NewPrompt)) TypeAhead,
         [CommitDocs [doc [text "canopy: the child does not read cooked lines, so its echo is looked for instead"]] | isRaw && not m.rawNoticed]
           <> (CommitDocs [shown] : [NotePrompt c | isNothing unfinished])
-          <> map send ways
+          <> map (sendBy (if cooked then SendUnechoed else SendChild) c) ways
       )
   where
     -- Whether the line discipline is to be had not to echo it, as the profile
     -- says of a child that reads cooked lines, unless this one does not now.
     linesNow = maybe True (.canonical) m.termios
-    (cooked, isRaw) = case m.settings.profile.echoes of
-      CookedChild | any onTerminal ways -> (linesNow, not linesNow)
-      CookedChild -> (False, False)
-      NoEcho -> (False, False)
-      ChildEditorEchoes _ -> (False, False)
+    asCooked = typedAtIt && m.settings.profile.echoes == CookedChild
+    cooked = asCooked && linesNow
+    isRaw = asCooked && not linesNow
+    typedAtIt = any onTerminal ways
     onTerminal = \case
       Typed _ -> True
       Pasted _ -> True
       Framed _ -> False
-    send w = case w of
-      Typed bs | cooked -> SendUnechoed c bs
-      Typed _ -> sendBy c w
-      Pasted _ -> sendBy c w
-      Framed _ -> sendBy c w
-    echo = if any onTerminal ways then echoOnTerminal else Echo.noEchoes
-    echoOnTerminal = case m.settings.profile.echoes of
-      NoEcho -> Echo.noEchoes
-      CookedChild
-        -- The end of a line is echoed once the child has read the one before,
-        -- which may still run then (regression 179).
-        | cooked -> Echo.expecting (ByText True) [Expected l "" | l <- typed]
-        | otherwise -> asTyped (ByText False)
-      -- The line discipline echoes every line as it is sent.
-      ChildEditorEchoes Nothing -> asTyped (ByText linesNow)
-      ChildEditorEchoes (Just end) -> asTyped (BySequence end)
-    asTyped how = Echo.expecting how [Expected l l | l <- typed]
+    echo = if typedAtIt then Echo.ofLines m.settings.profile.echoes linesNow typed else Echo.noEchoes
     unfinished = submission prompt
     (sub, m') = case unfinished of
       Nothing -> first (#ahead .~ left) (opened c t m)
@@ -784,10 +776,10 @@ sendInput c prompt t shown m
 longestCooked :: Int
 longestCooked = 4095
 
--- | What sends this to the child.
-sendBy :: ChildId -> Sending -> Command
-sendBy c = \case
-  Typed bs -> SendChild c bs
+-- | What sends this to the child, with what sends it typed bytes.
+sendBy :: (ChildId -> ByteString -> Command) -> ChildId -> Sending -> Command
+sendBy typedBy c = \case
+  Typed bs -> typedBy c bs
   Pasted t -> PasteToChild c t
   Framed t -> SubmitToChild c t
 
@@ -869,7 +861,7 @@ enterInput t shown m
       Starting _ -> queue
       Busy sub focus -> case focus of
         TypeAhead -> queue
-        ToProgram _ -> answers (map (sendBy sub.childId) (fst (sending Bracketed (takesPastes m) False t))) m
+        ToProgram _ -> answers (map (sendBy SendChild sub.childId) (fst (sending Bracketed (takesPastes m) False t))) m
       Exited _ -> (m, [])
   where
     queue = (m & #queued %~ (Seq.|> QueuedInput t shown), [])

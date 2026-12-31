@@ -25,6 +25,7 @@ module Canopy.Session.Echo
     Ending (..),
     noEchoes,
     expecting,
+    ofLines,
     andThen,
     atPrompt,
     muted,
@@ -109,6 +110,25 @@ expecting how ls
   | sum (map (T.length . (.shows)) ls) > 16384 = noEchoes
   | otherwise = noEchoes {lines = ls, ending = how, listening = True}
 
+-- | The echoes of these lines, typed at the terminal of a child that echoes so
+-- and that reads cooked lines there now, or not.
+--
+-- >>> ofLines CookedChild False ["a"] == ofLines (ChildEditorEchoes Nothing) False ["a"]
+-- True
+ofLines :: EchoPolicy -> Bool -> [Text] -> Echoes
+ofLines policy linesNow ls = case policy of
+  NoEcho -> noEchoes
+  CookedChild
+    -- The end of a line is echoed once the child has read the one before,
+    -- which may still run then (regression 179).
+    | linesNow -> expecting (ByText True) [Expected l "" | l <- ls]
+    | otherwise -> asTyped (ByText False)
+  -- The line discipline echoes every line as it is sent.
+  ChildEditorEchoes Nothing -> asTyped (ByText linesNow)
+  ChildEditorEchoes (Just end) -> asTyped (BySequence end)
+  where
+    asTyped how = expecting how [Expected l l | l <- ls]
+
 -- | These after those.
 andThen :: Echoes -> Echoes -> Echoes
 andThen new old = new {lines = old.lines <> new.lines}
@@ -159,9 +179,10 @@ stops e = case e.ending of
   ByText _ -> ["\n", "\ESCE"]
   BySequence s -> [s | not (BS.null s)]
 
--- | The child's terminal was fed this.
+-- | The child's terminal was fed this. What is kept of it is a copy, or it
+-- would keep all of what was read with it.
 fed :: ByteString -> Echoes -> Echoes
-fed bs e = e {before = BS.takeEnd longest (BS.takeEnd longest e.before <> BS.takeEnd longest bs)}
+fed bs e = e {before = BS.copy (BS.takeEnd longest (BS.takeEnd longest e.before <> BS.takeEnd longest bs))}
   where
     longest = foldl' max 0 (map BS.length (stops e)) - 1
 
@@ -234,4 +255,4 @@ ended e = case e.lines of
 -- | Whether this, which has scrolled away, is more than the next echo, with
 -- some room for a prompt's text.
 outgrownBy :: Text -> Echoes -> Bool
-outgrownBy t e = T.length (visible t) > 64 + foldl' (\_ l -> T.length (visible l.shows)) 0 (take 1 e.lines)
+outgrownBy t e = T.length (visible t) > 64 + maybe 0 (T.length . visible . (.shows)) (viaNonEmpty head e.lines)

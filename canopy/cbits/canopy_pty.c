@@ -69,6 +69,12 @@ int canopy_pty_set_size(int fd, uint16_t rows, uint16_t cols, uint16_t xpixel, u
   return ioctl(fd, TIOCSWINSZ, &ws) == 0 ? 0 : errno;
 }
 
+/* Open the master's slave, for canopy alone: not as its controlling terminal,
+ * and not for a child started meanwhile. */
+static int open_slave(int fd) {
+  return ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+}
+
 int canopy_pty_interrupt(int fd) {
   struct termios t;
   if (tcgetattr(fd, &t) != 0) {
@@ -84,7 +90,7 @@ int canopy_pty_interrupt(int fd) {
      * Not tcsetattr's TCSAFLUSH on the master, which waits for a child that
      * is blocked writing. A flush that fails does not stop the signal. */
     tcflush(fd, TCOFLUSH);
-    int slave = ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    int slave = open_slave(fd);
     if (slave != -1) {
       discarded = tcflush(slave, TCIFLUSH) == 0;
       close(slave);
@@ -157,7 +163,7 @@ long canopy_pty_write_unechoed(int fd, const uint8_t *buf, size_t len) {
   }
   /* Canopy holds the slave open for this call alone, or the terminal would
    * not hang up when the child exits. */
-  int slave = ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+  int slave = open_slave(fd);
   if (slave == -1) {
     return -(long)errno;
   }

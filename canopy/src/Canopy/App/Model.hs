@@ -15,6 +15,7 @@ module Canopy.App.Model
     inputFocus,
     beforeOutput,
     awaitsEcho,
+    hidesEcho,
     AppCommand (..),
 
     -- * The child's lifecycle
@@ -36,7 +37,7 @@ import Canopy.App.Command (Command (SpawnChild))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
 import Canopy.Profile (Profile)
 import Canopy.Session.Block (BlockId, Piece)
-import Canopy.Session.Echo (Echoes, awaited, noEchoes)
+import Canopy.Session.Echo (Echoes, awaited, noEchoes, overdue)
 import Canopy.Session.Frame (Marks, Scan, drawingPrompt, noMarks, scanStart)
 import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
@@ -344,5 +345,18 @@ awaitsEcho m = awaited m.expected && not (drawingPrompt m.marks) && reading
       Busy sub _ -> beforeOutput sub
       Continuing sub -> sub.unread > 0
       Ready p -> p.unreadAtPrompt > 0
+      Starting _ -> False
+      Exited _ -> False
+
+-- | Whether what the child has written is kept from view as what may be an
+-- echo. Not once the child has gone quiet, though one may still come: it may
+-- be a question.
+hidesEcho :: Model -> Bool
+hidesEcho m = awaitsEcho m && not quiet
+  where
+    quiet = case m.child of
+      Ready p -> p.settled
+      Busy _ _ -> overdue m.expected
+      Continuing _ -> overdue m.expected
       Starting _ -> False
       Exited _ -> False

@@ -122,7 +122,7 @@ pty =
         let inputs = ["in" <> show i <> ";\r" | i <- [1 .. 300 :: Int]]
         traverse_ (sendUnechoed cid) inputs
         send cid "\EOT"
-        out <- liftIO $ fix (\go acc -> event q >>= \case Output c bs | c == cid -> go (acc <> bs); Ended c _ | c == cid -> pure acc; _ -> go acc) ""
+        out <- liftIO (BS.concat . fst <$> drainUntilEnd q cid)
         traverse_ interrupt noise
         liftIO $ do
           count "in" out @?= 300
