@@ -27,10 +27,10 @@ import Tendril.Editor
     millis,
     step,
   )
-import Tendril.Editor.View (Theme (..), defaultTheme, inputLines, view)
+import Tendril.Editor.View (Theme (..), defaultTheme, inputLines, view, viewMasked)
 import Tendril.Keymap (Key (..), key, withShift)
 import Tendril.Keymap.Emacs (emacs)
-import Tendril.Render.Doc (Inline (..), Line (..), text)
+import Tendril.Render.Doc (Doc (..), Inline (..), Line (..), text)
 import Tendril.Render.Layout (layout)
 import Tendril.Render.Style (Color (..), Style (..), plain)
 import Tendril.Term.Output (paint)
@@ -49,7 +49,8 @@ tests =
   testGroup
     "Tendril.Widget"
     [ testGroup "goldens" (map golden goldens),
-      testGroup "input" inputCases
+      testGroup "input" inputCases,
+      testGroup "masked" maskedCases
     ]
 
 -- * Goldens
@@ -127,6 +128,25 @@ invalid = defaultPlugins {validate = \_ b -> Invalid (Diag (Just (range (offset 
 -- leave.
 answered :: [EditorInput] -> (Revision -> Answer) -> Ed
 answered is a = let s = drive is in fst (step defaultPlugins (millis 0) (Answer (a s.revision)) s)
+
+-- * A masked input
+
+maskedCases :: [TestTree]
+maskedCases =
+  [ testCase "a star for each character, on its own lines, with the cursor" $
+      masked (drive (typing "ab" <> [c 'j'] <> typing "c" <> [c 'b']))
+        @?= ["> **", "  |*"],
+    testCase "nothing that is made from the text is drawn" $ do
+      let s = driveWith invalid (typing "f(1, 2" <> [key' Enter, c 'a', c ' ', c 'f'])
+      masked s @?= ["> *|*****"]
+      masked (answered (typing "pr") (\r -> Hinted r (Just (Hint "int")))) @?= ["> **|"],
+    testCase "a search shows its match, and the stars while it has none" $ do
+      masked (searched "dr" "an" ["print(answer)"]) @?= ["> print(|answer)", "history search: an"]
+      masked (searched "dr" "zz" []) @?= ["> **|", "failing history search: zz"]
+  ]
+  where
+    masked s = map drawn (viewMasked Clusters defaultTheme s).lines
+    drawn l = mconcat (map (\case Run _ t -> t; Cursor -> "|") l.inlines)
 
 -- * The input's lines
 

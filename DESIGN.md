@@ -1696,7 +1696,9 @@ default), in the styles `highlight` gives it with the selection and the diagnost
 over them; the hint after the input's end; the diagnostic's message or the search's line below; and the
 menu as a popup below the cursor, a page of eight at a time, its details in a column of their own.
 It measures only the prompt and the menu's columns, so it takes the host's width mode; the layout
-does the rest. Canopy, which has to interleave host input with child output, calls `step` and `view`
+does the rest. `viewMasked` is the same for an input that must not be read, a password: a star for each
+character, and nothing made from its text; a history search's match is shown, since it was entered before
+(regression 163). Canopy, which has to interleave host input with child output, calls `step` and `view`
 from its own `update` and view (§6.4, §8.3), and turns each `Request` into a `Command`.
 
 ```haskell

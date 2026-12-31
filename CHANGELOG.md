@@ -56,6 +56,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A running program can be typed to. When it stops in the middle of a row, or turns its echo off, the prompt
     becomes `input> ` or `hidden> `, and what is entered goes to it at once, in no history. `C-x o` switches by hand.
     A password is drawn as stars, and dropped if the program stops asking.
+    `Tendril.Editor.View` draws it (`viewMasked`), and `Tendril.Editor`'s `fresh` drops it.
   - Inputs that wait for the child are dimmed.
   - A child that writes nothing for 100 ms has gone quiet, which ends the waits below without a mark
     (`Canopy.Child`'s `settings` reads its terminal then). `Canopy.App.Host` has an alarm for each purpose.

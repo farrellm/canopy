@@ -19,6 +19,7 @@ module Tendril.Editor.View
   ( Theme (..),
     defaultTheme,
     view,
+    viewMasked,
     submitted,
     inputLines,
   )
@@ -95,19 +96,36 @@ view mode p th s =
       boxes = [menuBox mode th.menu m | Just m <- [s.menu]]
     }
   where
-    body = case s.search of
-      Just se
-        | Just (m, at) <- showing se ->
-            let end = offset (fromOffset at + fromIntegral (T.length se.needle))
-             in inputLines m [] [(range at end, const th.match)] at []
-      _ ->
-        let selected = [(r, const th.selection) | Just r <- [region s.state.selection], r.start /= r.end]
-            problem = [(r, \st -> st {underline = Curly, underlineColor = th.problem}) | Just d <- [s.diagnostic], Just r <- [d.at]]
-            after = [ghost th.hint h | Just h <- [s.hint :: Maybe Hint]]
-         in inputText p s (selected <> problem) after
+    body = fromMaybe (inputText p s (selected <> problem) after) (matchShown th s)
+    selected = [(r, const th.selection) | Just r <- [region s.state.selection], r.start /= r.end]
+    problem = [(r, \st -> st {underline = Curly, underlineColor = th.problem}) | Just d <- [s.diagnostic], Just r <- [d.at]]
+    after = [ghost th.hint h | Just h <- [s.hint :: Maybe Hint]]
     below = case s.search of
       Just se -> [searchLine th.searchLabel se]
       Nothing -> [Line [Run th.diagnostic d.message] | Just d <- [s.diagnostic]]
+
+-- | 'view', for an input that must not be read, such as a password: a star
+-- for each character of it, and nothing that is made from its text (no
+-- highlighting, selection, hint, diagnostic or menu). A history search's
+-- match is shown as it is, since it was entered before. A search with no
+-- match to show leaves the stars in place.
+viewMasked :: WidthMode -> Theme -> EditorState app -> Doc
+viewMasked mode th s =
+  Doc
+    { lines = promptLines mode th.prompt (fromMaybe masked (matchShown th s)) <> [searchLine th.searchLabel se | Just se <- [s.search]],
+      boxes = []
+    }
+  where
+    masked = inputLines (T.map (\c -> if c == '\n' then c else '*') (toText s.state.buffer)) [] [] s.state.cursor []
+
+-- | The match that a history search shows in the input's place, if it has one,
+-- with the text searched for marked in it.
+matchShown :: Theme -> EditorState app -> Maybe [Line]
+matchShown th s = do
+  se <- s.search
+  (m, at) <- showing se
+  let end = offset (fromOffset at + fromIntegral (T.length se.needle))
+  pure (inputLines m [] [(range at end, const th.match)] at [])
 
 -- | The input as it is submitted, and stays on the host: its prompt and
 -- text, highlighted as 'view' draws them, with no cursor, selection, hint,
