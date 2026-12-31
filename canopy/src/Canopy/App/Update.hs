@@ -735,16 +735,15 @@ sendInput c prompt t shown m
       Typed _ -> sendBy c w
       Pasted _ -> sendBy c w
       Framed _ -> sendBy c w
-    echo
-      | not (any onTerminal ways) = Echo.noEchoes
-      | otherwise = case m.settings.profile.echoes of
-          NoEcho -> Echo.noEchoes
-          CookedChild
-            | cooked -> Echo.expecting (ByText False) [Expected l "" | l <- typed]
-            | otherwise -> asTyped (ByText False)
-          -- The line discipline echoes every line as it is sent.
-          ChildEditorEchoes Nothing -> asTyped (ByText linesNow)
-          ChildEditorEchoes (Just end) -> asTyped (BySequence end)
+    echo = if any onTerminal ways then echoOnTerminal else Echo.noEchoes
+    echoOnTerminal = case m.settings.profile.echoes of
+      NoEcho -> Echo.noEchoes
+      CookedChild
+        | cooked -> Echo.expecting (ByText False) [Expected l "" | l <- typed]
+        | otherwise -> asTyped (ByText False)
+      -- The line discipline echoes every line as it is sent.
+      ChildEditorEchoes Nothing -> asTyped (ByText linesNow)
+      ChildEditorEchoes (Just end) -> asTyped (BySequence end)
     asTyped how = Echo.expecting how [Expected l l | l <- typed]
     unfinished = submission prompt
     (sub, m') = case unfinished of
