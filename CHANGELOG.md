@@ -73,6 +73,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - Regression 185: an echo was not found at a prompt for more of an input whose end the child does not mark.
   - Regression 186: what a background job wrote at a prompt whose end the child does not mark was lost when an input
     was sent.
+  - Regression 187: what a program wrote before a question was not printed while it waited for the answer, where it
+    had scrolled away and might have been an echo.
+  - Regression 188: thousands of blank lines from a child that echoes nothing held canopy up for seconds.
 - Submission, queueing and input focus (M3.7, DESIGN.md §6.4, §7.3, §7.5, D54):
   - `Canopy.Session.Submit`: a profile says how an input is sent (`Lines`, `Bracketed`, `Wrapped`,
     `BlankLineTerminated`, `Custom`, `Channel`). The generic one pastes, in brackets, whenever the child's line

@@ -39,6 +39,11 @@ tests =
         let e = atPrompt 1 (muted (text ["a", "b"]))
         heard "b" e @?= Whole
         awaited (atPrompt 0 e) @?= False,
+      -- Each was compared with the echo, along with all those before it.
+      testCase "regression 188: more blank lines than the echo could have are none of it" $ do
+        outgrownBy (T.replicate 10 "\n") (text ["a"]) @?= False
+        outgrownBy (T.replicate 100 "\n") (text ["a"]) @?= True
+        outgrownBy (T.replicate 100 "\n") (text [T.replicate 100 "\n"]) @?= False,
       testCase "nothing is looked for of a very long input" $
         awaited (text [T.replicate 20000 "a"]) @?= False
     ]

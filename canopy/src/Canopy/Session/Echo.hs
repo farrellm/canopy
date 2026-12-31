@@ -253,6 +253,13 @@ ended e = case e.lines of
       BySequence _ -> False
 
 -- | Whether this, which has scrolled away, is more than the next echo, with
--- some room for a prompt's text.
+-- some room for a prompt's text. An echo has no more line breaks than that
+-- either, so blank lines without end are none (regression 188).
+--
+-- >>> let e = expecting (ByText False) [Expected "f x" "f x"]
+-- >>> map (`outgrownBy` e) ["f", T.replicate 100 "1", T.replicate 100 "\n"]
+-- [False,True,True]
 outgrownBy :: Text -> Echoes -> Bool
-outgrownBy t e = T.length (visible t) > 64 + maybe 0 (T.length . visible . (.shows)) (viaNonEmpty head e.lines)
+outgrownBy t e = T.length (visible t) > most || T.count "\n" t > most
+  where
+    most = 64 + maybe 0 (T.length . (.shows)) (viaNonEmpty head e.lines)

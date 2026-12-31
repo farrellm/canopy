@@ -205,6 +205,17 @@ tests =
         (m, drawn') <- play [Write prompt, Expect (Sent "a\r"), Write out] [keys "a" <> [enter]]
         assertBool "what scrolls away" (not (null [() | Printed p <- drawn', "line 1" `BS.isInfixOf` p]))
         map (BS.isPrefixOf "line 1\r\n" . content) (toList (blocks m.store)) @?= [True],
+      testCase "regression 187: rows held back as a possible echo are printed once the child is quiet" $ do
+        (_, drawn) <-
+          playAs
+            generic {echoes = ChildEditorEchoes (Just "\ESC[?1l\ESC>")}
+            [Write prompt, Expect (Sent "a\r"), Write ("Pick one:\r\n" <> BS.concat (replicate 30 "-\r\n") <> "Which? ")]
+            [keys "a" <> [enter], [], []]
+        -- The child's exit would print them too, after the question was last drawn.
+        let asks d = "Which?" `T.isInfixOf` show d
+            untilAsked = reverse (dropWhile (not . asks) (reverse drawn))
+        assertBool "the question is drawn" (any asks drawn)
+        assertBool "what came before it is printed by then" (any ("Pick one:" `BS.isInfixOf`) (printedOf untilAsked)),
       testCase "an echo longer than the screen, or wrapped by the child's editor, is dropped" $ do
         let long = BS.replicate 3000 0x61
             wrapped = BS.intercalate "\r\n" (chunks 80 long)

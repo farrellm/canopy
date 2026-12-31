@@ -2748,7 +2748,7 @@ any mark says that it ran.
 
 Until the end is found, the rows are not drawn, and those that scroll away are held back, for a later line too
 (regression 184); both only until the child
-goes quiet or writes more than the input could be. A program that asks `Name? ` and echoes nothing is seen
+goes quiet (regression 187) or writes more than the input could be, in text or in lines (regression 188). A program that asks `Name? ` and echoes nothing is seen
 after the quiet timer (§6.4).
 
 Where the echo is not found, the block has it, as before M3.8, and nothing else changes. That is so for an

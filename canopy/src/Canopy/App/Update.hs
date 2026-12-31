@@ -283,14 +283,15 @@ watchQuiet m = let n = m.quiets + 1 in (m & #quiets .~ n, [WatchQuiet n])
 -- * a prompt marked where the input was sent, before its echo, was a new one's.
 --
 -- Otherwise it is running something, which may be reading its terminal: what it
--- has written is shown, though it may yet be the start of an echo.
+-- has written is shown, though it may yet be the start of an echo, and what
+-- scrolled away of it is printed (regression 187).
 wentQuiet :: Model -> (Model, [Command])
 wentQuiet m = case m.child of
   Busy sub _ -> case sub.progress of
     Sent
       | sub.promptSeen || sub.redrawn -> andThen settledAt (submissionEnds sub m (m & #marks %~ Frame.endOmitted))
       | sub.endedBy == AnyPrompt -> asksForMore (sub & #endedBy .~ NewPrompt)
-      | otherwise -> (m & #expected %~ Echo.late, [LookAt sub.childId])
+      | otherwise -> second (<> [LookAt sub.childId]) (printHeld (m & #expected %~ Echo.late))
     Echoed -> (m, [LookAt sub.childId])
     Running -> (m, [LookAt sub.childId])
     Finished -> (m, [])
