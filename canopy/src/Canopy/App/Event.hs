@@ -48,6 +48,10 @@ data Event
     -- the rest, in order; and where that left the child's cursor, which is
     -- looked up only if there is a prompt mark, and is otherwise 'Unplaced'.
     Fed ChildId Place [TerminalEvent]
+  | -- | What the child's terminal shows from the watermark to the cursor
+    -- ('Canopy.App.Command.ReadEcho'); 'Nothing' on the alternate
+    -- screen.
+    EchoRead ChildId (Maybe Piece)
   | -- | Whether the child's line editor takes a bracketed paste (mode 2004),
     -- which has changed with the output whose 'Fed' comes next (§7.5).
     PasteMode ChildId Bool

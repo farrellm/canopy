@@ -12,6 +12,7 @@ import Canopy.Child.Model (Termios (..))
 import Canopy.Profile (Profile (..))
 import Canopy.Profile.Builtin (generic)
 import Canopy.Session.Block (Block (..), BlockStatus (..), content)
+import Canopy.Session.Echo (EchoPolicy (..))
 import Canopy.Session.Store (blocks)
 import Data.ByteString qualified as BS
 import Data.Text qualified as T
@@ -182,17 +183,147 @@ tests =
           play
             [Write ps1, Expect (Sent "a\r"), Write ("\r" <> ps1), Write ("a\r\none\r\n" <> ps1), Expect (Sent "b\r")]
             [keys "a" <> [enter] <> keys "b" <> [enter]]
-        stored m @?= [("a", "a\r\none", Just Failed), ("b", "", Nothing)],
+        stored m @?= [("a", "one", Just Failed), ("b", "", Nothing)],
       testCase "a full-screen program's marks do not move the watermark" $ do
         m <- output [outputStart <> "kept\r\n\ESC[?1049h\ESC]133;C\afull\ESC[?1049l" <> ended "0" <> prompt]
         contents m @?= ["kept"],
       testCase "a full-screen program's screen is no block's output" $ do
         (m, _) <- play [Write prompt, Expect (Sent "a\r"), Write (outputStart <> "\ESC[?1049h\r\nfull"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
         contents m @?= [""],
-      -- Until M3.8, such a child's output starts with its echo of the input.
-      testCase "a child that marks only its prompts has its blocks end at the next" $ do
-        m <- output ["a\r\nout\r\n" <> prompt]
-        stored m @?= [("a", "a\r\nout", Just Unknown)],
+      testCase "a child that marks only its prompts has its blocks end at the next, without its echo" $
+        for_ (map (`chunks` ("a\r\nout\r\n" <> prompt)) [1, 2, 3, 100]) $ \ws -> do
+          m <- output ws
+          stored m @?= [("a", "out", Just Unknown)],
+      testCase "output that is no echo is kept, from a child that echoes nothing" $
+        for_ [("out\r\n", "out"), ("a1\r\na\r\n", "a1\r\na"), ("\r\nout\r\n", "\r\nout")] $ \(written, kept) -> do
+          m <- output [written <> prompt]
+          stored m @?= [("a", kept, Just Unknown)],
+      testCase "output that is no echo is shown as it comes" $ do
+        (_, drawn) <- play [Write prompt, Expect (Sent "a\r"), Write "Name? "] [keys "a" <> [enter], [], []]
+        assertBool "a question, once the child is quiet" ("Name?" `T.isInfixOf` show drawn)
+        let out = BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 60 :: Int]] <> "\r\n"
+        (m, drawn') <- play [Write prompt, Expect (Sent "a\r"), Write out] [keys "a" <> [enter]]
+        assertBool "what scrolls away" (not (null [() | Printed p <- drawn', "line 1" `BS.isInfixOf` p]))
+        map (BS.isPrefixOf "line 1\r\n" . content) (toList (blocks m.store)) @?= [True],
+      testCase "an echo longer than the screen, or wrapped by the child's editor, is dropped" $ do
+        let long = BS.replicate 3000 0x61
+            wrapped = BS.intercalate "\r\n" (chunks 80 long)
+        for_ [long, wrapped, BS.intercalate " \b" (chunks 80 long)] $ \echoed -> do
+          (m, drawn) <-
+            play
+              [Write prompt, Expect (Sent (long <> "\r")), Write (echoed <> "\r\nout\r\n" <> prompt)]
+              [pasted (decodeUtf8 long)]
+          contents m @?= ["out"]
+          [p | Printed p <- drawn] @?= ["out"],
+      -- As bash echoes a paste: highlighted, then drawn again without that.
+      testCase "an echo that the child's editor draws twice is dropped" $ do
+        (m, _) <-
+          play
+            [ Change raw,
+              Write ("\ESC[?2004h" <> prompt),
+              Expect (Sent "\ESC[200~x a\ny b\ESC[201~\r"),
+              Write "\ESC[7mx a\ESC[27m\r\n\r\ESC[7my b\ESC[27m\ESC[A\r\ESC[6Cx a\r\n\ry b\r\n\ESC[?2004l\rout\r\n",
+              Write prompt
+            ]
+            [pasted "x a\ny b"]
+        stored m @?= [("x a\ny b", "out", Just Unknown)],
+      -- The bytes of bash 5.3: it draws its prompt again among them.
+      testCase "regression 177: a paste that ends in a blank line, which the child's editor draws twice, runs once" $ do
+        let again = "\ESC[7ma\ESC[27m\r\n\r\ESC[7mb\ESC[27m\r\n\r\ESC[A\ESC[A" <> prompt <> "a\r\n\rb\r\n\r\ESC[A\r\n\ESC[?2004l\r"
+        for_ [("", ""), (outputStart, ended "0")] $ \(c, d) -> do
+          (m, _) <-
+            play
+              [Change raw, Write ("\ESC[?2004h" <> d <> prompt), Expect (Sent "\ESC[200~a\nb\n\ESC[201~\r"), Write (again <> c <> "one\r\n"), Write ("two\r\n" <> d <> "\ESC[?2004h" <> prompt), Expect (Sent "\ESC[200~c\ESC[201~\r")]
+              [pasted "a\nb\n" <> keys "c" <> [enter]]
+          map (\(i, _, _) -> i) (stored m) @?= ["a\nb\n", "c"]
+          assertBool "all of its output" (all ("one\r\ntwo" `BS.isSuffixOf`) (take 1 (contents m))),
+      testCase "regression 178: lines that write nothing print nothing" $ do
+        let py = "\ESC]133;A\apy> \ESC]133;B\a"
+        (_, drawn) <-
+          play
+            [Change cooked, Write py, Expect (Sent "1\r\rx\r2\r"), Write "1\r\n\r\nx\r\n2\r\n", Write ("1\r\n" <> py <> py <> py <> "2\r\n" <> py)]
+            [pasted "1\n\nx\n2"]
+        [p | Printed p <- drawn] @?= ["1", "2"],
+      testCase "lines that the line discipline echoes at once are dropped, each from its place" $ do
+        (m, _) <-
+          play
+            [Change cooked, Write prompt, Expect (Sent "a\rb\r"), Write ("a\r\nb\r\none\r\n" <> prompt <> "two\r\n" <> prompt)]
+            [pasted "a\nb"]
+        contents m @?= ["one", "two"],
+      testCase "regression 175: a prompt drawn again sends nothing queued, from a child that marks only its prompts" $
+        for_ ["a", ""] $ \input -> do
+          let echoed = input <> "\r\n"
+          (m, _) <-
+            play
+              [ Write prompt,
+                Expect (Sent (input <> "\r")),
+                Write ("\r" <> prompt),
+                Write ("\r" <> prompt <> echoed <> "one\r\n" <> prompt),
+                Expect (Sent "b\r"),
+                Write ("b\r\ntwo\r\n" <> prompt)
+              ]
+              [keys (decodeUtf8 input) <> [enter] <> keys "b" <> [enter]]
+          contents m @?= ["one", "two"],
+      testCase "a new prompt where the input was sent ends it once the child is quiet, if there was no echo" $ do
+        (m, _) <-
+          play
+            [Write prompt, Expect (Sent "a\r"), Write ("\r" <> prompt), Expect (Sent "b\r")]
+            [keys "a" <> [enter] <> keys "b" <> [enter], [], []]
+        m.queued @?= mempty,
+      -- Its row is above the input's, and nothing was erased (DESIGN.md §7.3).
+      testCase "a prompt that the program moved up is a new one after the echo" $ do
+        (m, _) <-
+          play
+            [Write ("\r\n\r\n" <> prompt), Expect (Sent "a\r"), Write ("a\r\n\ESC[H" <> prompt), Expect (Sent "b\r")]
+            [keys "a" <> [enter] <> keys "b" <> [enter]]
+        m.queued @?= mempty,
+      -- The bytes ghci 9.12.4 writes, whose prompt's end is marked before its
+      -- text, so that only the sequence says where the echo ends.
+      testCase "an echo ends at what the child's editor ends it with, if the profile knows that" $ do
+        let ghci = "\ESC[?1h\ESC=\ESC]133;A\a\ESC]133;B\aghci> "
+            done = "\ESCE\ESC[?1l\ESC>"
+            script n =
+              [Write ghci, Expect (Sent "1 + 1\r")]
+                <> map Write (chunks n ("1 + 1" <> done <> "2\r\n" <> ghci))
+                <> [Expect (Sent "a\rb\r"), Write ("a" <> done <> "1\r\n" <> ghci <> "b" <> done <> "2\r\n" <> ghci)]
+        for_ [1, 7, 1000] $ \n -> do
+          (m, _) <- playAs generic {echoes = ChildEditorEchoes (Just "\ESC[?1l\ESC>")} (script n) [keys "1 + 1" <> [enter] <> pasted "a\nb"]
+          stored m @?= [("1 + 1", "2", Just Unknown), ("a\nb", "1", Just Unknown), ("b", "2", Just Unknown)],
+      testCase "a child that reads cooked lines is sent them unechoed" $ do
+        (m, _) <-
+          playAs
+            generic {echoes = CookedChild}
+            [ Change cooked,
+              Write prompt,
+              Expect (SentUnechoed "a\r"),
+              Write ("\r\none\r\n" <> prompt),
+              Expect (SentUnechoed "b\r"),
+              -- Its output is the input, and is no echo.
+              Write ("\r\nb\r\n" <> prompt)
+            ]
+            [keys "a" <> [enter] <> keys "b" <> [enter]]
+        contents m @?= ["one", "b"],
+      testCase "one that turns out to read keys is told of once, and its echo is looked for" $ do
+        (m, drawn) <-
+          playAs
+            generic {echoes = CookedChild}
+            [Change raw, Write prompt, Expect (Sent "a\r"), Write ("a\r\none\r\n" <> prompt), Expect (Sent "b\r"), Write ("b\r\ntwo\r\n" <> prompt)]
+            [keys "a" <> [enter] <> keys "b" <> [enter]]
+        contents m @?= ["one", "two"]
+        length [() | c@(Committed _) <- drawn, "does not read cooked lines" `T.isInfixOf` show c] @?= 1,
+      testCase "a line too long for a child that reads cooked lines is refused, and the next is sent" $ do
+        let cookedAs = playAs generic {echoes = CookedChild}
+            longest = T.replicate 4095 "x"
+        (_, drawn) <- cookedAs [Change cooked, Write prompt, Expect (SentUnechoed "b\r")] [pasted (longest <> "x") <> keys "b" <> [enter]]
+        length [() | c@(Committed _) <- drawn, "not sent" `T.isInfixOf` show c] @?= 1
+        (_, drawn') <- cookedAs [Change cooked, Write prompt, Expect (SentUnechoed (encodeUtf8 longest <> "\r"))] [pasted longest]
+        length [() | c@(Committed _) <- drawn', "not sent" `T.isInfixOf` show c] @?= 0
+        -- One that waited is refused when its turn comes.
+        (m, _) <-
+          cookedAs
+            [Change cooked, Write prompt, Expect (SentUnechoed "a\r"), Write ("\r\n" <> prompt), Expect (SentUnechoed "b\r")]
+            [keys "a" <> [enter] <> pasted (longest <> "x") <> keys "b" <> [enter]]
+        m.queued @?= mempty,
       testCase "regression 122: a prompt of two lines is one prompt" $ do
         let two = "\ESC]133;A;redraw=last\a\ESC]133;P;k=i\a~/dir\r\r\n\ESC]133;P;k=s\a$ \ESC]133;B\a"
         (m, _) <- play [Write two, Expect (Sent "a\r"), Write (replied "a" "out" two)] [keys "a" <> [enter]]
@@ -213,7 +344,7 @@ tests =
                 Write (replied "b" "more" prompt)
               ]
               [keys "a" <> [enter] <> keys "# note" <> [enter] <> keys "b" <> [enter]]
-          stored m @?= [("a", "out", Just Succeeded), ("# note", "# note", Just Unknown), ("b", "more", Just Succeeded)],
+          stored m @?= [("a", "out", Just Succeeded), ("# note", "", Just Unknown), ("b", "more", Just Succeeded)],
       testCase "regression 131: a prompt on the alternate screen, left on by a killed program, is a new one" $ do
         (m, _) <-
           play
@@ -285,27 +416,27 @@ tests =
           play
             [Write prompt, Expect (Sent "a\rb\r"), Write ("a\r\none\r\n" <> prompt <> "b\r\ntwo\r\n" <> prompt)]
             [pasted "a\nb"]
-        stored m @?= [("a\nb", "a\r\none", Just Unknown), ("", "b\r\ntwo", Just Unknown)]
+        stored m @?= [("a\nb", "one", Just Unknown), ("b", "two", Just Unknown)]
         -- A shell marks the end of a syntax error, and not its start.
         (m', _) <-
           play
             [Write prompt, Expect (Sent "a\r)\r"), Write (replied "a" "one" prompt <> ")\r\nerror\r\n" <> ended "2" <> prompt)]
             [pasted "a\n)"]
-        stored m' @?= [("a\n)", "one", Just Succeeded), ("", ")\r\nerror", Just Failed)],
+        stored m' @?= [("a\n)", "one", Just Succeeded), (")", "error", Just Failed)],
       -- Its rows scrolled away before the prompt that says it ran.
       testCase "regression 148: a later line's block has the start of long output" $ do
         let out = BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 60 :: Int]]
             first' = "a\r\none\r\n" <> prompt <> "b\r\n" <> out <> "\r\n"
         for_ [[Write (first' <> prompt)], [Write first', Exit (Process.Exited ExitSuccess)]] $ \ends -> do
           (m, drawn) <- play ([Write prompt, Expect (Sent "a\rb\r")] <> ends) [pasted "a\nb"]
-          contents m @?= ["a\r\none", "b\r\n" <> out]
-          BS.intercalate "\r\n" [p | Printed p <- drawn] @?= "a\r\none\r\nb\r\n" <> out,
+          contents m @?= ["one", out]
+          BS.intercalate "\r\n" [p | Printed p <- drawn] @?= "one\r\n" <> out,
       testCase "regression 129: a later line that the child exits in has its output, from a child that marks only its prompts" $ do
         (m, _) <-
           play
             [Write prompt, Expect (Sent "a\rexit\r"), Write ("a\r\none\r\n" <> prompt <> "exit\r\nbye\r\n"), Exit (Process.Exited ExitSuccess)]
             [pasted "a\nexit"]
-        stored m @?= [("a\nexit", "a\r\none", Just Unknown), ("", "exit\r\nbye", Just Unknown)],
+        stored m @?= [("a\nexit", "one", Just Unknown), ("exit", "bye", Just Unknown)],
       testCase "regression 157: an input queued behind one of several lines has its own output and status" $ do
         (m, _) <-
           play
@@ -317,7 +448,7 @@ tests =
               Write (replied "later" "three" prompt)
             ]
             [pasted "a\nb" <> keys "later" <> [enter]]
-        stored m @?= [("a\nb", "one", Just Succeeded), ("", "two", Just Failed), ("later", "three", Just Succeeded)],
+        stored m @?= [("a\nb", "one", Just Succeeded), ("b", "two", Just Failed), ("later", "three", Just Succeeded)],
       -- As zsh does, which asks whether to list its completions.
       testCase "regression 160: an input queued after a C-d that is answered with no mark goes out once the child is quiet" $ do
         let more = "\ESC]133;A;k=s\a> \ESC]133;B\a"
@@ -416,6 +547,8 @@ tests =
     -- run out before the child exits, which ends the loop.
     session replies =
       Write prompt : concat [Expect (Sent (input <> "\r")) : map Write ws | (input, ws) <- zip ["a", "b", "c"] replies]
+    -- A terminal whose child has its own line editor.
+    raw = cooked {canonical = False, echo = False}
     floodLines = BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 40000 :: Int]]
     flood = floodLines <> "\r\n"
 
@@ -423,3 +556,7 @@ tests =
 -- with, and what was drawn.
 play :: [Step] -> [[Event]] -> IO (Model, [Drawn])
 play = playWith testSettings testSize
+
+-- | 'play', driving the child by this profile.
+playAs :: Profile -> [Step] -> [[Event]] -> IO (Model, [Drawn])
+playAs p = playWith testSettings {profile = p} testSize

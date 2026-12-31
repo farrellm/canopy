@@ -103,34 +103,68 @@ pty =
         liftIO $ do
           end @?= Just (Exited (ExitFailure 7))
           assertBool "the flood's last line" ("line 20000\r\n" `BS.isInfixOf` BS.concat outs),
-    -- Whether the text is echoed is M3.8's check (DESIGN.md §14.2): under
-    -- load the restore has come before the line discipline read the text,
-    -- which it then echoed. What follows it is always echoed.
     testCase "unechoed text reaches the child, and the echo is put back after" $
       withChildren 64 $ \q -> do
         cid <- spawnOk (child "cat" [])
         sendUnechoed cid "quiet\n"
         send cid "loud\n"
         outs <- liftIO (outputWhile q cid (\o -> count "loud\r\n" o < 2 || count "quiet\r\n" o < 1))
-        liftIO $ count "loud\r\n" (BS.concat outs) @?= 2,
+        liftIO $ do
+          count "loud\r\n" (BS.concat outs) @?= 2
+          count "quiet\r\n" (BS.concat outs) @?= 1,
+    -- Regression 176 (DESIGN.md §7.4): the echo was put back before the line
+    -- discipline had taken the text, one time in five on a busy machine. Its
+    -- workers are kept busy here by other children's output.
+    testCase "regression 176: unechoed text is not echoed on a busy machine" $
+      withChildren 64 $ \q -> do
+        noise <- replicateM 4 (spawnOk (child "sh" ["-c", "exec timeout 20 yes"]))
+        cid <- spawnOk (child "cat" [])
+        let inputs = ["in" <> show i <> ";\r" | i <- [1 .. 300 :: Int]]
+        traverse_ (sendUnechoed cid) inputs
+        send cid "\EOT"
+        out <- liftIO $ fix (\go acc -> event q >>= \case Output c bs | c == cid -> go (acc <> bs); Ended c _ | c == cid -> pure acc; _ -> go acc) ""
+        traverse_ interrupt noise
+        liftIO $ do
+          count "in" out @?= 300
+          count "\r\n" out @?= 600,
+    testCase "the lines of an unechoed text are unechoed, each sent once the child has read the last" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "while read x; do sleep 0.02; echo \"got:$x\"; done"])
+        sendUnechoed cid "a1\ra2\r\ra3\r"
+        out <- liftIO (outputUntil q cid "got:a3\r\n")
+        liftIO $ count "a" out @?= 3,
+    -- Its settings are not touched, and it gets all the bytes.
+    testCase "unechoed text is only written to a child that reads keys" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "stty raw -echo; echo up; head -c 5 | od -An -tx1; echo over"])
+        _ <- liftIO (outputUntil q cid "up")
+        sendUnechoed cid "a\rb\rc"
+        out <- liftIO (outputUntil q cid "over")
+        liftIO $ assertBool (show out) ("61 0d 62 0d 63" `BS.isInfixOf` out),
+    -- DESIGN.md §7.4: why a longer line is refused.
+    testCase "the line discipline cuts a line over 4095 bytes" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "head -n 1 | wc -c; head -n 1 | wc -c; echo over"])
+        for_ [4095, 5000] $ \n -> sendUnechoed cid (BS.replicate n 0x78 <> "\r")
+        out <- liftIO (outputUntil q cid "over")
+        liftIO $ filter (not . BS.null) (BS.split 0x0A (BS.filter (/= 0x0D) out)) @?= ["4096", "4096", "over"],
     -- Regression 97 (DESIGN.md §14.2): the restore put ECHO back though the
-    -- child had cleared it during the write. The write is larger than the
-    -- terminal holds, so it waits until the child, having read the first
-    -- line, has changed its settings and drains the rest.
+    -- child had cleared it during the write. The lines after the first are
+    -- sent once the child, having read that, has changed its settings.
     testCase "regression 97: settings the child changes during an unechoed write stay" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk (child "sh" ["-c", "read x; stty -echo -isig; head -n 1000 >/dev/null; sleep 0.2; if stty -a | grep -qw -- -echo; then echo QUIET; else echo LOUD; fi"])
-        sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
+        cid <- spawnOk (child "sh" ["-c", "read x; stty -echo -isig; head -n 50 >/dev/null; sleep 0.2; if stty -a | grep -qw -- -echo; then echo QUIET; else echo LOUD; fi"])
+        sendUnechoed cid ("go\n" <> BS.concat (replicate 50 (BS.replicate 99 0x78 <> "\n")))
         out <- liftIO (BS.concat <$> outputWhile q cid (\o -> not ("QUIET" `BS.isInfixOf` o || "LOUD" `BS.isInfixOf` o)))
         liftIO $ assertBool (show (BS.takeEnd 40 out)) ("QUIET" `BS.isInfixOf` out),
     -- Regression 98 (DESIGN.md §6.3): the reader reported the settings an
     -- unechoed write makes as the child's, so a submission looked like a
-    -- password prompt until the child's next output. The write is larger than
-    -- the terminal holds, and its first newline is echoed while it waits.
+    -- password prompt until the child's next output. The child writes while
+    -- the lines are sent.
     testCase "regression 98: an unechoed write's own settings are not reported as the child's" $
       withChildren 64 $ \q -> do
-        cid <- spawnOk (child "sh" ["-c", "read x; echo busy; sleep 0.3; head -n 1000 >/dev/null; echo over"])
-        sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
+        cid <- spawnOk (child "sh" ["-c", "read x; echo busy; sleep 0.3; head -n 50 >/dev/null; echo over"])
+        sendUnechoed cid ("go\n" <> BS.concat (replicate 50 (BS.replicate 99 0x78 <> "\n")))
         es <- liftIO (eventsUntilEnd q)
         liftIO $ [(t.echo, t.echoNewline) | TermiosChanged _ t <- es] @?= [(True, False)],
     -- Regression 171 (DESIGN.md §6.3): they came after it, so an input queued for

@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -113,6 +114,82 @@ long canopy_pty_read(int fd, uint8_t *buf, size_t len) {
       return -(long)errno;
     }
   }
+}
+
+/* Wait until the line discipline has taken what was written to the master,
+ * which a worker of the kernel's hands it after the write returns. A poll of
+ * the slave does that, if it finds nothing for the child to read. 1 if there
+ * is something, when what the line discipline has taken is not known; 0 if
+ * not; -1 with errno. */
+static int unread_after_flush(int slave) {
+  struct pollfd p = {.fd = slave, .events = POLLIN};
+  int n;
+  do {
+    n = poll(&p, 1, 0);
+  } while (n == -1 && errno == EINTR);
+  return n == -1 ? -1 : (p.revents & POLLIN) != 0;
+}
+
+/* Write as much as there is room for: the count, and the errno in *err if it
+ * is short. */
+static size_t write_some(int fd, const uint8_t *buf, size_t len, int *err) {
+  size_t done = 0;
+  while (done < len) {
+    ssize_t n = write(fd, buf + done, len - done);
+    if (n > 0) {
+      done += (size_t)n;
+    } else if (n == 0 || errno != EINTR) {
+      *err = n == 0 ? EAGAIN : errno;
+      break;
+    }
+  }
+  return done;
+}
+
+long canopy_pty_write_unechoed(int fd, const uint8_t *buf, size_t len) {
+  const tcflag_t watched = ICANON | ISIG | ECHO | ECHONL;
+  struct termios t;
+  if (tcgetattr(fd, &t) != 0) {
+    return -(long)errno;
+  }
+  if (len == 0 || !(t.c_lflag & ICANON) || !(t.c_lflag & ECHO)) {
+    return 0;
+  }
+  /* Canopy holds the slave open for this call alone, or the terminal would
+   * not hang up when the child exits. */
+  int slave = ioctl(fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if (slave == -1) {
+    return -(long)errno;
+  }
+  int err = 0;
+  size_t done = 0;
+  size_t text = buf[len - 1] == '\r' || buf[len - 1] == '\n' ? len - 1 : len;
+  int unread = unread_after_flush(slave);
+  if (unread != 0) {
+    err = unread == 1 ? EAGAIN : errno;
+    goto out;
+  }
+  if (text > 0) {
+    tcflag_t before = t.c_lflag;
+    t.c_lflag &= ~(tcflag_t)ECHO;
+    if (tcsetattr(fd, TCSANOW, &t) != 0) {
+      err = errno;
+      goto out;
+    }
+    done = write_some(fd, buf, text, &err);
+    unread_after_flush(slave);
+    struct termios now;
+    if (tcgetattr(fd, &now) == 0 && (now.c_lflag & watched) == (before & watched & ~(tcflag_t)ECHO)) {
+      now.c_lflag |= ECHO;
+      tcsetattr(fd, TCSANOW, &now);
+    }
+  }
+  if (done == text && text < len) {
+    done += write_some(fd, buf + text, 1, &err);
+  }
+out:
+  close(slave);
+  return done > 0 ? (long)done : -(long)err;
 }
 
 /* Open the master, unlocked, sized, with IUTF8 set (canopy sends UTF-8, and

@@ -6,6 +6,7 @@ module Canopy.Profile.Builtin.Generic
 where
 
 import Canopy.Profile (Profile (..), ProfileName (..))
+import Canopy.Session.Echo (EchoPolicy (..))
 import Canopy.Session.Submit (SubmitStyle (..))
 
 -- | Any program. Nothing selects it: it is used when no other profile is.
@@ -17,5 +18,6 @@ generic =
       command = Nothing,
       launch = id,
       submit = Bracketed,
+      echoes = ChildEditorEchoes Nothing,
       recognise = Nothing
     }

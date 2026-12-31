@@ -48,6 +48,18 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- Echo suppression (M3.8, DESIGN.md §7.3, §7.4, §14.2, D55):
+  - `Canopy.Session.Echo`: a REPL that marks only its prompts, as ghci does, no longer has its echo of each input
+    in the input's output, on the screen or in its block. The echo is found by its text on the child's terminal, or
+    by what the profile says that the child's line editor ends an input with.
+  - A profile says how its child echoes (`NoEcho`, `CookedChild`, `ChildEditorEchoes`). One that reads cooked lines
+    is sent them unechoed, and a line too long for it is refused with a notice.
+  - A later line of an input of several has the line as its block's input.
+  - Regression 175: a prompt drawn again before the child had read the input, by one that marks only its prompts
+    or after a blank input, ended the input and sent the next queued one early.
+  - Regression 176: on a busy machine an unechoed text was echoed, one time in five.
+  - Regression 177: a paste that ends in a blank line, which bash draws twice, is one input still.
+  - Regression 178: a line that wrote nothing, sent among others, printed a blank one.
 - Submission, queueing and input focus (M3.7, DESIGN.md §6.4, §7.3, §7.5, D54):
   - `Canopy.Session.Submit`: a profile says how an input is sent (`Lines`, `Bracketed`, `Wrapped`,
     `BlankLineTerminated`, `Custom`, `Channel`). The generic one pastes, in brackets, whenever the child's line

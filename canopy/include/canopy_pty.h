@@ -61,4 +61,20 @@ int canopy_pty_interrupt(int fd);
  * nonblocking master's EAGAIN is the common case (DESIGN.md §12.3). */
 long canopy_pty_read(int fd, uint8_t *buf, size_t len);
 
+/* Type one line at a cooked child, its text unechoed: len bytes, of which the
+ * last may be the line's end and no other is. ECHO is cleared, the text
+ * written, and ECHO set again once the line discipline has taken the text,
+ * and before the line's end is written. So the text is not echoed and its end
+ * is, and the child, which reads nothing before that end, never reads with the
+ * echo off (DESIGN.md §7.4). ECHO is not set again if ICANON, ISIG, ECHO or
+ * ECHONL has changed meanwhile: the settings are then the child's.
+ *
+ * The count written, which may be short; 0, with nothing written, if the
+ * terminal does not echo lines (ICANON or ECHO is off), so that the bytes are
+ * to be written as they are; or minus the errno. EAGAIN, with nothing written,
+ * is that the child has yet to read an earlier line: whether the line
+ * discipline has taken more than that cannot be known. Never waits for the
+ * child. */
+long canopy_pty_write_unechoed(int fd, const uint8_t *buf, size_t len);
+
 #endif

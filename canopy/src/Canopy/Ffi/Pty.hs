@@ -14,6 +14,7 @@ module Canopy.Ffi.Pty
     ReadBuffer,
     newReadBuffer,
     readInto,
+    writeUnechoed,
   )
 where
 
@@ -68,6 +69,12 @@ foreign import capi safe "canopy_pty.h canopy_pty_interrupt"
 -- calls nothing back.
 foreign import capi unsafe "canopy_pty.h canopy_pty_read"
   c_read :: CInt -> Ptr Word8 -> CSize -> IO CLong
+
+-- safe: it calls nothing back and never waits for the child, but does wait for
+-- the kernel's worker that hands the line discipline what was written, which
+-- a busy machine can hold up.
+foreign import capi safe "canopy_pty.h canopy_pty_write_unechoed"
+  c_write_unechoed :: CInt -> Ptr Word8 -> CSize -> IO CLong
 
 -- | A child started on a pseudo-terminal: the master, the child, and the
 -- side channel's write end if one was asked for.
@@ -172,6 +179,16 @@ readInto (ReadBuffer n fp) (Fd fd) = withForeignPtr fp $ \buf -> do
   if r < 0
     then pure (Left (Errno (fromIntegral (negate r))))
     else Right <$> BS.packCStringLen (castPtr buf, fromIntegral r)
+
+-- | Type one line, with its end if it has one, at the child whose terminal's
+-- master this is, its text unechoed and its end echoed: how many of its bytes
+-- were written. None, if the terminal echoes no lines, so that there is
+-- nothing to keep from being echoed. The errno when that fails: @EAGAIN@ while
+-- the child has an earlier line to read. Never waits for the child.
+writeUnechoed :: Fd -> ByteString -> IO (Either Errno Int)
+writeUnechoed (Fd fd) line = BS.useAsCStringLen line $ \(buf, n) -> do
+  r <- c_write_unechoed fd (castPtr buf) (fromIntegral n)
+  pure (if r < 0 then Left (Errno (fromIntegral (negate r))) else Right (fromIntegral r))
 
 -- | The errno a shim function returned, unless it is 0.
 toErrno :: CInt -> Maybe Errno

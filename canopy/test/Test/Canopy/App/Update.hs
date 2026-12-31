@@ -666,7 +666,7 @@ tests =
     -- Each input typed and entered.
     typed = concatMap (\t -> keys t <> [enter])
     -- A submission of one line, of the block with this number.
-    sent b = Submission {childId = c0, block = BlockId b, progress = Sent, unread = 1, ahead = 0, promptSeen = False, endedBy = NewPrompt, unshown = mempty, chosen = Nothing}
+    sent b = Submission {childId = c0, block = BlockId b, progress = Sent, unread = 1, ahead = 0, promptSeen = False, redrawn = False, endedBy = NewPrompt, unshown = mempty, chosen = Nothing}
     inputs m = map (.input) (toList (blocks m.store))
     statuses m = map (.status) (toList (blocks m.store))
 

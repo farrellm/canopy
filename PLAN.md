@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.7). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.8). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -752,13 +752,23 @@ budgets met, or each miss recorded (§13).
 - `NoEcho` for `Channel`; `CookedChild` through `SendUnechoed` (clear `ECHO`, set `ECHONL`, write,
   restore); `ChildEditorEchoes` (bytes sent + end-of-input sequence) (§7.4); runtime fallback with
   a one-time notice.
+  **Done**, in `Canopy.Session.Echo` (D55). `Generic` is `ChildEditorEchoes`, for a cooked child as well. The echo is
+  compared as the terminal's text; a profile that knows its editor's end-of-input sequence gives that instead.
+  `ECHONL` is not needed: the echo is back before a line's end is written.
 - The end of a submission's echo lets the next `A` count as a new prompt, for every child: this
   replaces M3.4's rule where M3.5 kept it, a child that sends only `A` and `B` and an empty line.
+  **Done** (regression 175). A later line of an input of several gets its block at its echo, named by the line.
 - A `CookedChild` submission with a line over 4095 bytes is refused with a notice; a test shows the
-  line discipline cutting one that is sent anyway (§7.4).
+  line discipline cutting one that is sent anyway (§7.4). **Done.**
 - Resolves §14.2's open check on changing the echo from the master around the write. M3.3 saw
   the restore beat the line discipline under load, so the write must wait until the text is read
   before the echo is put back, or the echo must stay off by another means.
+  **Done** (regression 176): a poll of the slave waits for the line discipline (§14.2).
+- For M3.9: ghci's prompt in §7.2 marks its end before its text, so its profile gives the sequence
+  (`ESC [?1l ESC >`, checked with 9.12.4), or marks the end after the text, where the text alone is enough.
+  No built-in profile is `CookedChild` or `NoEcho` yet.
+- Checked by hand over bash, zsh, ghci and `code.interact`, each with marks in its prompt only, with queued,
+  blank and pasted inputs (regressions 177 and 178). **M3.8 is done.**
 
 ### M3.9 Setup, python and ghci profiles
 
