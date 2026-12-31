@@ -33,6 +33,7 @@ module Canopy.Child
     submit,
     interrupt,
     resize,
+    settings,
 
     -- * On a pseudo-terminal
     runChildPty,
@@ -66,7 +67,7 @@ import Effectful (Dispatch (..), DispatchOf, Eff, Effect, IOE, raise, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.Error.Static (Error, throwError)
 import Effectful.Exception (bracket)
-import Effectful.State.Static.Local (evalState, get, put)
+import Effectful.State.Static.Local (evalState, get, gets, modify, put)
 import Effectful.TH (makeEffect)
 import System.Posix.Process (ProcessStatus)
 import Tendril.Term.Input (Size)
@@ -93,6 +94,9 @@ data Child :: Effect where
   Interrupt :: ChildId -> Child m ()
   -- | Set its terminal's size; the kernel tells it with @SIGWINCH@.
   Resize :: ChildId -> Size -> Child m ()
+  -- | Its terminal's settings, read now: a child can change them and write
+  -- nothing, and then no event says so (§6.4). 'Nothing' if it is gone.
+  Settings :: ChildId -> Child m (Maybe Termios)
 
 type instance DispatchOf Child = Dynamic
 
@@ -160,6 +164,7 @@ runChildPty sink act =
               lookupChild cs c
                 -- One ioctl; it fails only once the terminal is closing.
                 >>= traverse_ (\r -> void (try @IOException (Pty.resize r.pty sz)))
+          Settings c -> liftIO (lookupChild cs c >>= fmap join . traverse (\r -> terminalSettings r.pty))
       )
       act
 
@@ -235,22 +240,24 @@ nextTerminal interrupted queue =
 -- terminal closed, so that no write's failure comes after it.
 readLoop :: (ChildEvent -> IO ()) -> ChildId -> Pty -> IO ()
 readLoop sink cid pty = do
-  t0 <- settings
+  t0 <- terminalSettings pty
   for_ t0 (sink . TermiosChanged cid)
   loop t0 >>= traverse_ (sink . Failed cid . ReadFailed)
   where
-    -- Fails only once close has begun, when the next read ends the loop.
-    settings :: IO (Maybe Termios)
-    settings = rightToMaybe <$> try @IOException (Pty.termios pty)
     loop prev =
       try @IOException (Pty.readSome pty) >>= \case
         Left e -> pure (Just (describe e))
         Right Nothing -> pure Nothing
         Right (Just bs) -> do
           sink (Output cid bs)
-          settings >>= \case
+          terminalSettings pty >>= \case
             Just t | Just t /= prev -> sink (TermiosChanged cid t) >> loop (Just t)
             _ -> loop prev
+
+-- | The terminal's settings. Reading them fails only once 'Pty.close' has
+-- begun, when the next read ends the reader.
+terminalSettings :: Pty -> IO (Maybe Termios)
+terminalSettings pty = rightToMaybe <$> try @IOException (Pty.termios pty)
 
 -- | A writer: each write in turn, until it is stopped, which is before the
 -- child's terminal closes. What the write says failed, or throws, is
@@ -343,23 +350,24 @@ data ScriptError
 -- events to the sink at once, on the caller's thread. A child plays its
 -- steps up to the first 'Expect' when it starts, and on to the next each
 -- time it is sent what that one expects. One that has exited drops what
--- it is sent, as on a terminal; one whose steps have run out fails on it.
+-- it is sent, as on a terminal; one whose steps have run out fails on it. Its
+-- settings are those it last changed to.
 runChildScripted ::
   (Error ScriptError :> es) =>
   (ChildEvent -> Eff es ()) ->
   [Script] ->
   Eff (Child : es) a ->
   Eff es a
-runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \_ -> \case
+runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty) . evalState (Map.empty :: Map ChildId Termios)) $ \_ -> \case
   Spawn l _ -> do
     (ss, live) <- get
     case ss of
-      [] -> raise (throwError (NoScriptFor l))
+      [] -> raise (raise (throwError (NoScriptFor l)))
       Fails e : rest -> Left e <$ put (rest, live)
       Runs steps : rest -> do
         -- An exited child stays in the map, so its size names the next.
         let cid = ChildId (Map.size live)
-        left <- raise (play cid steps)
+        left <- playing cid steps
         put (rest, Map.insert cid left live)
         pure (Right cid)
   Send c bs -> received c (Sent bs)
@@ -367,6 +375,7 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \
   Submit c bs -> received c (Submitted bs)
   Interrupt c -> received c Interrupted
   Resize c sz -> received c (Resized sz)
+  Settings c -> gets (Map.lookup c)
   where
     received cid s = do
       (ss, live) <- get
@@ -375,9 +384,14 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \
         Just Nothing -> pass
         Just (Just (Expect e : rest))
           | e == s -> do
-              left <- raise (play cid rest)
+              left <- playing cid rest
               put (ss, Map.insert cid left live)
-        Just (Just steps) -> raise (throwError (Unexpected cid s (viaNonEmpty head steps)))
+        Just (Just steps) -> raise (raise (throwError (Unexpected cid s (viaNonEmpty head steps))))
+    playing cid steps = do
+      let (now, _) = break (\case Expect _ -> True; _ -> False) steps
+      for_ (viaNonEmpty last [t | Change t <- now]) (modify . Map.insert cid)
+      left <- raise (raise (play cid steps))
+      left <$ when (isNothing left) (modify @(Map ChildId Termios) (Map.delete cid))
     -- Play up to the next Expect: the steps left, or Nothing once exited.
     play cid = \case
       Write bs : rest -> sink (Output cid bs) >> play cid rest

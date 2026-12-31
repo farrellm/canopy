@@ -70,8 +70,9 @@ def catch_alls(path: Path) -> list[tuple[int, str]]:
         caught = any(matches_anything(m.group(1)) for m in ALTERNATIVE.finditer(code))
         # ormolu puts a guarded alternative's guards on the lines after its
         # pattern, so a pattern alone on its line, before a guard, is one too.
-        # A variable applied to something there is a function's equation.
-        if matches_anything(stripped) and not re.match(r"[a-z][A-Za-z0-9_']*\s+\S", stripped):
+        # A variable applied to something there is a function's equation, and a
+        # line that starts with a guard has no pattern.
+        if not stripped.startswith("|") and matches_anything(stripped) and not re.match(r"[a-z][A-Za-z0-9_']*\s+\S", stripped):
             after = next((l.strip() for l in lines[n:] if l.split("--", 1)[0].strip()), "")
             caught = caught or after.startswith("|")
         # A second equation of one function that takes anything catches what

@@ -8,6 +8,7 @@ import Canopy.App.Event (Event)
 import Canopy.App.Host (Drawn (..))
 import Canopy.App.Model (ChildState (..), ExitStatus (..), Model (..), Settings (..))
 import Canopy.Child (Sent (..), Step (..))
+import Canopy.Child.Model (Termios (..))
 import Canopy.Profile (Profile (..))
 import Canopy.Profile.Builtin (generic)
 import Canopy.Session.Block (Block (..), BlockStatus (..), content)
@@ -30,7 +31,7 @@ tests =
           play
             [ Change cooked,
               Write prompt,
-              Expect (Sent "1+1\n"),
+              Expect (Sent "1+1\r"),
               Write (replied "1+1" "=> 1+1" prompt),
               Expect (Sent "\EOT"),
               Exit (Process.Exited ExitSuccess)
@@ -121,7 +122,7 @@ tests =
           rest @?= "|done"
           assertBool "most of it had scrolled away" (BS.length xs > 2000)
         -- The child ends in it.
-        (_, ended') <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> long), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
+        (_, ended') <- play [Write prompt, Expect (Sent "a\r"), Write (outputStart <> long), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
         whole ended' @?= long
         viaNonEmpty last ended' @?= Just (Live Nothing),
       testCase "a profile's recogniser reads the whole of a long block" $ do
@@ -134,14 +135,14 @@ tests =
             echo = BS.concat (replicate 60 "x\r\n")
         (m, drawn) <-
           play
-            [Write prompt, Expect (Sent "a\n"), Write (replied "a" "one" prompt), Expect (Sent (encodeUtf8 input <> "\n")), Write (echo <> outputStart <> "two\r\n" <> ended "0" <> prompt)]
+            [Write prompt, Expect (Sent "a\r"), Write (replied "a" "one" prompt), Expect (Sent (encodeUtf8 (T.replace "\n" "\r" input) <> "\r")), Write (echo <> outputStart <> "two\r\n" <> ended "0" <> prompt)]
             [keys "a" <> [enter], pasted input]
         contents m @?= ["one", "two"]
         [p | Printed p <- drawn] @?= ["one", "two"],
       testCase "what is written before the first prompt, and beside one, is printed and in no block" $ do
         (m, drawn) <-
           play
-            [Write ("banner\r\n\r\n" <> prompt), Write "a thread's\r\n", Expect (Sent "a\n"), Write (replied "a" "one" prompt)]
+            [Write ("banner\r\n\r\n" <> prompt), Write "a thread's\r\n", Expect (Sent "a\r"), Write (replied "a" "one" prompt)]
             [keys "a" <> [enter]]
         contents m @?= ["one"]
         [p | Printed p <- drawn] @?= ["banner\r\n", "a thread's", "one"],
@@ -156,9 +157,9 @@ tests =
           (m, _) <-
             play
               [ Write (prompt <> "sh\r\n" <> outputStart <> "1\r\n2\r\n3\r\n" <> prompt),
-                Expect (Sent "a\n"),
+                Expect (Sent "a\r"),
                 Write ("a\r\n" <> clears <> prompt),
-                Expect (Sent "b\n")
+                Expect (Sent "b\r")
               ]
               [[], keys "a" <> [enter] <> keys "b" <> [enter]]
           m.queued @?= mempty,
@@ -166,9 +167,9 @@ tests =
         (m, _) <-
           play
             [ Write prompt,
-              Expect (Sent "a\n"),
+              Expect (Sent "a\r"),
               Write (replied "a" "one" prompt),
-              Expect (Sent "b\n"),
+              Expect (Sent "b\r"),
               Write ("\r\ESC[J" <> prompt)
             ]
             [keys "a" <> [enter] <> keys "b" <> [enter] <> keys "c" <> [enter]]
@@ -179,14 +180,14 @@ tests =
         let ps1 = "\ESC]133;D;3\a\ESC]133;A\a$ \ESC]133;B\a"
         (m, _) <-
           play
-            [Write ps1, Expect (Sent "a\n"), Write ("\r" <> ps1), Write ("a\r\none\r\n" <> ps1), Expect (Sent "b\n")]
+            [Write ps1, Expect (Sent "a\r"), Write ("\r" <> ps1), Write ("a\r\none\r\n" <> ps1), Expect (Sent "b\r")]
             [keys "a" <> [enter] <> keys "b" <> [enter]]
         stored m @?= [("a", "a\r\none", Just Failed), ("b", "", Nothing)],
       testCase "a full-screen program's marks do not move the watermark" $ do
         m <- output [outputStart <> "kept\r\n\ESC[?1049h\ESC]133;C\afull\ESC[?1049l" <> ended "0" <> prompt]
         contents m @?= ["kept"],
       testCase "a full-screen program's screen is no block's output" $ do
-        (m, _) <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> "\ESC[?1049h\r\nfull"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
+        (m, _) <- play [Write prompt, Expect (Sent "a\r"), Write (outputStart <> "\ESC[?1049h\r\nfull"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
         contents m @?= [""],
       -- Until M3.8, such a child's output starts with its echo of the input.
       testCase "a child that marks only its prompts has its blocks end at the next" $ do
@@ -194,7 +195,7 @@ tests =
         stored m @?= [("a", "a\r\nout", Just Unknown)],
       testCase "regression 122: a prompt of two lines is one prompt" $ do
         let two = "\ESC]133;A;redraw=last\a\ESC]133;P;k=i\a~/dir\r\r\n\ESC]133;P;k=s\a$ \ESC]133;B\a"
-        (m, _) <- play [Write two, Expect (Sent "a\n"), Write (replied "a" "out" two)] [keys "a" <> [enter]]
+        (m, _) <- play [Write two, Expect (Sent "a\r"), Write (replied "a" "out" two)] [keys "a" <> [enter]]
         stored m @?= [("a", "out", Just Succeeded)],
       -- The queued input goes out only at the new prompt, also where that is on
       -- the screen's last row, as the old one was.
@@ -204,11 +205,11 @@ tests =
           (m, _) <-
             play
               [ Write (down <> prompt),
-                Expect (Sent "a\n"),
+                Expect (Sent "a\r"),
                 Write (replied "a" "out" prompt),
-                Expect (Sent "# note\n"),
+                Expect (Sent "# note\r"),
                 Write (again <> again <> "# note\r\n" <> prompt),
-                Expect (Sent "b\n"),
+                Expect (Sent "b\r"),
                 Write (replied "b" "more" prompt)
               ]
               [keys "a" <> [enter] <> keys "# note" <> [enter] <> keys "b" <> [enter]]
@@ -217,11 +218,11 @@ tests =
         (m, _) <-
           play
             [ Write prompt,
-              Expect (Sent "a\n"),
+              Expect (Sent "a\r"),
               Write ("a\r\n" <> outputStart <> "\ESC[?1049h" <> ended "137" <> prompt),
-              Expect (Sent "# note\n"),
+              Expect (Sent "# note\r"),
               Write ("# note\r\n" <> prompt),
-              Expect (Sent "b\n"),
+              Expect (Sent "b\r"),
               Write ("b\r\n" <> outputStart <> ended "0" <> prompt)
             ]
             [keys "a" <> [enter] <> keys "# note" <> [enter] <> keys "b" <> [enter]]
@@ -230,7 +231,7 @@ tests =
       testCase "regression 124: inputs typed before a prompt marked twice go out one at a time" $ do
         let twice = "\ESC]133;A;redraw=last\a\ESC]133;P;k=i\a$ \ESC]133;B\a"
             ran input out = Write (replied input out twice)
-        (m, _) <- play [Write twice, Expect (Sent "a\n"), ran "a" "one", Expect (Sent "b\n"), ran "b" "two"] [keys "a" <> [enter] <> keys "b" <> [enter]]
+        (m, _) <- play [Write twice, Expect (Sent "a\r"), ran "a" "one", Expect (Sent "b\r"), ran "b" "two"] [keys "a" <> [enter] <> keys "b" <> [enter]]
         stored m @?= [("a", "one", Just Succeeded), ("b", "two", Just Succeeded)],
       -- As bash does: the start marked before its line editor takes the
       -- terminal over, so an input sent at it is echoed, and the prompt is
@@ -242,12 +243,12 @@ tests =
         (m, _) <-
           play
             [ Write (start <> rest),
-              Expect (Sent "a\n"),
+              Expect (Sent "a\r"),
               Write (replied "a" "one" start),
-              Expect (Sent "b\n"),
+              Expect (Sent "b\r"),
               Write "b\r\n",
               ran "b" "two",
-              Expect (Sent "c\n"),
+              Expect (Sent "c\r"),
               Write "c\r\n",
               ran "c" "three"
             ]
@@ -259,9 +260,9 @@ tests =
         (m, _) <-
           play
             [ Write two,
-              Expect (Sent "a\n"),
+              Expect (Sent "a\r"),
               Write ("\r" <> lastLine <> replied "a" "one" two),
-              Expect (Sent "b\n"),
+              Expect (Sent "b\r"),
               Write (replied "b" "two" two)
             ]
             [keys "a" <> [enter] <> keys "b" <> [enter]]
@@ -273,11 +274,11 @@ tests =
         (m, _) <-
           play
             [ Write start,
-              Expect (Sent "a\n"),
+              Expect (Sent "a\r"),
               Write ("a\r\n" <> outputStart <> "one\r\n" <> start),
-              Expect (Sent "for\n"),
+              Expect (Sent "for\r"),
               Write ("for\r\n" <> more),
-              Expect (Sent "done\n"),
+              Expect (Sent "done\r"),
               Write ("done\r\n" <> outputStart <> "two\r\n" <> start)
             ]
             [keys "a" <> [enter] <> keys "for" <> [enter] <> keys "done" <> [enter]]
@@ -285,13 +286,13 @@ tests =
       testCase "regression 127: each line of an input has its output, from a child that marks only its prompts" $ do
         (m, _) <-
           play
-            [Write prompt, Expect (Sent "a\nb\n"), Write ("a\r\none\r\n" <> prompt <> "b\r\ntwo\r\n" <> prompt)]
+            [Write prompt, Expect (Sent "a\rb\r"), Write ("a\r\none\r\n" <> prompt <> "b\r\ntwo\r\n" <> prompt)]
             [pasted "a\nb"]
         stored m @?= [("a\nb", "a\r\none", Just Unknown), ("", "b\r\ntwo", Just Unknown)]
         -- A shell marks the end of a syntax error, and not its start.
         (m', _) <-
           play
-            [Write prompt, Expect (Sent "a\n)\n"), Write (replied "a" "one" prompt <> ")\r\nerror\r\n" <> ended "2" <> prompt)]
+            [Write prompt, Expect (Sent "a\r)\r"), Write (replied "a" "one" prompt <> ")\r\nerror\r\n" <> ended "2" <> prompt)]
             [pasted "a\n)"]
         stored m' @?= [("a\n)", "one", Just Succeeded), ("", ")\r\nerror", Just Failed)],
       -- Its rows scrolled away before the prompt that says it ran.
@@ -299,17 +300,87 @@ tests =
         let out = BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 60 :: Int]]
             first' = "a\r\none\r\n" <> prompt <> "b\r\n" <> out <> "\r\n"
         for_ [[Write (first' <> prompt)], [Write first', Exit (Process.Exited ExitSuccess)]] $ \ends -> do
-          (m, drawn) <- play ([Write prompt, Expect (Sent "a\nb\n")] <> ends) [pasted "a\nb"]
+          (m, drawn) <- play ([Write prompt, Expect (Sent "a\rb\r")] <> ends) [pasted "a\nb"]
           contents m @?= ["a\r\none", "b\r\n" <> out]
           BS.intercalate "\r\n" [p | Printed p <- drawn] @?= "a\r\none\r\nb\r\n" <> out,
       testCase "regression 129: a later line that the child exits in has its output, from a child that marks only its prompts" $ do
         (m, _) <-
           play
-            [Write prompt, Expect (Sent "a\nexit\n"), Write ("a\r\none\r\n" <> prompt <> "exit\r\nbye\r\n"), Exit (Process.Exited ExitSuccess)]
+            [Write prompt, Expect (Sent "a\rexit\r"), Write ("a\r\none\r\n" <> prompt <> "exit\r\nbye\r\n"), Exit (Process.Exited ExitSuccess)]
             [pasted "a\nexit"]
         stored m @?= [("a\nexit", "a\r\none", Just Unknown), ("", "exit\r\nbye", Just Unknown)],
+      testCase "regression 157: an input queued behind one of several lines has its own output and status" $ do
+        (m, _) <-
+          play
+            [ Write prompt,
+              Expect (Sent "a\rb\r"),
+              Write (replied "a" "one" prompt),
+              Write ("b\r\n" <> outputStart <> "two\r\n" <> ended "1" <> prompt),
+              Expect (Sent "later\r"),
+              Write (replied "later" "three" prompt)
+            ]
+            [pasted "a\nb" <> keys "later" <> [enter]]
+        stored m @?= [("a\nb", "one", Just Succeeded), ("", "two", Just Failed), ("later", "three", Just Succeeded)],
+      -- As zsh does, which asks whether to list its completions.
+      testCase "regression 160: an input queued after a C-d that is answered with no mark goes out once the child is quiet" $ do
+        let more = "\ESC]133;A;k=s\a> \ESC]133;B\a"
+        (m, _) <-
+          play
+            [Write prompt, Expect (Sent "if x\r"), Write ("if x\r\n" <> more), Expect (Sent "\EOT"), Write "\r\nlist all? ", Expect (Sent "later\r")]
+            [keys "if x" <> [enter], [ctrl 'd'] <> keys "later" <> [enter], []]
+        m.queued @?= mempty,
+      -- Regression 159 (DESIGN.md §7.3): regression 125's transcript, with the
+      -- inputs entered before the first prompt.
+      testCase "regression 159: inputs entered before a first prompt marked twice have their own output" $ do
+        let start = "\ESC]133;A\a"
+            rest = "\ESC]133;P;k=i\a$ \ESC]133;B\a"
+            ran input out = Write (rest <> replied input out start)
+        (m, _) <-
+          play
+            [Expect (Sent "\EOT"), Write start, Expect (Sent "a\r"), Write "a\r\n", ran "a" "one", Expect (Sent "b\r"), Write "b\r\n", ran "b" "two"]
+            -- The C-d has the script wait until the inputs are entered.
+            [[ctrl 'd'] <> keys "a" <> [enter] <> keys "b" <> [enter]]
+        stored m @?= [("a", "one", Just Succeeded), ("b", "two", Just Succeeded)],
+      testCase "a program reads a line in the middle of a block" $ do
+        (m, _) <-
+          play
+            [ Change cooked,
+              Write prompt,
+              Expect (Sent "ask\r"),
+              Write ("ask\r\n" <> outputStart <> "Name? "),
+              Expect (Sent "bob\r"),
+              Write ("bob\r\nhello bob\r\n" <> ended "0" <> prompt)
+            ]
+            [keys "ask" <> [enter], [], keys "bob" <> [enter]]
+        stored m @?= [("ask", "Name? bob\r\nhello bob", Just Succeeded)],
+      testCase "a password is sent to the program that asks, and is drawn nowhere" $ do
+        (m, drawn) <-
+          play
+            [ Change cooked,
+              Write prompt,
+              Expect (Sent "sudo\r"),
+              Write ("sudo\r\n" <> outputStart <> "Password: "),
+              Change cooked {echo = False},
+              Expect (Sent "s3cret\r"),
+              Change cooked,
+              Write ("\r\nok\r\n" <> ended "0" <> prompt)
+            ]
+            [keys "sudo" <> [enter], [], keys "s3cret", [enter]]
+        stored m @?= [("sudo", "Password: \r\nok", Just Succeeded)]
+        assertBool "masked" ("******" `T.isInfixOf` show drawn)
+        assertBool "not drawn" (not ("s3c" `T.isInfixOf` show drawn)),
+      testCase "an input is pasted while the child's line editor takes pastes" $ do
+        (m, _) <-
+          play
+            [ Write ("\ESC[?2004h" <> prompt),
+              Expect (Sent "\ESC[200~a\nb\ESC[201~\r"),
+              Write ("a\r\nb\r\n\ESC[?2004l" <> outputStart <> "one\r\n" <> ended "0" <> prompt),
+              Expect (Sent "c\r")
+            ]
+            [pasted "a\nb", keys "c" <> [enter]]
+        map (\(i, _, _) -> i) (stored m) @?= ["a\nb", "c"],
       testCase "a block the child exits in keeps its output" $ do
-        (m, _) <- play [Write prompt, Expect (Sent "a\n"), Write (outputStart <> "bye\r\n"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
+        (m, _) <- play [Write prompt, Expect (Sent "a\r"), Write (outputStart <> "bye\r\n"), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
         stored m @?= [("a", "bye", Just Unknown)]
     ]
   where
@@ -326,7 +397,7 @@ tests =
     -- A prompt, then for each input what the child writes. The host's events
     -- run out before the child exits, which ends the loop.
     session replies =
-      Write prompt : concat [Expect (Sent (input <> "\n")) : map Write ws | (input, ws) <- zip ["a", "b", "c"] replies]
+      Write prompt : concat [Expect (Sent (input <> "\r")) : map Write ws | (input, ws) <- zip ["a", "b", "c"] replies]
     floodLines = BS.intercalate "\r\n" ["line " <> show i | i <- [1 .. 40000 :: Int]]
     flood = floodLines <> "\r\n"
 

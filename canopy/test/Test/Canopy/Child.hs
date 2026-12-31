@@ -15,6 +15,7 @@ import Canopy.Child
     runChildScripted,
     send,
     sendUnechoed,
+    settings,
     spawn,
     submit,
   )
@@ -131,6 +132,20 @@ pty =
         sendUnechoed cid ("go\n" <> BS.concat (replicate 1000 (BS.replicate 99 0x78 <> "\n")))
         es <- liftIO (eventsUntilEnd q)
         liftIO $ [(t.echo, t.echoNewline) | TermiosChanged _ t <- es] @?= [(True, False)],
+    -- The child writes nothing after the change, so no event says so (§6.4).
+    testCase "settings are read as they are now, and are none of a child that has ended" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "echo ready; read x; stty -echo; read y"])
+        _ <- liftIO (outputUntil q cid "ready")
+        send cid "a\n"
+        let silent (n :: Int) = do
+              set <- settings cid
+              if n == 0 || fmap (.echo) set == Just False then pure set else liftIO (threadDelay 10_000) >> silent (n - 1)
+        set <- silent 500
+        liftIO $ fmap (.echo) set @?= Just False
+        send cid "b\n"
+        _ <- liftIO (eventsUntilEnd q)
+        settings cid >>= liftIO . (@?= Nothing),
     testCase "a resize reaches the child" $
       withChildren 64 $ \q -> do
         cid <- spawnOk (child "sh" ["-c", "read x; stty size"])

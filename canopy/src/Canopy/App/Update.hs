@@ -22,6 +22,7 @@ import Canopy.Session.Frame (cut)
 import Canopy.Session.Frame qualified as Frame
 import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
+import Canopy.Session.Submit (Sending (..), sending, typedLines)
 import Data.ByteString qualified as BS
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
@@ -30,12 +31,33 @@ import Optics ((%), (%~), (.~), (?~), _1)
 import Tendril.Editor (Answer (..), EditorInput (..), EditorState, Request (..), Time, millis, verdict)
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (submitted)
+import Tendril.Keymap (Key (..), key, withCtrl)
 import Tendril.Render.Doc (Doc, doc, text)
-import Tendril.Term.Input (InputEvent (..), Size, sizeOr)
+import Tendril.Term.Input (InputEvent (..), Size, keyEvent, sizeOr)
+import Tendril.Text.Buffer (isEmpty)
 
 -- | The model after an event, and what it asks to be done, in order.
 update :: Event -> Model -> (Model, [Command])
-update ev m = case ev of
+update ev m = first (keepSecret m) (handle ev m)
+
+-- | What was typed while it was drawn masked is never drawn otherwise, nor
+-- entered as an input: if the program stops asking for a password before it is
+-- entered, it is dropped. What was typed before it asked is kept, if it was
+-- not changed since. The model before the event, and after it.
+keepSecret :: Model -> Model -> Model
+keepSecret before m
+  | not secret = m & #secret .~ False
+  | masked = m & #secret .~ True
+  -- As C-c does; the request that comes with it is not for the child.
+  | otherwise = m & #secret .~ False & #editor .~ fst (Editor.step m.settings.plugins (millis 0) (Host (Key (keyEvent (withCtrl (key (Char 'c')))))) m.editor)
+  where
+    masked = inputFocus m.child == ToProgram Masked
+    changed = m.editor.revision /= before.editor.revision
+    secret = (m.secret || masked && changed) && not (isEmpty m.editor.state.buffer)
+
+-- | 'update', but for what 'keepSecret' does.
+handle :: Event -> Model -> (Model, [Command])
+handle ev m = case ev of
   HostInput _ (Resize sz) -> hostResized sz m
   HostInput t i -> stepEditor t (Host i) m
   HostResized sz -> hostResized sz m
@@ -52,13 +74,24 @@ update ev m = case ev of
     Continuing _ -> (m, [])
     Exited _ -> (m, [])
   FromChild ce -> fromChild ce m
-  Fed c at tevs -> andThen (feedNext c) (second concat (mapAccumL (flip (terminalEvent c at)) m tevs))
+  Fed c at tevs ->
+    let r@(m', _) = second concat (mapAccumL (flip (terminalEvent c at)) m tevs)
+     in andThen (if BS.null m'.unfed then outputTaken c else feedNext c) r
+  PasteMode c now
+    | liveChild m.child == Just c -> (m & #pastes .~ now, [])
+    | otherwise -> (m, [])
   Scrolled c p
     | liveChild m.child == Just c -> scrolled p m
     | otherwise -> (m, [])
   Captured b p -> (m & #store %~ captured m.settings.profile b p, [])
   HoldExpired n
     | n == m.holds -> (m, [EndHold | isJust (liveChild m.child)])
+    | otherwise -> (m, [])
+  Quiet n
+    | n == m.quiets -> wentQuiet m
+    | otherwise -> (m, [])
+  Looked c set midRow
+    | liveChild m.child == Just c -> (refocus set midRow m, [])
     | otherwise -> (m, [])
   -- The answer's own time is not the editor's concern: only typing and
   -- deleting coalesce, and they are host input.
@@ -111,6 +144,106 @@ feedNext c m
       let (now, rest, scan') = cut m.scan m.unfed
        in (m & #unfed .~ rest & #scan .~ scan', [FeedTerminal c now])
 
+-- | The child's terminal has taken all that the child has written so far. If
+-- that may leave canopy waiting for what no mark will say, the quiet timer
+-- is set (§6.4); so an idle session has none. While what is typed goes to
+-- the running program, the output may have ended that.
+outputTaken :: ChildId -> Model -> (Model, [Command])
+outputTaken c m
+  | liveChild m.child /= Just c = (m, [])
+  | otherwise = case m.child of
+      Busy sub focus
+        | sub.progress == Finished -> (m, [])
+        | focus == TypeAhead -> watchQuiet m
+        | otherwise -> second (<> [LookAt c]) (watchQuiet m)
+      Ready p
+        | readingAhead p -> watchQuiet m
+        | otherwise -> (m, [])
+      Starting _ -> (m, [])
+      Continuing _ -> (m, [])
+      Exited _ -> (m, [])
+
+-- | Set the quiet timer, in place of the one that is set.
+watchQuiet :: Model -> (Model, [Command])
+watchQuiet m = let n = m.quiets + 1 in (m & #quiets .~ n, [WatchQuiet n])
+
+-- | The child has written nothing for a while. Whatever has waited for a mark
+-- that it may never send goes on:
+--
+-- * at a prompt with lines of an input still to read, it is not reading
+--   them, so what is queued goes out. A child that marks its output would have
+--   by now, so a program has taken those lines, and they are forgotten;
+-- * a start marked below the prompt that an input was sent at was a new
+--   prompt's (regression 159);
+-- * a C-d at a continuation prompt was answered with no mark, as zsh does,
+--   and the child still asks for more (regression 160).
+--
+-- Otherwise it is running something, which may be reading its terminal.
+wentQuiet :: Model -> (Model, [Command])
+wentQuiet m = case m.child of
+  Busy sub _ -> case sub.progress of
+    Sent
+      | sub.promptSeen -> submissionEnds sub.childId sub m (m & #marks %~ Frame.endOmitted)
+      | sub.endedBy == AnyPrompt -> nextQueued sub.childId (Continuing (sub & #unread %~ lineRead & #endedBy .~ NewPrompt)) m
+      | otherwise -> (m, [LookAt sub.childId])
+    Running -> (m, [LookAt sub.childId])
+    Finished -> (m, [])
+  Ready p
+    | readingAhead p -> nextQueued p.childId (Ready (p & #settled .~ True & #unreadAtPrompt %~ (if Frame.marksOutput m.marks then const 0 else id))) m
+    | otherwise -> (m, [])
+  Starting _ -> (m, [])
+  Continuing _ -> (m, [])
+  Exited _ -> (m, [])
+
+-- | Whether a child at a prompt is taken to be reading more lines of an input
+-- of several, each of which it answers with a prompt.
+readingAhead :: PromptInfo -> Bool
+readingAhead p = p.unreadAtPrompt > 0 && not p.settled
+
+-- | Where what is typed goes, from the settings of the child's terminal and
+-- whether its cursor is past the start of a row (§6.4, D26). A program that
+-- turned its echo off asks for a password. One that wrote part of a row and
+-- stopped has probably asked for something, which is a guess, so what the user
+-- said comes before it.
+--
+-- A child that marks its output and has not marked this submission's runs
+-- nothing: its own line editor has the terminal, echo off, at a
+-- continuation prompt that it does not mark, say.
+refocus :: Maybe Termios -> Bool -> Model -> Model
+refocus set midRow m = case m.child of
+  Busy sub _
+    | sub.progress == Finished -> m
+    | sub.progress == Sent && (Frame.marksOutput m.marks || Frame.awaitingPromptEnd m.marks) ->
+        m & #child .~ Busy sub (if sub.chosen == Just ToRunning then ToProgram Visible else TypeAhead)
+    | not echoes && sub.chosen /= Just (ToQueue True) -> m & #child .~ Busy sub (ToProgram Masked)
+    | otherwise -> case sub.chosen of
+        Just ToRunning -> m & #child .~ Busy sub (ToProgram Visible)
+        Just (ToQueue _) -> m & #child .~ Busy (sub & #chosen ?~ ToQueue (not echoes)) TypeAhead
+        Nothing -> m & #child .~ Busy sub (if midRow then ToProgram Visible else TypeAhead)
+  Starting _ -> m
+  Ready _ -> m
+  Continuing _ -> m
+  Exited _ -> m
+  where
+    echoes = maybe True (.echo) (set <|> m.termios)
+
+-- | The user says that what is typed goes the other way. The child is looked at
+-- to say whether it is masked.
+toggleFocus :: Model -> (Model, [Command])
+toggleFocus m = case m.child of
+  Busy sub focus
+    | sub.progress == Finished -> (m, [])
+    | otherwise ->
+        let to = case focus of
+              TypeAhead -> ToRunning
+              ToProgram Visible -> ToQueue False
+              ToProgram Masked -> ToQueue True
+         in (m & #child .~ Busy (sub & #chosen ?~ to) focus, [LookAt sub.childId])
+  Starting _ -> (m, [])
+  Ready _ -> (m, [])
+  Continuing _ -> (m, [])
+  Exited _ -> (m, [])
+
 -- | What the child's terminal reported. Replies to the child's queries go
 -- back to it, and the prompt marks say what it is doing (§7.3). The rest is
 -- for later steps: the title, the clipboard and the bell (M6).
@@ -149,10 +282,17 @@ promptMark c at step m = case step of
   PromptStart ContinuationPrompt -> continuationPrompt c at m
   PromptStart SecondaryPrompt -> continuationPrompt c at m
   -- What runs has started its output, which the watermark stays at.
-  InputStart -> (m & #marks %~ Frame.promptEnded, [MoveWatermark | all ((== Sent) . (.progress)) (submission m.child)])
+  InputStart -> (promptDrawn (m & #marks %~ Frame.promptEnded), [MoveWatermark | all ((== Sent) . (.progress)) (submission m.child)])
   OutputStart line -> outputStarted c line (m & #marks %~ Frame.outputStarted)
   CommandEnd code err -> commandEnded at (statusOf code err) (m & #marks %~ Frame.outputEnded)
   where
+    -- A start seen before it was this prompt's.
+    promptDrawn m' = case m'.child of
+      Busy sub focus -> m' & #child .~ Busy (sub & #promptSeen .~ False) focus
+      Starting _ -> m'
+      Ready _ -> m'
+      Continuing _ -> m'
+      Exited _ -> m'
     statusOf code err = case code of
       Just 0 -> Just Block.Succeeded
       Just _ -> Just Block.Failed
@@ -177,28 +317,40 @@ promptMark c at step m = case step of
 -- out at the first. So, from any child, a start before the prompt's end is
 -- the same prompt's (regression 124). That input's echo may put the second
 -- start on a lower row (regression 125), so a lower one is a new prompt only
--- from a child that has never marked a prompt's end, and need not.
+-- from a child that has never marked a prompt's end, and need not. Before its
+-- first prompt has ended or gone on to output, that is not known: whether the
+-- lower start was a new one's is said by the next mark, or by none coming
+-- (regression 159). The watermark stays until then, above what may be output.
 --
 -- At a prompt, a new one is for a later line of an input of several, which
 -- ran with no mark of its own. The line gets a block, as one that marks its
 -- output does (regression 127).
 primaryPrompt :: ChildId -> Place -> Model -> (Model, [Command])
 primaryPrompt c at m = case m.child of
-  Starting _ -> atPrompt 0 m
+  Starting _ -> atPrompt c 0 m m
   Ready p
     | p.unreadAtPrompt > 0 && at /= NotBelow && not samePrompt -> uncurry ends (laterLine p "" m)
     | otherwise -> (m, looseOutput m <> [MoveWatermark])
-  Busy sub _
+  Busy sub focus
     | sub.progress == Sent && (samePrompt || (at == NotBelow && Frame.marksOutput m.marks && sub.endedBy == NewPrompt)) -> (m, [MoveWatermark])
+    | sub.progress == Sent && Frame.maybeSamePrompt m.marks -> (m & #child .~ Busy (sub & #promptSeen .~ True) focus, [])
     | otherwise -> ends sub m
   Continuing sub -> ends sub m
   Exited _ -> (m, [])
   where
     -- Its start was marked, and not yet its end.
     samePrompt = Frame.samePrompt (at == NotBelow) m.marks
-    -- The prompt is for the line after the last it read.
-    ends sub m' = andThen (atPrompt (lineRead sub.unread)) (endBlock sub Nothing m')
-    atPrompt left m' = second ((looseOutput m <> [MoveWatermark]) <>) (nextQueued c (Ready (PromptInfo c left mempty)) m')
+    ends sub = submissionEnds c sub m
+
+-- | A submission ends at a new primary prompt, which is for the line after the
+-- last that the child read. The model as the prompt found it says what the
+-- child has written of the prompt.
+submissionEnds :: ChildId -> Submission -> Model -> Model -> (Model, [Command])
+submissionEnds c sub found m = andThen (atPrompt c (lineRead (sub.ahead + sub.unread)) found) (endBlock sub Nothing m)
+
+-- | The child is at a new primary prompt, with so many lines sent and not read.
+atPrompt :: ChildId -> Word -> Model -> Model -> (Model, [Command])
+atPrompt c left found m = second ((looseOutput found <> [MoveWatermark]) <>) (nextQueued c (Ready (PromptInfo c left mempty False)) m)
 
 -- | A continuation prompt: the child has read a line and wants more. It wants
 -- it of the user once it has read every line it was sent, and then the oldest
@@ -257,7 +409,7 @@ outputStarted c line m = case m.child of
     unasked (sub, m') = runs sub TypeAhead m'
     runs sub focus m' =
       let (sub', m'') = echoed sub m'
-       in (m'' & #child .~ Busy (sub' & #progress .~ Running) focus, [MoveWatermark])
+       in (m'' & #child .~ Busy (sub' & #progress .~ Running & #promptSeen .~ False) focus, [MoveWatermark])
 
 -- | What the child has written of a submission so far was the echo of its
 -- input, and is dropped from its block.
@@ -275,17 +427,17 @@ echoed sub m = (sub & #unshown .~ mempty, m & #store %~ Store.restart sub.block)
 -- the old one (regression 144).
 commandEnded :: Place -> Maybe BlockStatus -> Model -> (Model, [Command])
 commandEnded at said m = case m.child of
-  Busy sub focus
+  Busy sub _
     | sub.progress == Sent && at == NotBelow && sub.endedBy == NewPrompt -> (m, [])
-    | otherwise -> ends sub focus m
-  Continuing sub -> ends sub TypeAhead m
+    | otherwise -> ends sub m
+  Continuing sub -> ends sub m
   Starting _ -> (m, [])
   Ready p
-    | p.unreadAtPrompt > 0 -> let (sub, m') = laterLine p "" m in ends sub TypeAhead m'
+    | p.unreadAtPrompt > 0 -> let (sub, m') = laterLine p "" m in ends sub m'
     | otherwise -> (m, [])
   Exited _ -> (m, [])
   where
-    ends sub focus m' = endBlock sub said m' & _1 % #child .~ Busy (sub & #progress .~ Finished) focus
+    ends sub m' = endBlock sub said m' & _1 % #child .~ Busy (sub & #progress .~ Finished) TypeAhead
 
 -- | A submission's block ends here, if it has not already: its output is
 -- captured, after what was held back of it is printed, and its status is what
@@ -359,51 +511,84 @@ submission = \case
   Exited _ -> Nothing
 
 -- | The child is at a prompt, in this state: the oldest queued submission goes
--- out, or it waits for one.
+-- out, or it waits for one. At a prompt that it is taken to be going on from, to
+-- the next line of an input of several, nothing goes out: that would be read
+-- after those lines, so its block would have a later line's output (regression
+-- 157).
 nextQueued :: ChildId -> ChildState -> Model -> (Model, [Command])
-nextQueued c prompt m = case Seq.viewl m.queued of
-  Seq.EmptyL -> (m & #child .~ prompt, [])
-  QueuedInput t shown Seq.:< rest -> sendInput c (submission prompt) t shown (m & #queued .~ rest)
-  -- At a continuation prompt it ends the submission, so what comes after waits
-  -- for the prompt that answers it, or would be taken for more of the same one
-  -- (regression 133). It is one more thing for the child to read, as a line is.
-  QueuedEnd Seq.:< rest
-    | Just sub <- submission prompt,
-      not (Seq.null rest),
-      end@(_ : _) <- sendEnd m ->
-        ( m
-            & #queued .~ rest
-            & #marks %~ Frame.abandoned
-            & #child .~ Busy (sub & #unread %~ (+ 1) & #endedBy .~ AnyPrompt) TypeAhead,
-          end
-        )
-    -- The child is still at its prompt until it reads this, and one that
-    -- ignores it reads what comes after.
-    | otherwise -> second (sendEnd m <>) (nextQueued c prompt (m & #queued .~ rest))
+nextQueued c prompt m
+  | waits = (m & #child .~ prompt, [])
+  | otherwise = case Seq.viewl m.queued of
+      Seq.EmptyL -> (m & #child .~ prompt, [])
+      QueuedInput t shown Seq.:< rest -> sendInput c prompt t shown (m & #queued .~ rest)
+      -- At a continuation prompt it ends the submission, so what comes after waits
+      -- for the prompt that answers it, or would be taken for more of the same one
+      -- (regression 133).
+      QueuedEnd Seq.:< rest
+        | Just sub <- submission prompt, end@(_ : _) <- sendEnd m -> endUnfinished sub end (m & #queued .~ rest)
+        -- The child is still at its prompt until it reads this, and one that
+        -- ignores it reads what comes after.
+        | otherwise -> second (sendEnd m <>) (nextQueued c prompt (m & #queued .~ rest))
+  where
+    waits = case prompt of
+      Ready p -> readingAhead p
+      Starting _ -> False
+      Busy _ _ -> False
+      Continuing _ -> False
+      Exited _ -> False
 
--- | Send an input to a child at a prompt, which is then busy with it: a new
--- block, or more of the submission that the child asked to continue.
--- Until M3.7's submission styles, an input is its lines on the terminal. More
--- of a submission is read after the lines of it still unread, so its own are
--- counted with those (regression 130). It is printed, as it is drawn, only
--- now, so that it is below the output of what ran before it (regression 142).
-sendInput :: ChildId -> Maybe Submission -> Text -> Doc -> Model -> (Model, [Command])
-sendInput c unfinished t shown m =
+-- | C-d at a continuation prompt, sent by these commands: the child is busy
+-- with it until a prompt of either kind answers it, or it goes quiet, since zsh
+-- answers with no mark. It is one more thing for the child to read, as a line
+-- is.
+endUnfinished :: Submission -> [Command] -> Model -> (Model, [Command])
+endUnfinished sub end m =
+  second (end <>) . watchQuiet $
+    m
+      & #marks %~ Frame.abandoned
+      & #child .~ Busy (sub & #unread %~ (+ 1) & #endedBy .~ AnyPrompt) TypeAhead
+
+-- | Send an input to a child at this prompt, which is then busy with it: a new
+-- block, or more of the submission that the child asked to continue, sent as
+-- the profile says. More of a submission is read after the lines of it still
+-- unread, so its own are counted with those (regression 130). The lines of an
+-- earlier input that are still unread are kept apart (regression 158). It is
+-- printed, as it is drawn, only now, so that it is below the output of what ran
+-- before it (regression 142).
+sendInput :: ChildId -> ChildState -> Text -> Doc -> Model -> (Model, [Command])
+sendInput c prompt t shown m =
   ( m' & #child .~ Busy (sub & #unread %~ (+ lineCount) & #endedBy .~ (if T.null (T.strip t) then AnyPrimary else NewPrompt)) TypeAhead,
-    [CommitDocs [shown], SendChild c (encodeUtf8 t <> "\n")]
+    CommitDocs [shown] : map send ways
   )
   where
+    unfinished = submission prompt
     (sub, m') = case unfinished of
-      Nothing -> opened c t m
+      Nothing -> first (#ahead .~ left) (opened c t m)
       Just s -> (s, m & #store %~ Store.continue s.block t)
-    lineCount = 1 + fromIntegral (T.count "\n" t)
+    left = case prompt of
+      Ready p -> p.unreadAtPrompt
+      Starting _ -> 0
+      Busy _ _ -> 0
+      Continuing _ -> 0
+      Exited _ -> 0
+    (ways, lineCount) = sending m.settings.profile.submit (takesPastes m) (isJust unfinished) t
+    send = \case
+      Typed bs -> SendChild c bs
+      Pasted x -> PasteToChild c x
+      Framed x -> SubmitToChild c x
+
+-- | Whether a paste may be bracketed: the child's line editor asked for that,
+-- and has the terminal. A program that was killed may leave the mode on, and
+-- one that reads cooked lines would get the brackets as text.
+takesPastes :: Model -> Bool
+takesPastes m = m.pastes && maybe True (not . (.canonical)) m.termios
 
 -- | A submission of a new block with this input, of which the child has
 -- nothing left to read.
 opened :: ChildId -> Text -> Model -> (Submission, Model)
 opened c t m =
   let (b, st) = Store.open t m.store
-   in (Submission {childId = c, block = b, progress = Sent, unread = 0, endedBy = NewPrompt, unshown = mempty}, m & #store .~ st)
+   in (Submission {childId = c, block = b, progress = Sent, unread = 0, ahead = 0, promptSeen = False, endedBy = NewPrompt, unshown = mempty, chosen = Nothing}, m & #store .~ st)
 
 -- | The next of the lines the child had still to read at this prompt, which it
 -- turns out to have gone on to: a submission of its own block, with this
@@ -427,49 +612,67 @@ stepEditor t i m =
 
 -- | The editor's requests, in order: those the model answers at once are
 -- stepped where they are, and their own requests follow. The editor as it
--- was before the step is what a submitted input is drawn from.
-requests :: Time -> EditorState Void -> [Request Void] -> Model -> (Model, [Command])
+-- was before the step is what a submitted input is drawn from. What is typed for
+-- the running program is no input, and may be a password: it is not kept in the
+-- history, and nothing is asked about it.
+requests :: Time -> EditorState AppCommand -> [Request AppCommand] -> Model -> (Model, [Command])
 requests _ _ [] m = (m, [])
 requests t before (r : more) m = case r of
-  WantCompletion rev b at -> also (AskCompletions rev b at)
-  WantHint rev b -> also (AskHint rev b)
+  WantCompletion rev b at -> ofInput (AskCompletions rev b at)
+  WantHint rev b -> ofInput (AskHint rev b)
   WantHistory q -> also (AskHistory q)
-  Record e -> also (Remember e)
+  Record e -> ofInput (Remember e)
   -- Until the tree behind the validator can be waited for (M4.15).
   WantValidity rev b ->
     let (s', rs') = Editor.step m.settings.plugins t (Answer (Validated rev (verdict m.settings.plugins rev b))) m.editor
      in requests t before (more <> rs') (m & #editor .~ s')
   Submit txt ->
-    andThen next (submit txt (submitted m.settings.widthMode m.settings.plugins m.settings.theme before) m)
+    andThen next (enterInput txt (submitted m.settings.widthMode m.settings.plugins m.settings.theme before) m)
   EndInput -> andThen next (endInput m)
   Interrupt -> andThen next (interruptChild m)
-  -- The application binds none of its own commands yet, so 'RunApp'
-  -- carries 'Void' and cannot come.
+  RunApp ToggleFocus -> andThen next (toggleFocus m)
   -- The external editor comes with M6.13.
   EditExternally _ _ -> next m
   where
     next = requests t before more
     also c = second (c :) (next m)
+    ofInput c = if inputFocus m.child == TypeAhead then also c else next m
 
 -- | A submitted input, and how it is drawn: sent if the child is at a prompt,
--- queued otherwise. What the child wrote at its prompt meanwhile is no part
--- of the input's block.
-submit :: Text -> Doc -> Model -> (Model, [Command])
-submit t shown m = case m.child of
+-- queued otherwise, also at one that it is taken to be going on from. What the
+-- child wrote at its prompt meanwhile is no part of the input's block. What is
+-- typed for the running program is sent to it at once, as a terminal would, and
+-- is no input: the child's terminal echoes it, so it is in its output.
+enterInput :: Text -> Doc -> Model -> (Model, [Command])
+enterInput t shown m = case m.child of
   -- A child that does not mark its prompt's end has drawn it by now.
-  Ready p -> second (looseOutput m <>) (sendInput p.childId Nothing t shown (m & #marks %~ Frame.wentOn))
-  Continuing sub -> sendInput sub.childId (Just sub) t shown m
+  Ready p
+    | readingAhead p -> queue
+    | otherwise -> second (looseOutput m <>) (sendInput p.childId m.child t shown (m & #marks %~ Frame.wentOn))
+  Continuing sub -> sendInput sub.childId m.child t shown m
   Starting _ -> queue
-  Busy _ _ -> queue
+  Busy sub focus -> case focus of
+    TypeAhead -> queue
+    ToProgram _
+      | takesPastes m && not (T.null t) -> (m, [PasteToChild sub.childId t])
+      | otherwise -> (m, [SendChild sub.childId (typedLines t)])
   Exited _ -> (m, [])
   where
     queue = (m & #queued %~ (Seq.|> QueuedInput t shown), [])
 
 -- | C-d on an empty input: the child's end-of-file character, as its
--- terminal would send it (§6.2), at once, or after the inputs still queued.
+-- terminal would send it (§6.2), at once if it is for the running program, or
+-- after the inputs still queued.
 endInput :: Model -> (Model, [Command])
 endInput m
-  | Seq.null m.queued = (m, sendEnd m)
+  | inputFocus m.child /= TypeAhead = (m, sendEnd m)
+  | Seq.null m.queued = case m.child of
+      Continuing sub | end@(_ : _) <- sendEnd m -> endUnfinished sub end m
+      Continuing _ -> (m, [])
+      Starting _ -> (m, sendEnd m)
+      Ready _ -> (m, sendEnd m)
+      Busy _ _ -> (m, sendEnd m)
+      Exited _ -> (m, sendEnd m)
   | otherwise = (m & #queued %~ (Seq.|> QueuedEnd), [])
 
 -- | The child's end-of-file character sent to it, if it has one. One that
@@ -480,17 +683,20 @@ sendEnd m = [SendChild c (one eof) | Just c <- [liveChild m.child], Just eof <- 
 -- | C-c: a busy child is interrupted, and what was queued for it is
 -- dropped, with the lines it has not read. So is one that asks for more of an
 -- input, which gives the input up. At a primary prompt the editor has already
--- cleared the input.
+-- cleared the input, and the child is left alone, unless it has lines of an
+-- earlier input still to read, one of which it may be running (regression 161).
 interruptChild :: Model -> (Model, [Command])
 interruptChild m = case m.child of
   Busy sub focus -> interrupted sub focus
   Continuing sub -> interrupted sub TypeAhead
   Starting (Started c) -> (m & #queued .~ mempty, [InterruptChild c])
   Starting Spawning -> (m & #queued .~ mempty, [])
-  Ready _ -> (m, [])
+  Ready p
+    | p.unreadAtPrompt > 0 -> (m & #queued .~ mempty & #child .~ Ready (p & #unreadAtPrompt .~ 0), [InterruptChild p.childId])
+    | otherwise -> (m, [])
   Exited _ -> (m, [])
   where
     interrupted sub focus =
-      ( m & #queued .~ mempty & #marks %~ Frame.abandoned & #child .~ Busy (sub & #unread .~ 0 & #endedBy .~ AnyPrimary) focus,
+      ( m & #queued .~ mempty & #marks %~ Frame.abandoned & #child .~ Busy (sub & #unread .~ 0 & #ahead .~ 0 & #endedBy .~ AnyPrimary) focus,
         [InterruptChild sub.childId]
       )

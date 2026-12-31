@@ -22,3 +22,11 @@ h n
 k :: Int -> [Int] -> Int
 k _ [] = 0
 k n (x : _) = n + x
+
+-- A guard that names no constructor, with another after it, is no pattern.
+guarded :: Maybe Int -> Int -> Int
+guarded m k = case m of
+  Just n
+    | n == k -> negate n
+    | otherwise -> n
+  Nothing -> k

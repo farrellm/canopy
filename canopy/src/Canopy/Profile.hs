@@ -2,7 +2,7 @@
 -- project selects. Everything else in canopy is generic.
 --
 -- A profile's fields come with the steps that use them: framing with its
--- second kind (M3.10), submission (M3.7), echo (M3.8), setup (M3.9), and
+-- second kind (M3.10), echo (M3.8), setup (M3.9), and
 -- the rest with syntax and semantics (M4, M5).
 module Canopy.Profile
   ( -- * Profiles
@@ -18,6 +18,7 @@ where
 
 import Canopy.Child.Model (Launch)
 import Canopy.Session.Block (BlockStatus)
+import Canopy.Session.Submit (SubmitStyle)
 import Data.Text qualified as T
 import System.FilePath (takeFileName)
 
@@ -47,6 +48,8 @@ data Profile = Profile
     command :: Maybe (FilePath, [ByteString]),
     -- | what is started, from the command canopy was given
     launch :: Launch -> Launch,
+    -- | how an input is sent (§7.5)
+    submit :: SubmitStyle,
     -- | how a block ended, from its output as plain text, for a child whose
     -- marks do not say (D32); 'Nothing' leaves it
     -- 'Canopy.Session.Block.Unknown'

@@ -35,6 +35,8 @@ module Canopy.Session.Frame
     abandoned,
     marksOutput,
     samePrompt,
+    maybeSamePrompt,
+    endOmitted,
     withinPrompt,
     drawingPrompt,
     awaitingPromptEnd,
@@ -247,6 +249,17 @@ marksOutput = (.output)
 -- given whether it is known to be no lower than the last mark.
 samePrompt :: Bool -> Marks -> Bool
 samePrompt notBelow k = k.drawing && (notBelow || k.promptEnd == Marked)
+
+-- | Whether a primary prompt's start, on a lower row than the last, may be one
+-- more of the prompt being drawn all the same: an input's echo came between
+-- them, and no prompt has yet shown whether the child marks its end
+-- (regression 159).
+maybeSamePrompt :: Marks -> Bool
+maybeSamePrompt k = k.drawing && k.promptEnd == NotKnown
+
+-- | The child has drawn a prompt and marked no end of it.
+endOmitted :: Marks -> Marks
+endOmitted = unended
 
 -- | Whether a continuation prompt's start is a later line of the primary
 -- prompt being drawn.

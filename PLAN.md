@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.6). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.7). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -706,13 +706,16 @@ budgets met, or each miss recorded (§13).
 
 - `SubmitStyle`: `Channel` (one frame on fd 3), `Lines`, `Bracketed` (auto when child set 2004, via
   the paste encoder), `Wrapped`, `BlankLineTerminated`, `Custom` (§7.5).
-- Input queued in `Starting`/`Busy` as type-ahead, shown dimmed.
+  **Done**, in `Canopy.Session.Submit`; `Generic` is `Bracketed`. Lines end in `\r`, as §7.5 says, where M3.4 sent `\n`.
+- Input queued in `Starting`/`Busy` as type-ahead, shown dimmed. **Done.**
 - An input queued behind one of several lines goes out at the prompt after the first line, so its block
   gets a later line's output and status. `Bracketed` should avoid most of it (to be checked: the marks
   bash sends for such an input). For `Lines`, hold the queue while lines are unread, only for a child
   that has marked a continuation prompt, as holding it would hang one that does not; each new primary
   prompt counts off a line, and C-c clears the count. Tests: `a\nb` pasted and `later` queued, each
   status in its own block; and a child with unmarked continuation prompts does not hang.
+  **Done** (regression 157), for every child, since the quiet timer ends the wait (D54). Checked: bash, zsh and
+  PyREPL take a paste as one submission.
 - An input submitted at a primary prompt while the child has pasted lines left to read drops their count
   (regression 130 kept it at a continuation prompt only), so the input's own output can be in no block, and
   C-c may not reach it. Proposed: carry the count into the new submission, apart from the count that
@@ -720,14 +723,17 @@ budgets met, or each miss recorded (§13).
   would otherwise hang an unfinished input. Tests: from a child that marks only `A` and `B`, `a\nb` pasted
   and `c` submitted at the prompt after `a`, each output in a block; and pasted lines that `read` or `cat`
   takes, then an unfinished `for`, which gets its next line.
+  **Done** (regression 158), once the child has gone quiet; before that the input waits, and gets its own block. C-c
+  there interrupts the child (regression 161).
 - Inputs typed before bash's first prompt, with Ghostty's integration and a slow prompt (30 ms), have
   each one's output in the next one's block: the second start mark comes a row lower, before any `B` has
   shown that the child sends one (§7.3). To decide: how to tell before the first `B`; proposed, hold the
   second queued input until the first prompt's `B` or the first input's `C` or `D`, without hanging a
   child that sends only `A`. Test: regression 125's transcript, with the inputs queued in `Starting`.
+  **Done** (regression 159): what waits is told by the next mark, or by the child going quiet.
 - `InputFocus` (§6.4, D26): the quiet timer and its termios read; `ToProgram` on a cursor left
   mid-row, `Masked` when the child cleared `ECHO`; the focus in the prompt and its toggle key;
-  masked input kept out of history.
+  masked input kept out of history. **Done**: the key is `C-x o`.
 - C-d at a continuation prompt, in zsh: zsh answers it at `for>` with a list of completions and no
   mark, and goes on waiting there, so what is queued behind it waits until C-c (§6.4). To decide: a way out that
   needs no mark; proposed, the quiet timer releases the queue, without undoing regression 133. The same
@@ -735,7 +741,11 @@ budgets met, or each miss recorded (§13).
   so the input goes out as more of what the C-d ended. Going `Busy` there, as the queue does, closes
   that race but holds the input in zsh, so it waits for the way out. Tests: `if x`, C-d, `later`, from a
   child that answers the C-d with a primary prompt, and from one that prints text and no mark.
-- Scripted-child tests: a program that reads a line in the middle of a block; a password prompt.
+  **Done**, as proposed (regressions 160 and 162). zsh with many completions asks whether to list them, and takes the
+  released input's first key as the answer.
+- Scripted-child tests: a program that reads a line in the middle of a block; a password prompt. **Done**, and on a real
+  terminal. Checked by hand over bash with Ghostty's double start marks and a slow prompt, and over zsh. **M3.7 is
+  done.**
 
 ### M3.8 Echo suppression
 
@@ -758,6 +768,8 @@ budgets met, or each miss recorded (§13).
   `D;<status>` itself, and discards unread terminal input at each prompt. Resolves §14.2's check on
   it.
 - `Canopy.Profile.Builtin.Ghci`.
+- C-d at the prompt of a child that submits on a side channel: M3.7 sends it to the terminal, which such a child
+  does not read there. To decide: close the channel, or have the bootstrap end on it.
 
 ### M3.10 Regex and sentinel framing
 
@@ -787,6 +799,8 @@ budgets met, or each miss recorded (§13).
 - `Paging Primary` (D31): raw mode on the primary screen passes input through and keeps the inline
   display; it starts only after the quiet timer. Test: haskeline going raw before its prompt does
   not start it.
+  It replaces the masked focus that M3.7 gives any program with its echo off, but a raw password prompt (sudo's
+  `pwfeedback`) must stay masked where canopy draws what is typed.
 - Paste into a full-screen child through the safety check; `Rejected` asks (§8.5).
 
 ### M3.13 Transcript view

@@ -230,7 +230,7 @@ session bursts = do
           sync = Synchronized,
           reflow = Rewraps
         }
-  (m, drawn) <- playWith testSettings small [Expect (Sent (t <> "\n")) | t <- sentBy bursts] bursts
+  (m, drawn) <- playWith testSettings small [Expect (Sent (t <> "\r")) | t <- sentBy bursts] bursts
   for_ drawn $ \case
     Live d -> Screen.draw screen d
     Committed ds -> traverse_ (Screen.enqueue screen . Screen.Document) ds

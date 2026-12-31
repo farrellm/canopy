@@ -23,6 +23,11 @@ data Command
     SpawnChild Launch Size
   | -- | Write to the child's terminal, as its keyboard (§6.3).
     SendChild ChildId ByteString
+  | -- | Write a text to the child's terminal as a bracketed paste, and Enter
+    -- after it (§7.5).
+    PasteToChild ChildId Text
+  | -- | Send a text on the child's side channel, as one frame (§7.5).
+    SubmitToChild ChildId Text
   | -- | Interrupt the child, as Ctrl-C does (§6.2).
     InterruptChild ChildId
   | -- | Resize the child's terminal and its emulator; the emulator's report
@@ -49,6 +54,13 @@ data Command
     -- synchronized-output hold that begins now has lasted too long. It
     -- replaces the last one asked for.
     LimitHold Word
+  | -- | Set the quiet timer (§6.4): report 'Canopy.App.Event.Quiet' with this
+    -- number once nothing has replaced it for as long as a child takes to go
+    -- quiet.
+    WatchQuiet Word
+  | -- | Read the child's terminal settings now, and where its cursor is;
+    -- answered by 'Canopy.App.Event.Looked'.
+    LookAt ChildId
   | -- | End the child's synchronized-output hold.
     EndHold
   | -- | Print documents above the live region, into the host's scrollback

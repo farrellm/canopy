@@ -30,6 +30,11 @@ sees only its target, so it names nothing (D48).
   §12.2). The commit
   watermark is the one tracked ref, in `Canopy.App.Interpret`'s `State`; the core moves it and captures
   from it by command. A block is a `BlockId` in the model and its content in `Canopy.Session.Store`.
+- **Submission and input focus** (§6.4, §7.5, M3.7). `Canopy.Session.Submit.sending` says what an input is sent as.
+  Anything that waits for a mark needs a way out by the quiet timer (`WatchQuiet`, `Quiet`, D54): add its case to
+  `wentQuiet`, and to `outputTaken` if it may wait in a state that sets no timer. What is typed for the running
+  program is no input: it goes through neither the queue, the history nor a completer, and `keepSecret` drops
+  masked text that is not entered. In a scripted session a burst of no events (`[]`) rings the alarms.
 - **`Canopy.Profile`** (§7.1) gains each field with the step that uses it. A new built-in goes in
   `Canopy.Profile.Builtin.builtins`; a command selects by its program's name, never by the project.
 
