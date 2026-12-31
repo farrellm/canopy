@@ -746,6 +746,10 @@ freed before the terminal is: with the terminal's tag it could outlive its `free
   terminal at the cell's viewport position, which is right only while the terminal is the frame's
   moment. So each terminal counts the calls that change it, a frame records the count, and a linked
   cell's `uri` is `Nothing` in a held frame or once the count has moved.
+- **A cell erased with a background says which colour the program named** (M3.6). Such a cell has no style, and
+  its background resolved to RGB does not tell a palette entry from a direct colour that equals it. So
+  `Cell.erased` is a `CellColor`, read from the raw cell's content, and only where a cell has a background that
+  its style does not name.
 
 ### 4.4 Typed keys
 
@@ -2743,7 +2747,10 @@ view :: Model -> ChildFrame -> Maybe Doc
 `ChildFrame` is plain data the shell makes for each frame: the copied `Cell`s of the running block's
 dirty rows (§4.3), and the child terminal's palette, now and as it started. It is an argument and not part of
 the model, so no frame's cells are kept. A palette colour that the child has not changed stays the host's
-palette colour, so the user's theme applies; one it has changed is resolved to its RGB value. Committed output
+palette colour, so the user's theme applies; one it has changed is resolved to its RGB value. This goes by the
+colour the program named, also for a cell erased with a background (`Cell.erased`, §4.3), and never by looking
+for an entry of the same RGB value (regression 155). The palette is the frame's, so while synchronized output is
+held it is the one from when the hold began, as the rows are (§4.3, regression 156). Committed output
 keeps palette indexes either way, since the formatter writes them (D53). The result is tendril's `Doc`, as its
 own driver's is, and `Nothing` is no live region.
 
@@ -3445,7 +3452,8 @@ every cell 699 KB from 796, styled 990 KB from 1,150, unicode 529 KB from 773, 2
 from 28.7; time at parity or better. `Rgb`'s channels are strict and unpacked (§10.7)
 (2026-11-12): styled every cell 902 KB from 990, cursor and colours 65 KB from 88, 24 frames
 22.5 MB from 24.7, the rest unchanged. Making `Cell` strict as well cost 138 KB a full frame, and
-building the colour's `Just` strictly changed nothing; neither was kept.
+building the colour's `Just` strictly changed nothing; neither was kept. `Cell.erased` (2026-12-29) is a word a
+cell more: 16 KB a full frame, 2–3%, with the time unchanged. The baseline was not regenerated.
 
 **Editing (M2.4)**, `tendril-bench`: one command in about 1 MiB of mixed text (words, accents, Han,
 emoji with skin tones), as lines of 80 code points and as one line. The command is a motion at the

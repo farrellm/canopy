@@ -10,7 +10,7 @@ module Ghostty.Effectful.Cell
 where
 
 import Ghostty.Effectful.Color (Rgb)
-import Ghostty.Effectful.Style (Style)
+import Ghostty.Effectful.Style (CellColor, Style)
 
 -- | One cell of a row.
 data Cell = Cell
@@ -28,6 +28,10 @@ data Cell = Cell
     -- style or the cell's own content sets it; 'Nothing' for the terminal's
     -- default
     background :: Maybe Rgb,
+    -- | the background colour the cell was erased with, as the program named
+    -- it. Such a cell has no text, and its style names no background.
+    -- 'Ghostty.Effectful.Style.DefaultColor' for any other cell
+    erased :: CellColor,
     -- | the OSC 8 link the cell is part of, if any
     hyperlink :: Maybe Hyperlink,
     -- | whether DECSCA protects the cell from selective erase

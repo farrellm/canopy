@@ -78,6 +78,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
     block and on the host, where it could be missing from both (regression 153).
   - A full-screen program that ends inside synchronized output no longer has its rows drawn as the block's
     output until that ends (regression 154).
+  - A line erased with a direct colour that equals an entry of the palette is drawn in that colour, where it was
+    drawn in the host's theme. `Cell.erased` (`ghostty-effectful`) says which colour a cell was erased with, as
+    the program named it (regression 155).
+  - A palette colour that a program changes inside synchronized output is not seen until that ends (regression 156).
   - A resize while the host takes no bytes no longer holds the loop, and `C-c`, until it does (regression 147).
 - Profiles, framing and blocks (M3.5, DESIGN.md §6.4, §7.1, §7.3, D51): `Canopy.Profile` (what selects a
   profile, what it starts, how it reads a block's status) and the generic one;

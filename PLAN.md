@@ -692,13 +692,15 @@ budgets met, or each miss recorded (§13).
   the loop does not wait for a frame because of what is held. The 100 MB figures (§12.3) are the same for short lines.
 - Screen goldens: output while typing; a `\r` progress bar animates in place and is committed once. **Done**, with
   scrolling, a clear, a hold, and rows drawn by a cursor that moves up.
-- Next, in a CR of its own: a cell erased with a background keeps where its colour came from. `Cell.background`
+- In a CR of its own: a cell erased with a background keeps where its colour came from. `Cell.background`
   is already RGB, so `Canopy.App.View` looks for a palette entry of that colour, and a true colour that equals
   one is drawn in the user's theme. libghostty says which it is (`GHOSTTY_CELL_DATA_CONTENT_TAG`, then
   `COLOR_PALETTE` or `COLOR_RGB`), so `Cell` should carry a `CellColor`, read only where a background is present
   and the style names none, and the view's `entries` map goes. Tests, as a numbered regression: `ESC[48;2;r;g;bm
   ESC[K` with a palette entry's own RGB stays RGB, `ESC[44m ESC[K` stays entry 4, and so does the second of two
   entries of one colour. The render benchmark's allocation gate holds (§12.3).
+  **Done** (regression 155): `Cell.erased`, beside the resolved `background`. A direct colour is the resolved one,
+  so only the content tag and the palette's index are read. **M3.6 is done.**
 
 ### M3.7 Submission, queueing and input focus
 

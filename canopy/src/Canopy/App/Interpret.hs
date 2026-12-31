@@ -22,7 +22,7 @@ where
 import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Host (Host, alarm, commit, commitOutput)
-import Canopy.App.View (ChildFrame, Showing (..), newChildFrame, noChildFrame)
+import Canopy.App.View (ChildFrame (..), Showing (..), noChildFrame)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
 import Canopy.Session.Block (Piece (..))
@@ -44,7 +44,7 @@ import Ghostty.Effectful.Event (TerminalEvent (..))
 import Ghostty.Effectful.Format (Format (..), FormatOptions (..), Range (..), RowEnd (..), formatOptions, formatRange, rowEnd, rowWraps)
 import Ghostty.Effectful.Mode (ModeKey (..))
 import Ghostty.Effectful.Point (Coord (..), KnownCoord, Point (..))
-import Ghostty.Effectful.Render (RenderState, cells, dirtyRows, rowY, withFrame, withRenderState)
+import Ghostty.Effectful.Render (FrameData (..), RenderState, cells, dirtyRows, getF, rowY, withFrame, withRenderState)
 import Ghostty.Effectful.Style (defaultStyle)
 import Ghostty.Effectful.Terminal (GridSize (..), Screen (..), Terminal, TerminalData (..), TerminalOption (..), TrackedRef, extent, feed, fromExtent, getT, moveRef, noCellPixels, refPoint, setT, track)
 import Ghostty.Effectful.Terminal qualified as Terminal
@@ -403,13 +403,16 @@ childFrame t rs how = do
     else whenPrimary t (noChildFrame base) $ do
       region <- gets (.held) >>= maybe (Just <$> liveRows t) pure
       -- Consumed whatever is drawn, so what changed is always copied.
-      withFrame rs $ \f -> do
+      -- The palette is the frame's too: a held frame keeps the one that its
+      -- rows were to be drawn with (regression 156).
+      palette <- withFrame rs $ \f -> do
         changed <- dirtyRows f >>= traverse (\r -> (fromIntegral (rowY r),) <$> cells r)
         update (\s -> s {copied = IntMap.union (IntMap.fromList changed) s.copied})
+        getF f RenderColorPalette
       copied <- gets (.copied)
       high <- fromIntegral <$> getT t Rows
-      pal <- getT t ColorPalette
-      pure (newChildFrame (maybe [] (cutRows (how == ToLast) (IntMap.takeWhileAntitone (< high) copied)) region) pal base)
+      let rows = maybe [] (cutRows (how == ToLast) (IntMap.takeWhileAntitone (< high) copied)) region
+      pure ChildFrame {rows, palette, basePalette = base}
 
 -- | The rows from the watermark's to the cursor's, and if asked, on to the
 -- last that holds anything.
