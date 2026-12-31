@@ -153,6 +153,8 @@ static size_t write_some(int fd, const uint8_t *buf, size_t len, int *err) {
 }
 
 long canopy_pty_write_unechoed(int fd, const uint8_t *buf, size_t len) {
+  /* What a child that takes its terminal over changes. The same settings as
+   * echoingAgain's in Canopy.Child.Pty, which must agree. */
   const tcflag_t watched = ICANON | ISIG | ECHO | ECHONL;
   struct termios t;
   if (tcgetattr(fd, &t) != 0) {

@@ -386,7 +386,9 @@ echoingAgain before now
   | otherwise = now
   where
     unechoed = before `withoutMode` EnableEcho
-    -- What a child that takes its terminal over changes.
+    -- What a child that takes its terminal over changes. The same settings as
+    -- canopy_pty_write_unechoed's in canopy_pty.c, which must agree: if not,
+    -- 'termios' may say that the echo is off, as for a password.
     watched = [ProcessInput, KeyboardInterrupts, EnableEcho, EchoLF]
 
 -- | Set the terminal's size. The kernel sends @SIGWINCH@ to the child's
