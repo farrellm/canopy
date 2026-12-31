@@ -61,6 +61,9 @@ data Command
   | -- | Read the child's terminal settings now, and where its cursor is;
     -- answered by 'Canopy.App.Event.Looked'.
     LookAt ChildId
+  | -- | Note which process group has the child's terminal, at a primary prompt:
+    -- its line editor's, which a later 'LookAt' compares with (§6.4).
+    NotePrompt ChildId
   | -- | End the child's synchronized-output hold.
     EndHold
   | -- | Print documents above the live region, into the host's scrollback

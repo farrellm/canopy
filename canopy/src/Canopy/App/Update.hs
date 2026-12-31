@@ -93,8 +93,8 @@ handle ev m = case ev of
   Quiet n
     | n == m.quiets -> wentQuiet m
     | otherwise -> (m, [])
-  Looked c set midRow
-    | liveChild m.child == Just c -> (refocus set midRow m, [])
+  Looked c set midRow job
+    | liveChild m.child == Just c -> (refocus set midRow job m, [])
     | otherwise -> (m, [])
   -- The answer's own time is not the editor's concern: only typing and
   -- deleting coalesce, and they are host input.
@@ -237,12 +237,15 @@ heldBack sub m = sub.unread > 0 && not (Seq.null m.queued)
 -- nothing: its own line editor has the terminal, echo off, at a
 -- continuation prompt that it does not mark, say. But a line editor reads keys,
 -- so a terminal that reads lines with its echo off is a program's that asks for
--- a password, run by a shell that marks no output's start (regression 167).
-refocus :: Maybe Termios -> Bool -> Model -> Model
-refocus set midRow m = case m.child of
+-- a password, run by a shell that marks no output's start (regression 167). So
+-- is one with its echo off that another process group has than at the prompt,
+-- however it reads: a shell gives what it runs a group of its own (regression
+-- 169).
+refocus :: Maybe Termios -> Bool -> Bool -> Model -> Model
+refocus set midRow job m = case m.child of
   Busy sub _
     | sub.progress == Finished -> m
-    | sub.progress == Sent && not readsLine && (Frame.marksOutput m.marks || Frame.awaitingPromptEnd m.marks) ->
+    | sub.progress == Sent && not asksPassword && (Frame.marksOutput m.marks || Frame.awaitingPromptEnd m.marks) ->
         m & #child .~ Busy sub (if sub.chosen == Just ToRunning then ToProgram Visible else TypeAhead)
     | not echoes && sub.chosen /= Just (ToQueue True) -> m & #child .~ Busy sub (ToProgram Masked)
     | otherwise -> case sub.chosen of
@@ -256,7 +259,7 @@ refocus set midRow m = case m.child of
   where
     now = set <|> m.termios
     echoes = maybe True (.echo) now
-    readsLine = not echoes && maybe False (.canonical) now
+    asksPassword = not echoes && (job || maybe False (.canonical) now)
 
 -- | The user says that what is typed goes the other way. The child is looked at
 -- to say whether it is masked.
@@ -590,7 +593,7 @@ endUnfinished sub end m =
 sendInput :: ChildId -> ChildState -> Text -> Doc -> Model -> (Model, [Command])
 sendInput c prompt t shown m =
   ( m' & #quiets %~ (+ 1) & #child .~ Busy (sub & #unread %~ (+ lineCount) & #endedBy .~ (if T.null (T.strip t) then AnyPrimary else NewPrompt)) TypeAhead,
-    CommitDocs [shown] : map send ways
+    CommitDocs [shown] : [NotePrompt c | isNothing unfinished] <> map send ways
   )
   where
     unfinished = submission prompt

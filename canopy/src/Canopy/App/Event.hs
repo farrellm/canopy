@@ -66,8 +66,9 @@ data Event
     Quiet Word
   | -- | How the child is found to be ('Canopy.App.Command.LookAt'): its
     -- terminal's settings, if they could be read, and whether its cursor is
-    -- past the start of a row.
-    Looked ChildId (Maybe Termios) Bool
+    -- past the start of a row, and whether another process group has the
+    -- terminal than at the last prompt an input was sent at.
+    Looked ChildId (Maybe Termios) Bool Bool
   | -- | An answer to one of the editor's requests (§5.5).
     EditorAnswer Answer
   deriving stock (Eq, Show)

@@ -52,6 +52,7 @@ module Canopy.Child.Pty
     resize,
     Termios (..),
     termios,
+    foreground,
 
     -- * The side channel
     Channel,
@@ -82,12 +83,13 @@ import System.Posix.Terminal
     TerminalState (..),
     controlChar,
     getTerminalAttributes,
+    getTerminalProcessGroupID,
     setTerminalAttributes,
     terminalMode,
     withMode,
     withoutMode,
   )
-import System.Posix.Types (Fd (..), ProcessID)
+import System.Posix.Types (Fd (..), ProcessGroupID, ProcessID)
 import System.Timeout (timeout)
 import Tendril.Term.Input (Size (..))
 
@@ -404,6 +406,15 @@ termios p = do
           pure $! case before of
             Nothing -> now
             Just b -> fromMaybe now (echoingAgain b now)
+
+-- | The terminal's foreground process group, read from the master
+-- (@tcgetpgrp@; on Linux a master reports its slave's), if it has one: a
+-- shell gives each command it runs a group of its own, and takes the terminal
+-- back for its line editor (§6.4). Throws @EBADF@ once 'close' has begun.
+foreground :: Pty -> IO (Maybe ProcessGroupID)
+foreground p = do
+  g <- usingOpen "foreground" p.fds (getTerminalProcessGroupID p.master)
+  pure (g <$ guard (g > 0))
 
 -- | The child's side channel, if it was started with one.
 channel :: Pty -> Maybe Channel

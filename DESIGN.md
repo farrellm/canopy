@@ -2238,6 +2238,7 @@ data Child :: Effect where
   Interrupt :: ChildId -> Child m ()                -- as Ctrl-C does (§6.2)
   Resize   :: ChildId -> Size -> Child m ()
   Settings :: ChildId -> Child m (Maybe Termios)    -- read now; for a child gone quiet (§6.4)
+  Foreground :: ChildId -> Child m (Maybe ProcessGroupID)  -- read now, tcgetpgrp on the master (§6.4)
   -- output, termios changes and exit arrive as ChildEvents through a sink, not as return values
 
 data ChildEvent                                    -- Canopy.Child.Model, with Launch and Termios
@@ -2403,6 +2404,12 @@ typed input goes (D26):
   the terminal, echo off, at a continuation prompt that it does not mark, say. There the focus stays `TypeAhead`
   unless the user says otherwise. A line editor reads keys, so where the terminal reads lines (`ICANON`) with its
   echo off it is a password prompt all the same: a shell may mark `D` and never `C` (regression 167).
+  So it is with its echo off and another process group in the foreground than at the prompt, however it reads: a
+  shell gives a command a group of its own, and a prompt that draws a star for each key reads keys (regression
+  169). The group at the prompt is noted just before an input is sent, and is not taken to be the child's own: a
+  wrapper that canopy started may have started the shell. What the shell runs in its own group cannot be told from
+  its line editor: a command in `$(…)`, or after `set +m`, and a builtin that reads keys (zsh's `read -sk`,
+  fish's `read -s`). In a shell that marks no `C`, what is typed there is not masked, nor is it after `C-x o`.
 - Until M3.12's `Paging Primary`, a program that reads keys itself is `Masked` too, since it cleared `ECHO`, and
   gets lines. A password prompt that draws a star for each key does the same, so raw mode does not say that
   the input may be shown.

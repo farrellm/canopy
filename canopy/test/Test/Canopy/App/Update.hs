@@ -250,7 +250,7 @@ tests =
         cs @?= [WatchQuiet m.quiets]
         snd (continue m [quiet m]) @?= [LookAt c0]
         focus m @?= TypeAhead
-        let (m1, _) = continue m [Looked c0 (Just cooked) True]
+        let (m1, _) = continue m [Looked c0 (Just cooked) True False]
         focus m1 @?= ToProgram Visible
         -- What is typed is no input: it is printed by its echo alone.
         let (m2, cs2) = continue m1 (typed ["bob"])
@@ -262,42 +262,52 @@ tests =
         -- Its output is looked at at once, and a row that ends is no question.
         let (m3, cs3) = continue m2 [Fed c0 Unplaced []]
         cs3 @?= [LookAt c0]
-        focus (fst (continue m3 [Looked c0 (Just cooked) False])) @?= TypeAhead
+        focus (fst (continue m3 [Looked c0 (Just cooked) False False])) @?= TypeAhead
         -- And its end is.
         focus (fst (continue m3 [marks [CommandEnd (Just 0) ""]])) @?= TypeAhead,
       testCase "a password is masked, and is in no history, input or later line" $ do
-        let asks = [Looked c0 (Just cooked {echo = False}) True]
+        let asks = [Looked c0 (Just cooked {echo = False}) True False]
             (m, cs) = continue running (asks <> keys "s3cret")
         focus m @?= ToProgram Masked
         cs @?= []
         shown m @?= ["hidden> ******"]
         snd (continue m [enter]) @?= [SendChild c0 "s3cret\r"]
         -- The program gives up on it.
-        let (m1, _) = continue m [Looked c0 (Just cooked) False]
+        let (m1, _) = continue m [Looked c0 (Just cooked) False False]
         shown m1 @?= ["> "]
         let (m2, cs2) = continue m [marks [CommandEnd (Just 1) "", primary], enter]
         filter isSend cs2 @?= [SendChild c0 "\r"]
         shown m2 @?= ["> "]
         -- What was typed before it asked is the user's still.
-        shown (fst (continue running (keys "ls" <> asks <> [Looked c0 (Just cooked) False]))) @?= ["> ls"],
+        shown (fst (continue running (keys "ls" <> asks <> [Looked c0 (Just cooked) False False]))) @?= ["> ls"],
       -- Regression 163 (DESIGN.md §6.4): with no match to show, the search drew
       -- the input itself.
       testCase "regression 163: a history search opened over a password does not show it" $ do
-        let (m, _) = continue running ([Looked c0 (Just cooked {echo = False}) True] <> keys "s3cret" <> [ctrl 'r'])
+        let (m, _) = continue running ([Looked c0 (Just cooked {echo = False}) True False] <> keys "s3cret" <> [ctrl 'r'])
         shown m @?= ["hidden> ******", "history search: "],
       -- Regression 164 (DESIGN.md §6.4): undo brought it back, in the open.
       testCase "regression 164: a password that was deleted or is being quoted into is dropped too" $
         for_ [replicate 6 (HostInput (millis 3) (Key (keyEvent (key Backspace)))), [ctrl 'q']] $ \before -> do
-          let (m, _) = continue running ([Looked c0 (Just cooked {echo = False}) True] <> keys "s3cret" <> before <> [marks [CommandEnd (Just 1) "", primary]])
+          let (m, _) = continue running ([Looked c0 (Just cooked {echo = False}) True False] <> keys "s3cret" <> before <> [marks [CommandEnd (Just 1) "", primary]])
           shown m @?= ["> "]
           shown (fst (continue m [ctrl '_'])) @?= ["> "],
       -- Regression 167 (DESIGN.md §6.4): it was typed, or queued as an input, in
       -- the open. A shell may mark its command's end and never its start.
       testCase "regression 167: a password is masked in a shell that marks no output's start" $ do
-        let asks = Looked c0 (Just cooked {echo = False}) True
+        let asks = Looked c0 (Just cooked {echo = False}) True False
             started = fst (run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [CommandEnd (Just 0) "", primary, InputStart]] <> typed ["sudo"]))
         focus (fst (continue started [asks])) @?= ToProgram Masked
         focus (fst (continue started ([ctrl 'x'] <> keys "o" <> [asks]))) @?= ToProgram Masked,
+      -- Regression 169 (DESIGN.md §6.4): one that draws a star for each key
+      -- reads keys, so it passed for the shell's line editor, in the open.
+      testCase "regression 169: so is one that reads keys, if it has the terminal in the shell's place" $ do
+        let asks = Looked c0 (Just cooked {canonical = False, echo = False}) True
+            (started, cs) = run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [CommandEnd (Just 0) "", primary, InputStart]] <> typed ["sudo"])
+        filter (== NotePrompt c0) cs @?= [NotePrompt c0, NotePrompt c0]
+        focus (fst (continue started [asks True])) @?= ToProgram Masked
+        focus (fst (continue started ([ctrl 'x'] <> keys "o" <> [asks True]))) @?= ToProgram Masked
+        -- The line editor's own.
+        focus (fst (continue started [asks False])) @?= TypeAhead,
       -- Regression 168 (DESIGN.md §6.4): the timer of the output before the
       -- prompt rang after the next input was sent, before the child had read it.
       testCase "regression 168: a quiet timer set before an input was sent says nothing of it" $ do
@@ -306,7 +316,7 @@ tests =
         snd (continue m1 [quiet m]) @?= [],
       testCase "a key says where what is typed goes, until the submission ends" $ do
         let toggle = [ctrl 'x', HostInput (millis 9) (Key (keyEvent (key (Char 'o'))))]
-            looked = Looked c0 . Just
+            looked set midRow = Looked c0 (Just set) midRow False
             silent = cooked {echo = False}
             (m, cs) = continue running toggle
         cs @?= [LookAt c0]
@@ -324,7 +334,7 @@ tests =
         -- At a prompt it does nothing.
         snd (run (atPrompt <> toggle)) @?= [CommitLoose, MoveWatermark],
       testCase "a shell at a prompt that it does not mark is not a program that asks" $ do
-        let (m, _) = run (atPrompt <> [marks ran] <> typed ["for x"] <> [Looked c0 (Just cooked {canonical = False, echo = False}) True])
+        let (m, _) = run (atPrompt <> [marks ran] <> typed ["for x"] <> [Looked c0 (Just cooked {canonical = False, echo = False}) True False])
         focus m @?= TypeAhead,
       testCase "a blank input's prompt needs no other mark" $ do
         let (m, _) = run (atPrompt <> [marks ranTo] <> typed [" ", "b"])

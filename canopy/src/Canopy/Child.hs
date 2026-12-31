@@ -34,6 +34,7 @@ module Canopy.Child
     interrupt,
     resize,
     settings,
+    foreground,
 
     -- * On a pseudo-terminal
     runChildPty,
@@ -70,6 +71,7 @@ import Effectful.Exception (bracket)
 import Effectful.State.Static.Local (evalState, get, gets, modify, put)
 import Effectful.TH (makeEffect)
 import System.Posix.Process (ProcessStatus)
+import System.Posix.Types (ProcessGroupID)
 import Tendril.Term.Input (Size)
 
 -- | A child process on a terminal.
@@ -97,6 +99,10 @@ data Child :: Effect where
   -- | Its terminal's settings, read now: a child can change them and write
   -- nothing, and then no event says so (§6.4). 'Nothing' if it is gone.
   Settings :: ChildId -> Child m (Maybe Termios)
+  -- | Its terminal's foreground process group, read now, which says whether a
+  -- shell or a command it runs has the terminal (§6.4). 'Nothing' if it is
+  -- gone.
+  Foreground :: ChildId -> Child m (Maybe ProcessGroupID)
 
 type instance DispatchOf Child = Dynamic
 
@@ -165,6 +171,7 @@ runChildPty sink act =
                 -- One ioctl; it fails only once the terminal is closing.
                 >>= traverse_ (\r -> void (try @IOException (Pty.resize r.pty sz)))
           Settings c -> liftIO (lookupChild cs c >>= fmap join . traverse (\r -> terminalSettings r.pty))
+          Foreground c -> liftIO (lookupChild cs c >>= fmap join . traverse (\r -> join . rightToMaybe <$> try @IOException (Pty.foreground r.pty)))
       )
       act
 
@@ -351,7 +358,7 @@ data ScriptError
 -- steps up to the first 'Expect' when it starts, and on to the next each
 -- time it is sent what that one expects. One that has exited drops what
 -- it is sent, as on a terminal; one whose steps have run out fails on it. Its
--- settings are those it last changed to.
+-- settings are those it last changed to, and it has no process group.
 runChildScripted ::
   (Error ScriptError :> es) =>
   (ChildEvent -> Eff es ()) ->
@@ -376,6 +383,7 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty) . ev
   Interrupt c -> received c Interrupted
   Resize c sz -> received c (Resized sz)
   Settings c -> gets (Map.lookup c)
+  Foreground _ -> pure Nothing
   where
     received cid s = do
       (ss, live) <- get

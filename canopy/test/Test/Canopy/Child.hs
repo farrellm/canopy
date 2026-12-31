@@ -9,6 +9,7 @@ import Canopy.Child
     Sent (..),
     Step (..),
     channelFrame,
+    foreground,
     interrupt,
     resize,
     runChildPty,
@@ -145,7 +146,21 @@ pty =
         liftIO $ fmap (.echo) set @?= Just False
         send cid "b\n"
         _ <- liftIO (eventsUntilEnd q)
-        settings cid >>= liftIO . (@?= Nothing),
+        settings cid >>= liftIO . (@?= Nothing)
+        foreground cid >>= liftIO . (@?= Nothing),
+    testCase "a command that a shell runs has the terminal in its place" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (child "sh" ["-c", "set -m; echo one; read x; (echo two; read x); echo three; read x"])
+        let at t = liftIO (outputUntil q cid t) >> foreground cid
+        shell <- at "one"
+        send cid "a\n"
+        job <- at "two"
+        send cid "b\n"
+        after <- at "three"
+        liftIO $ do
+          assertBool "the shell has it" (isJust shell)
+          assertBool "the command has it" (isJust job && job /= shell)
+          after @?= shell,
     testCase "a resize reaches the child" $
       withChildren 64 $ \q -> do
         cid <- spawnOk (child "sh" ["-c", "read x; stty size"])

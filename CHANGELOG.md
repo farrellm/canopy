@@ -71,7 +71,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
     one that was deleted once the program stops asking (regression 164).
   - An input queued behind one of several lines goes out once the child is quiet also where those were sent at its
     first prompt (regression 165), and waits for them too where one of them is continued (regression 166).
-  - A password is masked also in a shell that marks its commands' ends and not their starts (regression 167).
+  - A password is masked also in a shell that marks its commands' ends and not their starts (regression 167), also at
+    a prompt that reads keys, as sudo's with `pwfeedback` does, if the shell gives the command a process group
+    (regression 169).
   - The quiet timer of the output before an input does not ring for that input (regression 168).
 - The view (M3.6, DESIGN.md §7.3, §8.3, §12.2, D52, D53): a running block's output is shown as it comes, so a
   progress bar animates in place, and is printed into the host's scrollback, once, as it scrolls out of the

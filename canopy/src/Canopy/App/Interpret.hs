@@ -49,6 +49,7 @@ import Ghostty.Effectful.Render (FrameData (..), RenderState, cells, dirtyRows, 
 import Ghostty.Effectful.Style (defaultStyle)
 import Ghostty.Effectful.Terminal (GridSize (..), Screen (..), Terminal, TerminalData (..), TerminalOption (..), TrackedRef, extent, feed, fromExtent, getT, moveRef, noCellPixels, refPoint, setT, track)
 import Ghostty.Effectful.Terminal qualified as Terminal
+import System.Posix.Types (ProcessGroupID)
 import Tendril.Editor (Answer (..))
 import Tendril.Effect (Completer, History, completions, recall, remember, suggestion)
 import Tendril.Term.Input (Size (..))
@@ -73,6 +74,9 @@ data ChildScreen s = ChildScreen
     copied :: IntMap (Vector Cell),
     -- | whether the child's line editor takes a bracketed paste, as last told
     pastes :: Bool,
+    -- | the process group that had the child's terminal at the last prompt an
+    -- input was sent at, if it is known
+    promptGroup :: Maybe ProcessGroupID,
     -- | the palette the terminal started with
     basePalette :: Palette
   }
@@ -110,7 +114,7 @@ withChildScreen t act = do
   ref <- track t (Point @'Active 0 0)
   base <- getT t ColorPalette
   withRenderState t $ \rs ->
-    evalState ChildScreen {watermark = ref, placed = AtMark, held = Nothing, unended = noLine, copied = mempty, pastes = False, basePalette = base} (act rs)
+    evalState ChildScreen {watermark = ref, placed = AtMark, held = Nothing, unended = noLine, copied = mempty, pastes = False, promptGroup = Nothing, basePalette = base} (act rs)
 
 -- | Have the terminal's scrollback hold at least 20,000 rows of this many
 -- columns: a row takes 8 bytes a cell, and a little more. The limit is in bytes
@@ -152,9 +156,16 @@ command t = \case
   LimitHold n -> [] <$ alarm HoldTimer 1_000_000 (HoldExpired n)
   WatchQuiet n -> [] <$ alarm QuietTimer quietAfter (Quiet n)
   LookAt c -> do
+    -- The group after the settings: were it read first, a program that took
+    -- the terminal between the two would pass for the line editor.
     set <- Child.settings c
+    now <- Child.foreground c
+    atPrompt <- gets (.promptGroup)
     x <- getT t CursorX
-    pure [Looked c set (x > 0)]
+    pure [Looked c set (x > 0) (fromMaybe False ((/=) <$> atPrompt <*> now))]
+  NotePrompt c -> do
+    g <- Child.foreground c
+    [] <$ update (\s -> s {promptGroup = g})
   EndHold -> [] <$ (setT t (SetMode ModeSynchronizedOutput) False >> holding t False)
   Remember e -> [] <$ remember e
   AskHistory q -> one . EditorAnswer . Recalled q <$> recall q
