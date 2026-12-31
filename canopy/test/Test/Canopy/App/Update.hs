@@ -183,6 +183,25 @@ tests =
         filter isSend (snd (continue m1 [marks ranTo])) @?= [SendChild c0 "b\r"]
         -- A child that sends no end says so by its output.
         filter isSend (snd (continue m [marks ranTo])) @?= [SendChild c0 "b\r"],
+      -- Regression 165 (DESIGN.md §6.4): the child was quiet already, so no
+      -- timer was set again and it waited until C-c.
+      testCase "regression 165: an input queued behind lines sent at a first prompt goes out once the child is quiet" $ do
+        let (m, cs) = run ([Spawned (Right c0)] <> pasted "a\nb" <> typed ["c"] <> [marks [primary], marks [primary], marks [primary]])
+        filter isSend cs @?= [SendChild c0 "a\rb\r"]
+        filter isSend (snd (continue m [quiet m])) @?= [SendChild c0 "c\r"],
+      -- Regression 166 (DESIGN.md §6.4): it went out at the first continuation
+      -- prompt, as more of the input whose lines were still unread.
+      testCase "regression 166: an input queued behind a later line that is continued waits for the lines after it" $ do
+        let (m, cs) = run (atPrompt <> pasted "a\nfor x\ndo y\ndone" <> typed ["later"] <> [marks (ran <> more)])
+        length (filter isSend cs) @?= 1
+        waiting m @?= fromList ["later"]
+        let (m1, cs1) = continue m [marks more, marks ran]
+        filter isSend cs1 @?= [SendChild c0 "later\r"]
+        inputs m1 @?= ["a\nfor x\ndo y\ndone", "", "later"]
+        -- What is entered there goes behind it.
+        waiting (fst (continue m (typed ["last"]))) @?= fromList ["later", "last"]
+        -- A child that asks for more, and is quiet, gets it.
+        filter isSend (snd (continue m [quiet m])) @?= [SendChild c0 "later\r"],
       -- Regressions 160 and 162 (DESIGN.md §6.4): queued, it waited until C-c;
       -- entered after the C-d, it went out at once, as more of what that ended.
       testCase "regressions 160 and 162: a C-d answered with no mark holds the next input until the child is quiet" $ do
@@ -261,6 +280,30 @@ tests =
         shown m2 @?= ["> "]
         -- What was typed before it asked is the user's still.
         shown (fst (continue running (keys "ls" <> asks <> [Looked c0 (Just cooked) False]))) @?= ["> ls"],
+      -- Regression 163 (DESIGN.md §6.4): with no match to show, the search drew
+      -- the input itself.
+      testCase "regression 163: a history search opened over a password does not show it" $ do
+        let (m, _) = continue running ([Looked c0 (Just cooked {echo = False}) True] <> keys "s3cret" <> [ctrl 'r'])
+        shown m @?= ["hidden> ******", "history search: "],
+      -- Regression 164 (DESIGN.md §6.4): undo brought it back, in the open.
+      testCase "regression 164: a password that was deleted or is being quoted into is dropped too" $
+        for_ [replicate 6 (HostInput (millis 3) (Key (keyEvent (key Backspace)))), [ctrl 'q']] $ \before -> do
+          let (m, _) = continue running ([Looked c0 (Just cooked {echo = False}) True] <> keys "s3cret" <> before <> [marks [CommandEnd (Just 1) "", primary]])
+          shown m @?= ["> "]
+          shown (fst (continue m [ctrl '_'])) @?= ["> "],
+      -- Regression 167 (DESIGN.md §6.4): it was typed, or queued as an input, in
+      -- the open. A shell may mark its command's end and never its start.
+      testCase "regression 167: a password is masked in a shell that marks no output's start" $ do
+        let asks = Looked c0 (Just cooked {echo = False}) True
+            started = fst (run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [CommandEnd (Just 0) "", primary, InputStart]] <> typed ["sudo"]))
+        focus (fst (continue started [asks])) @?= ToProgram Masked
+        focus (fst (continue started ([ctrl 'x'] <> keys "o" <> [asks]))) @?= ToProgram Masked,
+      -- Regression 168 (DESIGN.md §6.4): the timer of the output before the
+      -- prompt rang after the next input was sent, before the child had read it.
+      testCase "regression 168: a quiet timer set before an input was sent says nothing of it" $ do
+        let (m, _) = run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [Fed c0 Unplaced []])
+            (m1, _) = continue m ([marks [primary, InputStart]] <> typed ["b"])
+        snd (continue m1 [quiet m]) @?= [],
       testCase "a key says where what is typed goes, until the submission ends" $ do
         let toggle = [ctrl 'x', HostInput (millis 9) (Key (keyEvent (key (Char 'o'))))]
             looked = Looked c0 . Just

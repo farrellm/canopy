@@ -32,6 +32,7 @@ import Tendril.Editor.View qualified as Editor
 import Tendril.Render.Doc (Doc (..), Inline (..), Line (..))
 import Tendril.Render.Style (Color (..), Style (..), Underline (..), plain)
 import Tendril.Widget.Prompt (promptLines, textPrompt)
+import Tendril.Widget.Search qualified as Search
 
 -- | How much of the child's screen is output to draw, from the commit
 -- watermark on.
@@ -95,11 +96,13 @@ view m f
       TypeAhead -> editing m.settings.theme
       ToProgram Visible -> editing (asking "input> ")
       ToProgram Masked
-        -- A history search is of what was entered before.
-        | isJust m.editor.search -> editing (asking "hidden> ")
-        | otherwise -> Doc {lines = promptLines mode (asking "hidden> ").prompt masked, boxes = []}
+        -- A history search's match was entered before. With none to show, it
+        -- would draw the input (regression 163).
+        | isJust (Search.showing =<< m.editor.search) -> editing (asking "hidden> ")
+        | otherwise -> Doc {lines = promptLines mode (asking "hidden> ").prompt masked <> searching, boxes = []}
     asking t = m.settings.theme {prompt = textPrompt plain {bold = True} t}
     masked = Editor.inputLines (T.map (\c -> if c == '\n' then c else '*') (toText m.editor.state.buffer)) [] [] m.editor.state.cursor []
+    searching = [Search.searchLine m.settings.theme.searchLabel s | Just s <- [m.editor.search]]
     waiting = map dimmed (concat [d.lines | QueuedInput _ d <- toList m.queued])
     shown = Just editor {lines = map (rowLine f) f.rows <> waiting <> editor.lines}
 

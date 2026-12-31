@@ -2360,7 +2360,8 @@ whether to list them, it takes the first key as the answer.
 
 **What waits for a mark has a way out that needs none: the quiet timer** (M3.7, D54). Each time the child's
 terminal has taken all that the child wrote, and canopy may be waiting for something, a one-shot timer of
-100 ms is set in place of the last. When it rings, the child has gone quiet, and what waited goes on. An idle
+100 ms is set in place of the last. Sending an input cancels it, since the child has yet to answer that
+(regression 168). When it rings, the child has gone quiet, and what waited goes on. An idle
 session has none (§12.1). It settles three things besides the input focus below: that C-d; a prompt that may
 be the old one (§7.3, regression 159); and the lines of an input that are still unread.
 
@@ -2372,7 +2373,10 @@ program may have read the lines itself. So once the child is quiet at such a pro
 child that marks its output, which would have by then, the count is dropped. From one that does not, a line may
 be running silently, so the count is kept: an input sent then carries it (`ahead`), apart from its own lines, so
 that all the output that follows is in some block (regression 158), and a continuation prompt still asks for more
-of the input once its own lines are read.
+of the input once its own lines are read. Where the quiet itself tells that a prompt was a new one, the child is quiet
+at that one already, and no second timer is needed (regression 165). At a continuation prompt with such lines
+still unread, what is queued waits in the same way (regression 166); an input entered there with nothing
+queued goes out, counted after them (regression 130).
 
 A later line that ran with no `C` of its own (every line, from a child that sends only `A` and `B`; a
 syntax error, from a shell) ends at its `D`, the next prompt or the child's exit. Any of them while
@@ -2397,14 +2401,16 @@ typed input goes (D26):
   after it: queueing a password would run it as an input.
 - A child that marks its output and has not yet marked this submission's runs nothing: its own line editor has
   the terminal, echo off, at a continuation prompt that it does not mark, say. There the focus stays `TypeAhead`
-  unless the user says otherwise.
+  unless the user says otherwise. A line editor reads keys, so where the terminal reads lines (`ICANON`) with its
+  echo off it is a password prompt all the same: a shell may mark `D` and never `C` (regression 167).
 - Until M3.12's `Paging Primary`, a program that reads keys itself is `Masked` too, since it cleared `ECHO`, and
   gets lines. A password prompt that draws a star for each key does the same, so raw mode does not say that
   the input may be shown.
 - A `ToProgram` line is sent with `Send`. The line discipline echoes it, as in any terminal, so it
   is part of the block's output and not an input: it is not in history. Masked input is drawn
   masked, and is never written to the journal (§8.7) or to history (§8.8). Nor are completions or a hint asked
-  for either kind. What was typed while masked is dropped if the program stops asking before it is entered. What
+  for either kind. What was typed while masked is dropped if the program stops asking before it is entered, and with
+  it what undo would bring back (regression 164). What
   was killed in it stays in the editor's kill ring, which only a yank shows.
 
 A wrong guess is cheap. Where submissions travel on a side channel (§7.5) the two streams cannot

@@ -34,7 +34,6 @@ import Tendril.Editor.View (submitted)
 import Tendril.Keymap (Key (..), key, withCtrl)
 import Tendril.Render.Doc (Doc, doc, text)
 import Tendril.Term.Input (InputEvent (..), Size, keyEvent, sizeOr)
-import Tendril.Text.Buffer (isEmpty)
 
 -- | The model after an event, and what it asks to be done, in order.
 update :: Event -> Model -> (Model, [Command])
@@ -43,17 +42,21 @@ update ev m = first (keepSecret m) (handle ev m)
 -- | What was typed while it was drawn masked is never drawn otherwise, nor
 -- entered as an input: if the program stops asking for a password before it is
 -- entered, it is dropped. What was typed before it asked is kept, if it was
--- not changed since. The model before the event, and after it.
+-- not changed since. An empty input is dropped too, since undo would bring back
+-- what was deleted from it (regression 164). The model before the event, and
+-- after it.
 keepSecret :: Model -> Model -> Model
 keepSecret before m
-  | not secret = m & #secret .~ False
+  | not secret = m
   | masked = m & #secret .~ True
-  -- As C-c does; the request that comes with it is not for the child.
-  | otherwise = m & #secret .~ False & #editor .~ fst (Editor.step m.settings.plugins (millis 0) (Host (Key (keyEvent (withCtrl (key (Char 'c')))))) m.editor)
+  -- As C-c does; the request that comes with it is not for the child. Twice,
+  -- since a quoted insert takes the first as its argument.
+  | otherwise = m & #secret .~ False & #editor %~ (cleared . cleared)
   where
     masked = inputFocus m.child == ToProgram Masked
     changed = m.editor.revision /= before.editor.revision
-    secret = (m.secret || masked && changed) && not (isEmpty m.editor.state.buffer)
+    secret = m.secret || masked && changed
+    cleared = fst . Editor.step m.settings.plugins (millis 0) (Host (Key (keyEvent (withCtrl (key (Char 'c'))))))
 
 -- | 'update', but for what 'keepSecret' does.
 handle :: Event -> Model -> (Model, [Command])
@@ -160,7 +163,9 @@ outputTaken c m
         | readingAhead p -> watchQuiet m
         | otherwise -> (m, [])
       Starting _ -> (m, [])
-      Continuing _ -> (m, [])
+      Continuing sub
+        | heldBack sub m -> watchQuiet m
+        | otherwise -> (m, [])
       Exited _ -> (m, [])
 
 -- | Set the quiet timer, in place of the one that is set.
@@ -174,24 +179,41 @@ watchQuiet m = let n = m.quiets + 1 in (m & #quiets .~ n, [WatchQuiet n])
 --   them, so what is queued goes out. A child that marks its output would have
 --   by now, so a program has taken those lines, and they are forgotten;
 -- * a start marked below the prompt that an input was sent at was a new
---   prompt's (regression 159);
+--   prompt's (regression 159), and if that leaves lines still to read, the
+--   child is quiet at it already (regression 165);
 -- * a C-d at a continuation prompt was answered with no mark, as zsh does,
---   and the child still asks for more (regression 160).
+--   and the child still asks for more (regression 160);
+-- * at a continuation prompt with lines still to read, it is not reading them
+--   either, and asks for more (regression 166).
 --
 -- Otherwise it is running something, which may be reading its terminal.
 wentQuiet :: Model -> (Model, [Command])
 wentQuiet m = case m.child of
   Busy sub _ -> case sub.progress of
     Sent
-      | sub.promptSeen -> submissionEnds sub.childId sub m (m & #marks %~ Frame.endOmitted)
-      | sub.endedBy == AnyPrompt -> nextQueued sub.childId (Continuing (sub & #unread %~ lineRead & #endedBy .~ NewPrompt)) m
+      | sub.promptSeen -> andThen settledAt (submissionEnds sub.childId sub m (m & #marks %~ Frame.endOmitted))
+      | sub.endedBy == AnyPrompt -> asksForMore (sub & #endedBy .~ NewPrompt)
       | otherwise -> (m, [LookAt sub.childId])
     Running -> (m, [LookAt sub.childId])
     Finished -> (m, [])
+  Ready _ -> settledAt m
+  Starting _ -> (m, [])
+  Continuing sub
+    | heldBack sub m -> asksForMore sub
+    | otherwise -> (m, [])
+  Exited _ -> (m, [])
+  where
+    asksForMore sub = nextQueued sub.childId (Continuing (sub & #unread .~ 0)) m
+
+-- | A child that is quiet, if it is at a primary prompt, reads no more lines
+-- there.
+settledAt :: Model -> (Model, [Command])
+settledAt m = case m.child of
   Ready p
     | readingAhead p -> nextQueued p.childId (Ready (p & #settled .~ True & #unreadAtPrompt %~ (if Frame.marksOutput m.marks then const 0 else id))) m
     | otherwise -> (m, [])
   Starting _ -> (m, [])
+  Busy _ _ -> (m, [])
   Continuing _ -> (m, [])
   Exited _ -> (m, [])
 
@@ -199,6 +221,11 @@ wentQuiet m = case m.child of
 -- of several, each of which it answers with a prompt.
 readingAhead :: PromptInfo -> Bool
 readingAhead p = p.unreadAtPrompt > 0 && not p.settled
+
+-- | Whether what is queued waits at this submission's continuation prompt, for
+-- the child to read the lines that come before it (regression 166).
+heldBack :: Submission -> Model -> Bool
+heldBack sub m = sub.unread > 0 && not (Seq.null m.queued)
 
 -- | Where what is typed goes, from the settings of the child's terminal and
 -- whether its cursor is past the start of a row (§6.4, D26). A program that
@@ -208,12 +235,14 @@ readingAhead p = p.unreadAtPrompt > 0 && not p.settled
 --
 -- A child that marks its output and has not marked this submission's runs
 -- nothing: its own line editor has the terminal, echo off, at a
--- continuation prompt that it does not mark, say.
+-- continuation prompt that it does not mark, say. But a line editor reads keys,
+-- so a terminal that reads lines with its echo off is a program's that asks for
+-- a password, run by a shell that marks no output's start (regression 167).
 refocus :: Maybe Termios -> Bool -> Model -> Model
 refocus set midRow m = case m.child of
   Busy sub _
     | sub.progress == Finished -> m
-    | sub.progress == Sent && (Frame.marksOutput m.marks || Frame.awaitingPromptEnd m.marks) ->
+    | sub.progress == Sent && not readsLine && (Frame.marksOutput m.marks || Frame.awaitingPromptEnd m.marks) ->
         m & #child .~ Busy sub (if sub.chosen == Just ToRunning then ToProgram Visible else TypeAhead)
     | not echoes && sub.chosen /= Just (ToQueue True) -> m & #child .~ Busy sub (ToProgram Masked)
     | otherwise -> case sub.chosen of
@@ -225,7 +254,9 @@ refocus set midRow m = case m.child of
   Continuing _ -> m
   Exited _ -> m
   where
-    echoes = maybe True (.echo) (set <|> m.termios)
+    now = set <|> m.termios
+    echoes = maybe True (.echo) now
+    readsLine = not echoes && maybe False (.canonical) now
 
 -- | The user says that what is typed goes the other way. The child is looked at
 -- to say whether it is masked.
@@ -381,7 +412,7 @@ continuationPrompt c at m = case m.child of
     | continues && p.unreadAtPrompt > 0 -> uncurry asks (uncurry echoed (laterLine p "" m))
     | otherwise -> (m, [MoveWatermark])
   Continuing sub
-    | continues && sub.unread > 0 -> (m & #child .~ Continuing (sub & #unread %~ lineRead), [MoveWatermark])
+    | continues && sub.unread > 0 -> second (MoveWatermark :) (nextQueued c (Continuing (sub & #unread %~ lineRead)) m)
     | otherwise -> (m, [MoveWatermark])
   Starting _ -> (m, [])
   Exited _ -> (m, [])
@@ -514,7 +545,7 @@ submission = \case
 -- out, or it waits for one. At a prompt that it is taken to be going on from, to
 -- the next line of an input of several, nothing goes out: that would be read
 -- after those lines, so its block would have a later line's output (regression
--- 157).
+-- 157). Nor does it at a continuation prompt with such lines (regression 166).
 nextQueued :: ChildId -> ChildState -> Model -> (Model, [Command])
 nextQueued c prompt m
   | waits = (m & #child .~ prompt, [])
@@ -534,7 +565,7 @@ nextQueued c prompt m
       Ready p -> readingAhead p
       Starting _ -> False
       Busy _ _ -> False
-      Continuing _ -> False
+      Continuing sub -> heldBack sub m
       Exited _ -> False
 
 -- | C-d at a continuation prompt, sent by these commands: the child is busy
@@ -554,10 +585,11 @@ endUnfinished sub end m =
 -- unread, so its own are counted with those (regression 130). The lines of an
 -- earlier input that are still unread are kept apart (regression 158). It is
 -- printed, as it is drawn, only now, so that it is below the output of what ran
--- before it (regression 142).
+-- before it (regression 142). A quiet timer that is set is for output from
+-- before it, and no longer counts (regression 168).
 sendInput :: ChildId -> ChildState -> Text -> Doc -> Model -> (Model, [Command])
 sendInput c prompt t shown m =
-  ( m' & #child .~ Busy (sub & #unread %~ (+ lineCount) & #endedBy .~ (if T.null (T.strip t) then AnyPrimary else NewPrompt)) TypeAhead,
+  ( m' & #quiets %~ (+ 1) & #child .~ Busy (sub & #unread %~ (+ lineCount) & #endedBy .~ (if T.null (T.strip t) then AnyPrimary else NewPrompt)) TypeAhead,
     CommitDocs [shown] : map send ways
   )
   where
@@ -649,7 +681,9 @@ enterInput t shown m = case m.child of
   Ready p
     | readingAhead p -> queue
     | otherwise -> second (looseOutput m <>) (sendInput p.childId m.child t shown (m & #marks %~ Frame.wentOn))
-  Continuing sub -> sendInput sub.childId m.child t shown m
+  Continuing sub
+    | heldBack sub m -> queue
+    | otherwise -> sendInput sub.childId m.child t shown m
   Starting _ -> queue
   Busy sub focus -> case focus of
     TypeAhead -> queue
