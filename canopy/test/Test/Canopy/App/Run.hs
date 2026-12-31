@@ -237,20 +237,17 @@ tests =
       -- terminal over, so an input sent at it is echoed, and the prompt is
       -- drawn a row lower.
       testCase "regression 125: an input echoed inside a prompt marked twice does not end it" $ do
-        let start = "\ESC]133;A\a"
-            rest = "\ESC]133;P;k=i\a$ \ESC]133;B\a"
-            ran input out = Write (rest <> replied input out start)
         (m, _) <-
           play
-            [ Write (start <> rest),
+            [ Write (twiceStart <> twiceRest),
               Expect (Sent "a\r"),
-              Write (replied "a" "one" start),
+              Write (replied "a" "one" twiceStart),
               Expect (Sent "b\r"),
               Write "b\r\n",
-              ran "b" "two",
+              ranTwice "b" "two",
               Expect (Sent "c\r"),
               Write "c\r\n",
-              ran "c" "three"
+              ranTwice "c" "three"
             ]
             [keys "a" <> [enter] <> keys "b" <> [enter] <> keys "c" <> [enter]]
         stored m @?= [("a", "one", Just Succeeded), ("b", "two", Just Succeeded), ("c", "three", Just Succeeded)],
@@ -332,12 +329,9 @@ tests =
       -- Regression 159 (DESIGN.md §7.3): regression 125's transcript, with the
       -- inputs entered before the first prompt.
       testCase "regression 159: inputs entered before a first prompt marked twice have their own output" $ do
-        let start = "\ESC]133;A\a"
-            rest = "\ESC]133;P;k=i\a$ \ESC]133;B\a"
-            ran input out = Write (rest <> replied input out start)
         (m, _) <-
           play
-            [Expect (Sent "\EOT"), Write start, Expect (Sent "a\r"), Write "a\r\n", ran "a" "one", Expect (Sent "b\r"), Write "b\r\n", ran "b" "two"]
+            [Expect (Sent "\EOT"), Write twiceStart, Expect (Sent "a\r"), Write "a\r\n", ranTwice "a" "one", Expect (Sent "b\r"), Write "b\r\n", ranTwice "b" "two"]
             -- The C-d has the script wait until the inputs are entered.
             [[ctrl 'd'] <> keys "a" <> [enter] <> keys "b" <> [enter]]
         stored m @?= [("a", "one", Just Succeeded), ("b", "two", Just Succeeded)],
@@ -392,6 +386,11 @@ tests =
     contents m = map content (toList (blocks m.store))
     -- An input's echo, its output of whole lines, and what is drawn next.
     replied input out next = input <> "\r\n" <> outputStart <> out <> "\r\n" <> ended "0" <> next
+    -- A prompt whose start is marked twice, as bash's is, and what is written
+    -- of an input between the two.
+    twiceStart = "\ESC]133;A\a"
+    twiceRest = "\ESC]133;P;k=i\a$ \ESC]133;B\a"
+    ranTwice input out = Write (twiceRest <> replied input out twiceStart)
     -- One input, @a@, and what the child writes for it.
     output ws = fst <$> play (session [ws]) [keys "a" <> [enter]]
     -- A prompt, then for each input what the child writes. The host's events

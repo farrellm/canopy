@@ -266,8 +266,7 @@ tests =
         -- And its end is.
         focus (fst (continue m3 [marks [CommandEnd (Just 0) ""]])) @?= TypeAhead,
       testCase "a password is masked, and is in no history, input or later line" $ do
-        let asks = [Looked c0 (Just cooked {echo = False}) True False]
-            (m, cs) = continue running (asks <> keys "s3cret")
+        let (m, cs) = continue running (asksPassword : keys "s3cret")
         focus m @?= ToProgram Masked
         cs @?= []
         shown m @?= ["hidden> ******"]
@@ -279,33 +278,32 @@ tests =
         filter isSend cs2 @?= [SendChild c0 "\r"]
         shown m2 @?= ["> "]
         -- What was typed before it asked is the user's still.
-        shown (fst (continue running (keys "ls" <> asks <> [Looked c0 (Just cooked) False False]))) @?= ["> ls"],
+        shown (fst (continue running (keys "ls" <> [asksPassword, Looked c0 (Just cooked) False False]))) @?= ["> ls"],
       -- Regression 163 (DESIGN.md §6.4): with no match to show, the search drew
       -- the input itself.
       testCase "regression 163: a history search opened over a password does not show it" $ do
-        let (m, _) = continue running ([Looked c0 (Just cooked {echo = False}) True False] <> keys "s3cret" <> [ctrl 'r'])
+        let (m, _) = continue running (asksPassword : keys "s3cret" <> [ctrl 'r'])
         shown m @?= ["hidden> ******", "history search: "],
       -- Regression 164 (DESIGN.md §6.4): undo brought it back, in the open.
       testCase "regression 164: a password that was deleted or is being quoted into is dropped too" $
         for_ [replicate 6 (HostInput (millis 3) (Key (keyEvent (key Backspace)))), [ctrl 'q']] $ \before -> do
-          let (m, _) = continue running ([Looked c0 (Just cooked {echo = False}) True False] <> keys "s3cret" <> before <> [marks [CommandEnd (Just 1) "", primary]])
+          let (m, _) = continue running (asksPassword : keys "s3cret" <> before <> [marks [CommandEnd (Just 1) "", primary]])
           shown m @?= ["> "]
           shown (fst (continue m [ctrl '_'])) @?= ["> "],
       -- Regression 167 (DESIGN.md §6.4): it was typed, or queued as an input, in
       -- the open. A shell may mark its command's end and never its start.
       testCase "regression 167: a password is masked in a shell that marks no output's start" $ do
-        let asks = Looked c0 (Just cooked {echo = False}) True False
-            started = fst (run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [CommandEnd (Just 0) "", primary, InputStart]] <> typed ["sudo"]))
-        focus (fst (continue started [asks])) @?= ToProgram Masked
-        focus (fst (continue started ([ctrl 'x'] <> keys "o" <> [asks]))) @?= ToProgram Masked,
+        let (started, _) = sudoUnmarked
+        focus (fst (continue started [asksPassword])) @?= ToProgram Masked
+        focus (fst (continue started (toggle <> [asksPassword]))) @?= ToProgram Masked,
       -- Regression 169 (DESIGN.md §6.4): one that draws a star for each key
       -- reads keys, so it passed for the shell's line editor, in the open.
       testCase "regression 169: so is one that reads keys, if it has the terminal in the shell's place" $ do
         let asks = Looked c0 (Just cooked {canonical = False, echo = False}) True
-            (started, cs) = run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [CommandEnd (Just 0) "", primary, InputStart]] <> typed ["sudo"])
+            (started, cs) = sudoUnmarked
         filter (== NotePrompt c0) cs @?= [NotePrompt c0, NotePrompt c0]
         focus (fst (continue started [asks True])) @?= ToProgram Masked
-        focus (fst (continue started ([ctrl 'x'] <> keys "o" <> [asks True]))) @?= ToProgram Masked
+        focus (fst (continue started (toggle <> [asks True]))) @?= ToProgram Masked
         -- The line editor's own.
         focus (fst (continue started [asks False])) @?= TypeAhead,
       -- Regression 168 (DESIGN.md §6.4): the timer of the output before the
@@ -315,8 +313,7 @@ tests =
             (m1, _) = continue m ([marks [primary, InputStart]] <> typed ["b"])
         snd (continue m1 [quiet m]) @?= [],
       testCase "a key says where what is typed goes, until the submission ends" $ do
-        let toggle = [ctrl 'x', HostInput (millis 9) (Key (keyEvent (key (Char 'o'))))]
-            looked set midRow = Looked c0 (Just set) midRow False
+        let looked set midRow = Looked c0 (Just set) midRow False
             silent = cooked {echo = False}
             (m, cs) = continue running toggle
         cs @?= [LookAt c0]
@@ -597,6 +594,10 @@ tests =
     c0 = ChildId 0
     -- A child that is running its first input.
     running = fst (run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [OutputStart ""]]))
+    -- A command run by a shell that marks no output's start.
+    sudoUnmarked = run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [CommandEnd (Just 0) "", primary, InputStart]] <> typed ["sudo"])
+    asksPassword = Looked c0 (Just cooked {echo = False}) True False
+    toggle = ctrl 'x' : keys "o"
     focus m = inputFocus m.child
     -- The quiet timer that was set last rings.
     quiet m = Quiet m.quiets

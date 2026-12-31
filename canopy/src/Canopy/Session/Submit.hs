@@ -5,7 +5,6 @@ module Canopy.Session.Submit
   ( SubmitStyle (..),
     Sending (..),
     sending,
-    typedLines,
   )
 where
 
@@ -60,10 +59,8 @@ sending style pastes more t = case style of
     -- A paste of nothing would be an editor's business, and Enter is not.
     | pastes && not (T.null t) -> ([Pasted t], 1)
     | otherwise -> plainly t
-  Wrapped before after | several -> plainly (T.intercalate "\n" [before, t, after])
-  Wrapped _ _ -> plainly t
-  BlankLineTerminated | several && not (T.null (T.strip (T.takeWhileEnd (/= '\n') t))) -> plainly (t <> "\n")
-  BlankLineTerminated -> plainly t
+  Wrapped before after -> plainly (if several then T.intercalate "\n" [before, t, after] else t)
+  BlankLineTerminated -> plainly (if several && not (T.null (T.strip (T.takeWhileEnd (/= '\n') t))) then t <> "\n" else t)
   Custom f -> let bs = f t in (map Typed bs, max 1 (sum (map ends bs)))
   Channel -> ([Framed t], 1)
   where
@@ -73,8 +70,5 @@ sending style pastes more t = case style of
 
 -- | A text's lines as they are typed: Enter, a carriage return, after each.
 -- The line discipline makes it a line feed for a child that reads cooked lines.
---
--- >>> typedLines "a\nb"
--- "a\rb\r"
 typedLines :: Text -> ByteString
 typedLines t = encodeUtf8 (T.replace "\n" "\r" t <> "\r")

@@ -69,6 +69,7 @@ module Tendril.Editor
     Time,
     millis,
     step,
+    fresh,
   )
 where
 
@@ -816,7 +817,9 @@ newTree :: Undoable -> EditorState app -> EditorState app
 newTree u s = s {edUndo = carrying s.state u, edTrees = s.edTrees + 1, edExpanded = []}
 
 -- | The editor with an empty input, as after a submission or an
--- interruption: the kill ring and the registers stay.
+-- interruption: the kill ring and the registers stay. An application that
+-- must drop what was typed calls it itself: undo does not bring the input
+-- back, though a yank brings back what was killed from it.
 fresh :: EditorState app -> EditorState app
 fresh s =
   clearAnswers (newTree (undoable (withBuffer mempty s.state)) (resetKeys s)) {edHold = Nothing, edBrowse = Nothing, edSearch = Nothing}

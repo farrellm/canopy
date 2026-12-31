@@ -68,7 +68,7 @@ import Effectful (Dispatch (..), DispatchOf, Eff, Effect, IOE, raise, (:>))
 import Effectful.Dispatch.Dynamic (interpret, reinterpret)
 import Effectful.Error.Static (Error, throwError)
 import Effectful.Exception (bracket)
-import Effectful.State.Static.Local (evalState, get, gets, modify, put)
+import Effectful.State.Static.Local (evalState, get, gets, put)
 import Effectful.TH (makeEffect)
 import System.Posix.Process (ProcessStatus)
 import System.Posix.Types (ProcessGroupID)
@@ -365,16 +365,16 @@ runChildScripted ::
   [Script] ->
   Eff (Child : es) a ->
   Eff es a
-runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty) . evalState (Map.empty :: Map ChildId Termios)) $ \_ -> \case
+runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \_ -> \case
   Spawn l _ -> do
     (ss, live) <- get
     case ss of
-      [] -> raise (raise (throwError (NoScriptFor l)))
+      [] -> raise (throwError (NoScriptFor l))
       Fails e : rest -> Left e <$ put (rest, live)
       Runs steps : rest -> do
         -- An exited child stays in the map, so its size names the next.
         let cid = ChildId (Map.size live)
-        left <- playing cid steps
+        left <- raise (play cid Nothing steps)
         put (rest, Map.insert cid left live)
         pure (Right cid)
   Send c bs -> received c (Sent bs)
@@ -382,7 +382,7 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty) . ev
   Submit c bs -> received c (Submitted bs)
   Interrupt c -> received c Interrupted
   Resize c sz -> received c (Resized sz)
-  Settings c -> gets (Map.lookup c)
+  Settings c -> gets (\(_, live) -> fst =<< join (Map.lookup c live))
   Foreground _ -> pure Nothing
   where
     received cid s = do
@@ -390,19 +390,15 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty) . ev
       case Map.lookup cid live of
         Nothing -> pass
         Just Nothing -> pass
-        Just (Just (Expect e : rest))
+        Just (Just (set, Expect e : rest))
           | e == s -> do
-              left <- playing cid rest
+              left <- raise (play cid set rest)
               put (ss, Map.insert cid left live)
-        Just (Just steps) -> raise (raise (throwError (Unexpected cid s (viaNonEmpty head steps))))
-    playing cid steps = do
-      let (now, _) = break (\case Expect _ -> True; _ -> False) steps
-      for_ (viaNonEmpty last [t | Change t <- now]) (modify . Map.insert cid)
-      left <- raise (raise (play cid steps))
-      left <$ when (isNothing left) (modify @(Map ChildId Termios) (Map.delete cid))
-    -- Play up to the next Expect: the steps left, or Nothing once exited.
-    play cid = \case
-      Write bs : rest -> sink (Output cid bs) >> play cid rest
-      Change t : rest -> sink (TermiosChanged cid t) >> play cid rest
+        Just (Just (_, steps)) -> raise (throwError (Unexpected cid s (viaNonEmpty head steps)))
+    -- Play up to the next Expect, from these settings: the settings and the
+    -- steps left, or Nothing once exited.
+    play cid set = \case
+      Write bs : rest -> sink (Output cid bs) >> play cid set rest
+      Change t : rest -> sink (TermiosChanged cid t) >> play cid (Just t) rest
       Exit st : _ -> Nothing <$ sink (Ended cid (Just st))
-      steps -> pure (Just steps)
+      steps -> pure (Just (set, steps))

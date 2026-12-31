@@ -43,8 +43,8 @@ import Tendril.Edit.Command qualified as Edit (Command (App))
 import Tendril.Editor (EditorState, Plugins)
 import Tendril.Editor qualified as Editor
 import Tendril.Editor.View (Theme)
-import Tendril.Keymap (Key (..), key, keymap, withCtrl)
-import Tendril.Keymap.Emacs (bindings)
+import Tendril.Keymap (Key (..), bind, key, withCtrl)
+import Tendril.Keymap.Emacs (emacs)
 import Tendril.Render.Doc (Doc)
 import Tendril.Term.Input (Size)
 import Tendril.Text.Width (WidthMode)
@@ -272,7 +272,7 @@ initialModel s sz =
         quiets = 0,
         pastes = False,
         store = Store.noBlocks,
-        editor = Editor.editor (keymap (bindings <> [(withCtrl (key (Char 'x')) :| [key (Char 'o')], Edit.App ToggleFocus)])),
+        editor = Editor.editor (bind (withCtrl (key (Char 'x')) :| [key (Char 'o')]) (Edit.App ToggleFocus) emacs),
         secret = False,
         queued = mempty,
         hostSize = sz,

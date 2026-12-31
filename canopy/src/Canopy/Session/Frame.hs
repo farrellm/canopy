@@ -219,7 +219,7 @@ promptEnded k = k & #promptEnd %~ (if k.drawing then const Marked else id) & #dr
 
 -- | The child has gone on from its prompt, which it has drawn by now.
 wentOn :: Marks -> Marks
-wentOn = (#drawing .~ False) . unended
+wentOn = (#drawing .~ False) . endOmitted
 
 -- | The output's start (@C@).
 outputStarted :: Marks -> Marks
@@ -227,7 +227,7 @@ outputStarted = (#output .~ True) . wentOn
 
 -- | The output's end (@D@).
 outputEnded :: Marks -> Marks
-outputEnded = (#output .~ True) . unended
+outputEnded = (#output .~ True) . endOmitted
 
 -- | The prompt being drawn, if any, may never be finished: the next start is a
 -- new one's.
@@ -236,9 +236,9 @@ abandoned = #drawing .~ False
 
 -- | If the child was still drawing its prompt when it went on, it marks no
 -- prompt's end, unless it has marked one before.
-unended :: Marks -> Marks
-unended k
-  | k.drawing && k.promptEnd == NotKnown = k & #promptEnd .~ Omitted
+endOmitted :: Marks -> Marks
+endOmitted k
+  | maybeSamePrompt k = k & #promptEnd .~ Omitted
   | otherwise = k
 
 -- | Whether the child has ever marked its output's start or end.
@@ -256,10 +256,6 @@ samePrompt notBelow k = k.drawing && (notBelow || k.promptEnd == Marked)
 -- (regression 159).
 maybeSamePrompt :: Marks -> Bool
 maybeSamePrompt k = k.drawing && k.promptEnd == NotKnown
-
--- | The child has drawn a prompt and marked no end of it.
-endOmitted :: Marks -> Marks
-endOmitted = unended
 
 -- | Whether a continuation prompt's start is a later line of the primary
 -- prompt being drawn.
