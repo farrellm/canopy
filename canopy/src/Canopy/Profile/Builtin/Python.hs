@@ -7,7 +7,6 @@
 -- running program's alone (D26), and marks each prompt, output and status.
 module Canopy.Profile.Builtin.Python
   ( python,
-    interpreter,
   )
 where
 

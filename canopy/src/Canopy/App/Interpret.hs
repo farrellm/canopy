@@ -382,9 +382,9 @@ data Extent
 captureRest :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Extent -> Eff es (Maybe Piece)
 captureRest t to = do
   top <- fromIntegral <$> getT t ScrollbackRows
-  x <- if to == ToRowAbove then pure 0 else getT t CursorX
+  -- To the end of the row above is to the start of the cursor's.
+  (x, pending) <- if to == ToRowAbove then pure (0, False) else (,) <$> getT t CursorX <*> getT t CursorPendingWrap
   y <- (top +) . fromIntegral <$> getT t CursorY
-  pending <- if to == ToRowAbove then pure False else getT t CursorPendingWrap
   cols <- getT t Cols
   rows <- getT t Rows
   start <- fromMaybe (Point 0 0) <$> watermarkAt @'Grid

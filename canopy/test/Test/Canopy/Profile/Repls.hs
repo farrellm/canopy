@@ -7,7 +7,7 @@ module Test.Canopy.Profile.Repls (tests) where
 
 import Canopy.Child (channelFrame)
 import Canopy.Child.Model (Launch (..))
-import Canopy.Child.Pty (Pty, awaitExit, channel, closeChannel, sendInterrupt, withPty, writeAll, writeChannel)
+import Canopy.Child.Pty (Pty, channel, closeChannel, sendInterrupt, writeAll, writeChannel)
 import Canopy.Profile (Profile (..))
 import Canopy.Profile.Builtin (python)
 import Control.Concurrent (threadDelay)
@@ -15,11 +15,10 @@ import Control.Concurrent.STM (retry)
 import Control.Exception (finally)
 import Data.ByteString qualified as BS
 import System.Directory (getTemporaryDirectory, removeFile)
-import System.Exit (ExitCode (..))
 import System.IO (hClose, openTempFile)
-import System.Posix.Process (ProcessStatus (..))
-import Test.Canopy.App.Session (exitsShowing, waitFor, withCanopy)
-import Test.Canopy.Child.Pty (child, inherited, readAll, readUntil, size, withTestPath, within)
+import Test.Canopy.App.Session (exitsShowing, exitsWith, waitFor, withCanopy)
+import Test.Canopy.App.Support (ended, outputStart)
+import Test.Canopy.Child.Pty (child, inherited, readUntil, withSpawn)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 
@@ -86,7 +85,7 @@ tests =
           -- A signal just before python blocks would wait for the next one.
           threadDelay 200_000
           sendInterrupt p retry
-          exits p 7,
+          exitsWith p 7,
       testCase "regression 194: python: what a signal's handler raises at the prompt does not end the REPL" $
         withPython ["-q"] $ \p -> do
           submits p "import signal\ndef late(*_): raise TimeoutError('late')\nsignal.signal(signal.SIGALRM, late); _ = signal.setitimer(signal.ITIMER_REAL, 0.3)" (done 0)
@@ -102,10 +101,10 @@ tests =
         withPython ["-q"] $ \p -> do
           submits p "'canopy' in dir(), __name__" ("(False, '__main__')\r\n" <> done 0)
           frame p "raise SystemExit(7)"
-          exits p 7
+          exitsWith p 7
         withPython ["-q"] $ \p -> do
           traverse_ closeChannel (channel p)
-          exits p 0,
+          exitsWith p 0,
       testCase "python: a script is run first, with -i" $
         withScript "import sys\nx = sys.argv[1:]\n1 / 0\n" $ \path ->
           withPython ["-i", encodeUtf8 (toText path), "-q"] $ \p ->
@@ -118,7 +117,7 @@ tests =
           writeAll p "exit(len(input('Name? ')) + 4)\r"
           waitFor p "input> "
           writeAll p "bob\r"
-          void (exitsShowing p 7),
+          exitsWith p 7,
       testCase "a session of ghci through canopy" $ do
         home <- inherited "HOME"
         withCanopy home ["ghci", "-ignore-dot-ghci"] $ \p -> do
@@ -143,9 +142,8 @@ withPython = withPythonIn []
 -- | The same, with these in its environment too.
 withPythonIn :: [(ByteString, ByteString)] -> [ByteString] -> (Pty -> Assertion) -> Assertion
 withPythonIn env args f = do
-  l <- withTestPath (child "python3" args) {environment = [("TERM", "dumb"), ("NO_COLOR", "1")] <> env}
-  l' <- maybe (assertFailure "not a REPL's") pure (python.launch l)
-  withPty l' size (\p -> upToPrompt p >> f p) >>= either (assertFailure . show) pure
+  l <- maybe (assertFailure "not a REPL's") pure (python.launch (child "python3" args) {environment = [("TERM", "dumb"), ("NO_COLOR", "1")] <> env})
+  withSpawn l (\p -> upToPrompt p >> f p)
 
 -- | Write a submission to the child.
 frame :: Pty -> ByteString -> Assertion
@@ -159,11 +157,11 @@ upToPrompt p = fst . BS.breakSubstring primary <$> readUntil p (primary <> ">>> 
 
 -- | What the child writes for a submission, from its output's start.
 submitted :: Pty -> ByteString -> IO ByteString
-submitted p bs = frame p bs >> snd . BS.breakSubstring "\ESC]133;C\a" <$> upToPrompt p
+submitted p bs = frame p bs >> snd . BS.breakSubstring outputStart <$> upToPrompt p
 
 -- | A submission's output and the mark of its end are these.
 submits :: Pty -> ByteString -> ByteString -> Assertion
-submits p bs expected = submitted p bs >>= (@?= "\ESC]133;C\a" <> expected)
+submits p bs expected = submitted p bs >>= (@?= outputStart <> expected)
 
 -- | The child answers a submission with a prompt for more of it.
 asksMore :: Pty -> ByteString -> Assertion
@@ -174,13 +172,7 @@ asksMore p bs = do
 
 -- | The mark of an output's end, with this status.
 done :: Int -> ByteString
-done n = "\ESC]133;D;" <> show n <> "\a"
-
--- | The child exits with this status.
-exits :: Pty -> Int -> Assertion
-exits p n = do
-  _ <- readAll p
-  within "waiting for its exit" (awaitExit p) >>= (@?= Exited (if n == 0 then ExitSuccess else ExitFailure n))
+done n = ended (show n)
 
 -- | Run the test with a file that holds this.
 withScript :: ByteString -> (FilePath -> Assertion) -> Assertion

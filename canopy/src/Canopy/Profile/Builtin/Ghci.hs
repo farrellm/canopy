@@ -6,7 +6,6 @@
 -- its line editor's echo (§7.4).
 module Canopy.Profile.Builtin.Ghci
   ( ghci,
-    failed,
   )
 where
 
@@ -18,6 +17,7 @@ import Canopy.Session.Submit (SubmitStyle (..))
 import Data.ByteString qualified as BS
 import Data.Char (isDigit)
 import Data.Text qualified as T
+import Tendril.Render.Layout (tabStop)
 
 -- | ghci, alone or in a cabal project.
 ghci :: Profile
@@ -89,14 +89,11 @@ styled t
 untabbed :: Text -> Text
 untabbed l = case T.splitOn "\t" l of
   [] -> l
-  p : ps -> foldl' (\done part -> done <> T.replicate (8 - T.length done `mod` 8) " " <> part) p ps
+  p : ps -> foldl' (\done part -> done <> T.replicate (tabStop (T.length done)) " " <> part) p ps
 
 -- | Whether ghci's output, as plain text, says that the input failed: an
 -- exception that nothing caught, or an error of the compiler's, which has a
 -- place before it.
---
--- >>> map failed ["*** Exception: divide by zero", "<interactive>:1:1: error: [GHC-88464]", "an error: x", "1"]
--- [True,True,False,False]
 failed :: Text -> Bool
 failed = any (\l -> "*** Exception: " `T.isPrefixOf` l || placed l) . lines
   where

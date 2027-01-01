@@ -5,6 +5,7 @@ module Canopy.Session.Submit
   ( SubmitStyle (..),
     Sending (..),
     sending,
+    typedLines,
   )
 where
 

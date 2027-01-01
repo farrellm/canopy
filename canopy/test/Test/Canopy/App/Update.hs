@@ -230,7 +230,7 @@ tests =
         m1.child @?= Ready (PromptInfo c0 1 mempty mempty False)
         (fst (continue m1 [marks [InputStart, primary]])).child @?= ready,
       testCase "an input is a paste while the child's line editor takes one" $ do
-        let raw = FromChild (TermiosChanged c0 cooked {canonical = False, echo = False})
+        let raw = FromChild (TermiosChanged c0 rawNow)
             sends evs = filter isSend (snd (run (atPrompt <> [PasteMode c0 True] <> evs)))
         sends (raw : pasted "a\nb") @?= [PasteToChild c0 "a\nb"]
         sends (raw : [enter]) @?= [SendChild c0 "\r"]
@@ -241,7 +241,7 @@ tests =
         let (m, _) = run (atPrompt <> [PasteMode c0 True, raw] <> pasted "a\nb" <> [marks ran])
         m.child @?= ready,
       testCase "a profile's inputs go out in its style" $ do
-        let with style = continue (fst (initialModel testSettings {profile = generic {submit = style}} testSize)) (atPrompt <> pasted "a\nb")
+        let with style = runAs generic {submit = style} (atPrompt <> pasted "a\nb")
         filter isSend (snd (with Channel)) @?= [SubmitToChild c0 "a\nb"]
         let (m, cs) = with (Wrapped ":{" ":}")
         filter isSend cs @?= [SendChild c0 ":{\ra\rb\r:}\r"]
@@ -325,7 +325,7 @@ tests =
       -- Regression 169 (DESIGN.md §6.4): one that draws a star for each key
       -- reads keys, so it passed for the shell's line editor, in the open.
       testCase "regression 169: so is one that reads keys, if it has the terminal in the shell's place" $ do
-        let asks = Looked c0 (Just cooked {canonical = False, echo = False}) True
+        let asks = Looked c0 (Just rawNow) True
             (started, cs) = sudoUnmarked
         filter (== NotePrompt c0) cs @?= [NotePrompt c0, NotePrompt c0]
         focus (fst (continue started [asks True])) @?= ToProgram Masked
@@ -357,7 +357,7 @@ tests =
         -- At a prompt it does nothing.
         snd (run (atPrompt <> toggle)) @?= [CommitLoose, MoveWatermark],
       testCase "a shell at a prompt that it does not mark is not a program that asks" $ do
-        let (m, _) = run (atPrompt <> [marks ran] <> typed ["for x"] <> [Looked c0 (Just cooked {canonical = False, echo = False}) True False])
+        let (m, _) = run (atPrompt <> [marks ran] <> typed ["for x"] <> [Looked c0 (Just rawNow) True False])
         focus m @?= TypeAhead,
       testCase "a blank input's prompt needs no other mark" $ do
         let (m, _) = run (atPrompt <> [marks ranTo] <> typed [" ", "b"])
@@ -640,7 +640,7 @@ tests =
         take 2 (snd (continue m [FromChild (Ended c0 Nothing)])) @?= [CommitOutput (whole "echo"), CommitLoose],
       testCase "an input that the profile refuses is neither sent nor queued, and the program's is its own" $ do
         let refusing = generic {refuse = \t -> "no" <$ guard (t == "bad")}
-            go = continue (fst (initialModel testSettings {profile = refusing} testSize))
+            go = runAs refusing
             (m, cs) = go (atPrompt <> typed ["bad"])
         filter isSend cs @?= []
         m.child @?= ready
@@ -650,24 +650,22 @@ tests =
         let (_, cs2) = continue m1 (marks [InputStart, OutputStart ""] : Looked c0 (Just cooked) True False : typed ["bad"])
         filter isSend cs2 @?= [SendChild c0 "bad\r"],
       testCase "C-d closes the side channel of a child at its prompt, and is the program's only if it reads" $ do
-        let go = continue (fst (initialModel testSettings {profile = generic {submit = Channel, echoes = NoEcho}} testSize))
-            d = [ctrl 'd']
-            (_, cs) = go (atPrompt <> d)
+        let d = [ctrl 'd']
+            (_, cs) = onSideChannel (atPrompt <> d)
         cs `endsWith` [EndSubmissions c0]
-        let (m1, cs1) = go (atPrompt <> typed ["a"] <> d)
+        let (m1, cs1) = onSideChannel (atPrompt <> typed ["a"] <> d)
         filter (`elem` [SubmitToChild c0 "a", SendChild c0 "\EOT", EndSubmissions c0]) cs1 @?= [SubmitToChild c0 "a"]
         waiting m1 @?= fromList ["C-d"]
         let (m2, cs2) = continue m1 (typed ["late"] <> [marks [OutputStart "", CommandEnd (Just 0) "", primary]])
         cs2 `endsWith` [EndSubmissions c0]
         waiting m2 @?= mempty
-        let (_, cs3) = go (atPrompt <> typed ["a"] <> [marks [InputStart, OutputStart ""], Looked c0 (Just cooked) True False] <> d)
+        let (_, cs3) = onSideChannel (atPrompt <> typed ["a"] <> [marks [InputStart, OutputStart ""], Looked c0 (Just cooked) True False] <> d)
         filter isSend cs3 @?= [SubmitToChild c0 "a", SendChild c0 "\EOT"]
         -- An unfinished input's too.
-        let (_, cs4) = go (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks more] <> d)
+        let (_, cs4) = onSideChannel (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks more] <> d)
         filter (== EndSubmissions c0) cs4 @?= [EndSubmissions c0],
       testCase "regression 191: C-c at the prompt interrupts a child whose side channel is closed" $ do
-        let go = continue (fst (initialModel testSettings {profile = generic {submit = Channel, echoes = NoEcho}} testSize))
-            interrupts = filter (== InterruptChild c0) . snd . go
+        let interrupts = filter (== InterruptChild c0) . snd . onSideChannel
         interrupts (atPrompt <> [ctrl 'd', ctrl 'c']) @?= [InterruptChild c0]
         interrupts (atPrompt <> typed ["a"] <> [ctrl 'd', marks [OutputStart "", CommandEnd (Just 0) "", primary], ctrl 'c']) @?= [InterruptChild c0]
         interrupts (atPrompt <> [ctrl 'c']) @?= [],
@@ -678,7 +676,9 @@ tests =
     c0 = ChildId 0
     rawNow = cooked {canonical = False, echo = False}
     -- From the start, with a child that is to be set up.
-    setUpWith = continue (fst (initialModel testSettings {profile = generic {setup = Just Setup {typing = "one" :| ["two"], within = 5}}} testSize))
+    setUpWith = runAs generic {setup = Just Setup {typing = "one" :| ["two"], within = 5}}
+    -- From the start, with a child that has a side channel.
+    onSideChannel = continue (fst (initialModel testSettings {profile = generic {submit = Channel, echoes = NoEcho}, launch = testLaunch {sideChannel = True}} testSize))
     endsWith cs end = drop (length cs - length end) cs @?= end
     -- A child that is running its first input.
     running = fst (run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [OutputStart ""]]))
@@ -735,7 +735,11 @@ tests =
 
 -- | The model after events from the start, and the commands they made.
 run :: [Event] -> (Model, [Command])
-run = continue (fst (initialModel testSettings testSize))
+run = runAs generic
+
+-- | The same, with this profile.
+runAs :: Profile -> [Event] -> (Model, [Command])
+runAs p = continue (fst (initialModel testSettings {profile = p} testSize))
 
 -- | The model after more events, and the commands they made, but for those of
 -- the quiet timer, which most output sets.

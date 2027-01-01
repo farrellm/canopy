@@ -14,7 +14,7 @@ where
 import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Model
-import Canopy.Child.Model (ChildEvent (..), ChildFailure (..), ChildId, SpawnError (..), Termios (..))
+import Canopy.Child.Model (ChildEvent (..), ChildFailure (..), ChildId, Launch (sideChannel), SpawnError (..), Termios (..))
 import Canopy.Profile (Profile (..), Setup (..))
 import Canopy.Session.Block (Block (..), BlockId, BlockStatus, Piece)
 import Canopy.Session.Block qualified as Block
@@ -24,7 +24,7 @@ import Canopy.Session.Frame (Slice (..), cut)
 import Canopy.Session.Frame qualified as Frame
 import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
-import Canopy.Session.Submit (Sending (..), SubmitStyle (..), sending)
+import Canopy.Session.Submit (Sending (..), SubmitStyle (Bracketed), sending, typedLines)
 import Data.ByteString qualified as BS
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
@@ -72,9 +72,7 @@ handle ev m = case ev of
     )
   Spawned (Right c) -> case m.child of
     Starting Spawning -> (m & #child .~ Starting (maybe (Started c) (AwaitingEditor c) m.settings.profile.setup), [])
-    Starting (Started _) -> (m, [])
-    Starting (AwaitingEditor _ _) -> (m, [])
-    Starting (SettingUp _ _) -> (m, [])
+    Starting _ -> (m, [])
     Ready _ -> (m, [])
     Busy _ _ -> (m, [])
     Continuing _ -> (m, [])
@@ -125,7 +123,7 @@ hostResized told m =
 -- such as a banner or what it loaded, is printed, and what follows is not shown.
 setUp :: ChildId -> Setup -> Maybe Termios -> Model -> (Model, [Command])
 setUp c s set m
-  | editing = (m & #child .~ Starting (SettingUp c mempty), [CommitAbovePrompt, LimitSetup c s.within, SendChild c (foldMap (\l -> encodeUtf8 l <> "\r") s.typing)])
+  | editing = (m & #child .~ Starting (SettingUp c mempty), [CommitAbovePrompt, LimitSetup c s.within, SendChild c (foldMap typedLines s.typing)])
   | otherwise = (m, [])
   where
     editing = maybe False (\t -> not (t.canonical || t.echo)) (set <|> m.termios)
@@ -742,9 +740,9 @@ nextQueued c prompt m
       -- for the prompt that answers it, or would be taken for more of the same one
       -- (regression 133).
       QueuedEnd Seq.:< rest
-        | Just sub <- submission prompt, end@(_ : _) <- endAtPrompt m -> endUnfinished sub end (m & #queued .~ rest)
+        | Just sub <- submission prompt, (m', end@(_ : _)) <- endAtPrompt m -> endUnfinished sub end (m' & #queued .~ rest)
         -- Nothing is read after the end of the side channel.
-        | onChannel m -> (m & #queued .~ mempty & #child .~ prompt & #inputEnded .~ True, endAtPrompt m)
+        | onChannel m -> endAtPrompt (m & #queued .~ mempty & #child .~ prompt)
         -- The child is still at its prompt until it reads this, and one that
         -- ignores it reads what comes after.
         | otherwise -> second (sendEnd m <>) (nextQueued c prompt (m & #queued .~ rest))
@@ -924,33 +922,27 @@ endInput :: Model -> (Model, [Command])
 endInput m
   | inputFocus m.child /= TypeAhead = answers (sendEnd m) m
   | Seq.null m.queued = case m.child of
-      Continuing sub | end@(_ : _) <- endAtPrompt m -> endUnfinished sub end m
+      Continuing sub | (m', end@(_ : _)) <- endAtPrompt m -> endUnfinished sub end m'
       Continuing _ -> (m, [])
-      Starting _ -> atOnce
-      Ready _ -> atOnce
+      Starting _ -> endAtPrompt m
+      Ready _ -> endAtPrompt m
       Busy _ _ | onChannel m -> queue
       Busy _ _ -> (m, sendEnd m)
       Exited _ -> (m, [])
   | otherwise = queue
   where
     queue = (m & #queued %~ (Seq.|> QueuedEnd), [])
-    atOnce = (m & #inputEnded %~ (|| onChannel m && isJust (liveChild m.child)), endAtPrompt m)
 
--- | What ends the input of a child at its prompt.
-endAtPrompt :: Model -> [Command]
+-- | End the input of a child at its prompt: its side channel's, if it has one,
+-- or its terminal's.
+endAtPrompt :: Model -> (Model, [Command])
 endAtPrompt m
-  | onChannel m = [EndSubmissions c | Just c <- [liveChild m.child]]
-  | otherwise = sendEnd m
+  | onChannel m, Just c <- liveChild m.child = (m & #inputEnded .~ True, [EndSubmissions c])
+  | otherwise = (m, sendEnd m)
 
--- | Whether the child is sent its inputs on a side channel.
+-- | Whether the child has a side channel, which its inputs are sent on.
 onChannel :: Model -> Bool
-onChannel m = case m.settings.profile.submit of
-  Channel -> True
-  Lines -> False
-  Bracketed -> False
-  Wrapped _ _ -> False
-  BlankLineTerminated -> False
-  Custom _ -> False
+onChannel m = m.settings.launch.sideChannel
 
 -- | The child's end-of-file character sent to it, if it has one. One that
 -- has not reported its settings yet has a new terminal's, C-d itself.

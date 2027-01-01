@@ -8,6 +8,7 @@ module Test.Canopy.App.Session
     -- * For the suite of real REPLs
     withCanopy,
     waitFor,
+    exitsWith,
     exitsShowing,
   )
 where
