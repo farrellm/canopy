@@ -2,7 +2,15 @@
 -- (DESIGN.md §1.4, §5.7): what only the real feeders, signals and command
 -- line show. A child's exit status, which canopy exits with, says what the
 -- child was given.
-module Test.Canopy.App.Session (tests) where
+module Test.Canopy.App.Session
+  ( tests,
+
+    -- * For the suite of real REPLs
+    withCanopy,
+    waitFor,
+    exitsShowing,
+  )
+where
 
 import Canopy.Child.Model (Launch (..))
 import Canopy.Child.Pty (Pty, awaitExit, processId, resize, withPty, writeAll)
@@ -134,5 +142,5 @@ exitsShowing :: Pty -> Int -> IO ByteString
 exitsShowing p n = do
   shown <- readAll p
   st <- within "waiting for its exit" (awaitExit p)
-  st @?= Exited (ExitFailure n)
+  st @?= Exited (if n == 0 then ExitSuccess else ExitFailure n)
   pure shown

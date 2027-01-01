@@ -6,7 +6,7 @@ lists of them): it builds with
 commit if it changes a decision (§2.9). Section references (§) are to DESIGN.md.
 
 M0 is done (PR #1), M1 (PRs #2–#13; the performance work of D18–D21 followed in PR #30), and M2
-(M2.1–M2.15). M3 is under way (M3.1–M3.8). Steps are numbered `M<n>.<k>` and are in dependency order
+(M2.1–M2.15). M3 is under way (M3.1–M3.9). Steps are numbered `M<n>.<k>` and are in dependency order
 within a milestone.
 
 ## Tracks
@@ -774,12 +774,22 @@ budgets met, or each miss recorded (§13).
 
 - Typed `SetupStep`s run in `Starting`, hidden startup block shown on failure; refused inputs
   (`:set prompt`) (§7.2).
+  **Done** (D56): one `Setup`, lines and a limit, in place of steps, typed once the child is quiet in its own line
+  editor. Its banner and load errors are still printed. `launch` may decline a command that starts no REPL.
 - `Canopy.Profile.Builtin.Python`: a bootstrap that reads its submissions from fd 3, sends `C` and
   `D;<status>` itself, and discards unread terminal input at each prompt. Resolves §14.2's check on
   it.
+  **Done.** It is a loop of its own, not `code.interact`, which takes one statement at a time.
 - `Canopy.Profile.Builtin.Ghci`.
+  **Done**, for `ghci`, `cabal repl`, `stack ghci` and `ghc --interactive`. Its prompts mark their end after the text,
+  so the echo is found by text.
 - C-d at the prompt of a child that submits on a side channel: M3.7 sends it to the terminal, which such a child
   does not read there. To decide: close the channel, or have the bootstrap end on it.
+  **Done**: the channel is closed (`EndSubmissions`), after the submissions before it.
+- `Test.Canopy.Profile.Repls` runs both against the real REPLs, which building this repository needs anyway. Checked by
+  hand with python 3.12 to 3.14, ghci, and `canopy` alone in a cabal project.
+- Left for later: canopy's own `> ` is still drawn for the child's prompt text (§7.2), which M3.14's profiles may set;
+  `refuse` is a function, and a TOML profile's (M3.14) will be made from M3.10's patterns. **M3.9 is done.**
 
 ### M3.10 Regex and sentinel framing
 

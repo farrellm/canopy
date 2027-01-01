@@ -2,16 +2,18 @@
 -- project selects. Everything else in canopy is generic.
 --
 -- A profile's fields come with the steps that use them: framing with its
--- second kind (M3.10), setup (M3.9), and the rest with syntax and semantics (M4, M5).
+-- second kind (M3.10), and the rest with syntax and semantics (M4, M5).
 module Canopy.Profile
   ( -- * Profiles
     Profile (..),
     ProfileName (..),
     Detector (..),
+    Setup (..),
 
     -- * Choosing one
     forCommand,
     forProject,
+    isProgram,
   )
 where
 
@@ -37,6 +39,18 @@ data Detector
     HasFile Text
   deriving stock (Eq, Show)
 
+-- | What is typed at a child's own prompt, once, to have it mark its prompts
+-- (§7.2): after its line editor has the terminal and before it is sent any input.
+-- What it writes meanwhile is shown only if no marked prompt follows.
+data Setup = Setup
+  { -- | the lines to type, of which the last has it mark its prompt
+    typing :: NonEmpty Text,
+    -- | how long the marked prompt may take to come after them, in
+    -- microseconds
+    within :: Int
+  }
+  deriving stock (Eq, Show)
+
 -- | How to drive one REPL.
 data Profile = Profile
   { -- | its name
@@ -46,8 +60,16 @@ data Profile = Profile
     -- | the program and arguments started when canopy is given no command and
     -- the project selects the profile; 'Nothing' if it needs a command
     command :: Maybe (FilePath, [ByteString]),
-    -- | what is started, from the command canopy was given
-    launch :: Launch -> Launch,
+    -- | what is started, from the command canopy was given; 'Nothing' if that
+    -- does not start this REPL, as @python script.py@ does not, and is run as
+    -- any other program is
+    launch :: Launch -> Maybe Launch,
+    -- | how the child is made to mark its prompts, if it is not by how it is
+    -- launched (§7.2)
+    setup :: Maybe Setup,
+    -- | why an input is not to be sent, for one that would break the framing
+    -- (§7.2)
+    refuse :: Text -> Maybe Text,
     -- | how an input is sent (§7.5)
     submit :: SubmitStyle,
     -- | how the child echoes one (§7.4)
@@ -62,10 +84,16 @@ data Profile = Profile
 forCommand :: [Profile] -> FilePath -> Maybe Profile
 forCommand ps program = find (any runs . (.detect)) ps
   where
-    file = toText (takeFileName program)
     runs = \case
-      RunsProgram n -> maybe False (T.all (`T.elem` "0123456789.-")) (T.stripPrefix n file)
+      RunsProgram n -> isProgram n program
       HasFile _ -> False
+
+-- | Whether the file's name is this program's, with or without a version.
+--
+-- >>> map (isProgram "python") ["/usr/bin/python3.14", "pythonista"]
+-- [True,False]
+isProgram :: Text -> FilePath -> Bool
+isProgram n = maybe False (T.all (`T.elem` "0123456789.-")) . T.stripPrefix n . toText . takeFileName
 
 -- | The profile that a project selects, and the command it starts, given the
 -- names in the working directory and then in each directory above it. The

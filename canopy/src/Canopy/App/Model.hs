@@ -35,7 +35,7 @@ where
 
 import Canopy.App.Command (Command (SpawnChild))
 import Canopy.Child.Model (ChildId, Launch, SpawnError, Termios)
-import Canopy.Profile (Profile)
+import Canopy.Profile (Profile, Setup)
 import Canopy.Session.Block (BlockId, Piece)
 import Canopy.Session.Echo (Echoes, awaited, noEchoes, overdue)
 import Canopy.Session.Frame (Marks, Scan, drawingPrompt, noMarks, scanStart)
@@ -67,13 +67,18 @@ data Settings = Settings
     widthMode :: WidthMode
   }
 
--- | Where the child is in its starting (§7.2). Until M3.9 there is no
--- setup to run: a started child is waiting for its first prompt.
+-- | Where the child is in its starting (§7.2).
 data StartupProgress
   = -- | asked to start, not yet started
     Spawning
-  | -- | started, its first prompt not yet seen
+  | -- | started, with no setup to do or none that worked: waiting for its
+    -- first marked prompt
     Started ChildId
+  | -- | started, and to be set up once its own line editor has the terminal
+    AwaitingEditor ChildId Setup
+  | -- | its setup is typed: waiting for the first marked prompt, with what has
+    -- scrolled away of its output since, which is shown if none comes
+    SettingUp ChildId (Seq Piece)
   deriving stock (Eq, Show)
 
 -- | The child at a prompt.
@@ -311,6 +316,8 @@ liveChild :: ChildState -> Maybe ChildId
 liveChild = \case
   Starting Spawning -> Nothing
   Starting (Started c) -> Just c
+  Starting (AwaitingEditor c _) -> Just c
+  Starting (SettingUp c _) -> Just c
   Ready p -> Just p.childId
   Busy sub _ -> Just sub.childId
   Continuing sub -> Just sub.childId

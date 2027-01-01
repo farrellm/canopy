@@ -31,6 +31,7 @@ module Canopy.Child
     send,
     sendUnechoed,
     submit,
+    endSubmissions,
     interrupt,
     resize,
     settings,
@@ -89,6 +90,9 @@ data Child :: Effect where
   -- ('channelFrame', §7.5). Submissions are in order among themselves, not
   -- with what is sent to its terminal.
   Submit :: ChildId -> ByteString -> Child m ()
+  -- | Say that no more submissions come: its side channel is closed once those
+  -- sent before have been written, and it reads the end of a file after them.
+  EndSubmissions :: ChildId -> Child m ()
   -- | Interrupt it, as Ctrl-C does (§6.2): what was sent to its terminal
   -- and not yet read is dropped, and its foreground process group gets
   -- @SIGINT@, or, if it reads keys itself, it is sent the byte. Submissions
@@ -124,8 +128,8 @@ data Running = Running
     toTerminal :: TQueue TerminalWrite,
     -- | whether an interrupt is waiting for the terminal's writer
     interrupted :: TVar Bool,
-    -- | submissions, not yet framed
-    toChannel :: TQueue ByteString,
+    -- | submissions, not yet framed, and 'Nothing' for their end
+    toChannel :: TQueue (Maybe ByteString),
     readerThread :: ThreadId,
     -- | the terminal's and the side channel's
     writerThreads :: [ThreadId]
@@ -163,7 +167,8 @@ runChildPty sink act =
           Spawn l sz -> liftIO (start sink cs l sz)
           Send c bs -> liftIO (enqueue cs c (.toTerminal) (Echoed bs))
           SendUnechoed c bs -> liftIO (enqueue cs c (.toTerminal) (Unechoed bs))
-          Submit c bs -> liftIO (enqueue cs c (.toChannel) bs)
+          Submit c bs -> liftIO (enqueue cs c (.toChannel) (Just bs))
+          EndSubmissions c -> liftIO (enqueue cs c (.toChannel) Nothing)
           Interrupt c -> liftIO (lookupChild cs c >>= traverse_ requestInterrupt)
           Resize c sz ->
             liftIO $
@@ -288,11 +293,12 @@ writeTerminal pty interrupted w =
   where
     stop = readTVar interrupted >>= check
 
--- | Write a submission's frame, or say that the child has no side channel.
-writeSubmission :: Pty -> ByteString -> IO (Maybe ChildFailure)
-writeSubmission pty bs = case Pty.channel pty of
+-- | Write a submission's frame, or close the channel after the last, or say that
+-- the child has no side channel.
+writeSubmission :: Pty -> Maybe ByteString -> IO (Maybe ChildFailure)
+writeSubmission pty s = case Pty.channel pty of
   Nothing -> pure (Just NoChannel)
-  Just c -> Nothing <$ Pty.writeChannel c (channelFrame bs)
+  Just c -> Nothing <$ maybe (Pty.closeChannel c) (Pty.writeChannel c . channelFrame) s
 
 -- | Stop every child's writers, then close every child at once, each waiting
 -- its own grace, and stop its reader once it has exited. Never before: a
@@ -322,6 +328,7 @@ data Sent
   = Sent ByteString
   | SentUnechoed ByteString
   | Submitted ByteString
+  | SubmissionsEnded
   | Interrupted
   | Resized Size
   deriving stock (Eq, Show)
@@ -382,6 +389,7 @@ runChildScripted sink scripts = reinterpret (evalState (scripts, Map.empty)) $ \
   Send c bs -> received c (Sent bs)
   SendUnechoed c bs -> received c (SentUnechoed bs)
   Submit c bs -> received c (Submitted bs)
+  EndSubmissions c -> received c SubmissionsEnded
   Interrupt c -> received c Interrupted
   Resize c sz -> received c (Resized sz)
   Settings c -> gets (\(_, live) -> fst =<< join (Map.lookup c live))

@@ -66,6 +66,8 @@ data Timer
     HoldTimer
   | -- | a child that has gone quiet (§6.4)
     QuietTimer
+  | -- | a child's setup that takes too long (§7.2)
+    SetupTimer
   deriving stock (Eq, Ord, Show)
 
 -- | The host terminal.

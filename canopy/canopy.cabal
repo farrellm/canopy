@@ -51,6 +51,8 @@ library
     Canopy.Profile
     Canopy.Profile.Builtin
     Canopy.Profile.Builtin.Generic
+    Canopy.Profile.Builtin.Ghci
+    Canopy.Profile.Builtin.Python
     Canopy.Session.Block
     Canopy.Session.Echo
     Canopy.Session.Frame
@@ -148,6 +150,7 @@ test-suite canopy-test
     Test.Canopy.Child.Pty
     Test.Canopy.Optics
     Test.Canopy.Profile
+    Test.Canopy.Profile.Repls
     Test.Canopy.Session.Echo
     Test.Canopy.Session.Frame
     Test.Canopy.Session.Submit

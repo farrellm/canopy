@@ -20,10 +20,11 @@ import Canopy.App.Model
 import Canopy.App.Update (update)
 import Canopy.App.View (Showing (..), noChildFrame, showing, view)
 import Canopy.Child.Model (ChildEvent (..), ChildId (..), Launch (..), SpawnError (..), Termios (..))
-import Canopy.Profile (Profile (..))
+import Canopy.Profile (Profile (..), Setup (..))
 import Canopy.Profile.Builtin (generic)
 import Canopy.Session.Block (Block (..), BlockId (..), BlockStatus (Succeeded), Piece (..), content)
 import Canopy.Session.Block qualified as Block
+import Canopy.Session.Echo (EchoPolicy (NoEcho))
 import Canopy.Session.Frame (Slice (..))
 import Canopy.Session.Store (blocks)
 import Canopy.Session.Submit (SubmitStyle (..))
@@ -612,11 +613,67 @@ tests =
         let (m, cs) = run (atPrompt <> [FromChild (Output (ChildId 7) "x"), FromChild (Ended (ChildId 7) Nothing)])
         unmarked cs @?= []
         m.child @?= ready,
+      testCase "a child is set up once its line editor has the terminal, and is quiet" $ do
+        let (m, cs) = setUpWith [Spawned (Right c0), FromChild (Output c0 "loading")]
+        filter isSend cs @?= []
+        let (m1, cs1) = continue m [Fed c0 Unplaced [], Quiet 1]
+        cs1 @?= [LookAt c0]
+        -- It still loads, on a cooked terminal.
+        snd (continue m1 [Looked c0 (Just cooked) True False]) @?= []
+        let (m2, cs2) = continue m1 [Looked c0 (Just rawNow) True False]
+        cs2 @?= [CommitAbovePrompt, LimitSetup c0 5, SendChild c0 "one\rtwo\r"]
+        showing m2 @?= Hidden
+        -- Nothing of it is printed, and what is queued goes out at the prompt.
+        let (m3, cs3) = continue m2 (keys "a" <> [enter] <> [Scrolled c0 (whole "echo"), Fed c0 Below [promptStart]])
+        filter (\c -> isOutput c || c == CommitLoose) cs3 @?= []
+        filter isSend cs3 @?= [SendChild c0 "a\r"]
+        -- It is over, so its limit says nothing.
+        snd (continue m3 [SetupOverdue c0]) @?= [],
+      testCase "what a setup wrote is shown if it fails, and if the child exits" $ do
+        let (m, _) = setUpWith [Spawned (Right c0), Looked c0 (Just rawNow) True False, Scrolled c0 (whole "echo")]
+            (m1, cs1) = continue m [SetupOverdue c0]
+        take 2 cs1 @?= [CommitOutput (whole "echo"), CommitLoose]
+        assertBool "said so" (any isCommit cs1)
+        m1.child @?= Starting (Started c0)
+        -- A late prompt is a prompt.
+        (fst (continue m1 [Fed c0 Below [promptStart]])).child @?= ready
+        take 2 (snd (continue m [FromChild (Ended c0 Nothing)])) @?= [CommitOutput (whole "echo"), CommitLoose],
+      testCase "an input that the profile refuses is neither sent nor queued, and the program's is its own" $ do
+        let refusing = generic {refuse = \t -> "no" <$ guard (t == "bad")}
+            go = continue (fst (initialModel testSettings {profile = refusing} testSize))
+            (m, cs) = go (atPrompt <> typed ["bad"])
+        filter isSend cs @?= []
+        m.child @?= ready
+        assertBool "said so" (any isCommit cs)
+        let (m1, _) = continue m (typed ["a", "bad"])
+        waiting m1 @?= mempty
+        let (_, cs2) = continue m1 (marks [InputStart, OutputStart ""] : Looked c0 (Just cooked) True False : typed ["bad"])
+        filter isSend cs2 @?= [SendChild c0 "bad\r"],
+      testCase "C-d closes the side channel of a child at its prompt, and is the program's only if it reads" $ do
+        let go = continue (fst (initialModel testSettings {profile = generic {submit = Channel, echoes = NoEcho}} testSize))
+            d = [ctrl 'd']
+            (_, cs) = go (atPrompt <> d)
+        cs `endsWith` [EndSubmissions c0]
+        let (m1, cs1) = go (atPrompt <> typed ["a"] <> d)
+        filter (`elem` [SubmitToChild c0 "a", SendChild c0 "\EOT", EndSubmissions c0]) cs1 @?= [SubmitToChild c0 "a"]
+        waiting m1 @?= fromList ["C-d"]
+        let (m2, cs2) = continue m1 (typed ["late"] <> [marks [OutputStart "", CommandEnd (Just 0) "", primary]])
+        cs2 `endsWith` [EndSubmissions c0]
+        waiting m2 @?= mempty
+        let (_, cs3) = go (atPrompt <> typed ["a"] <> [marks [InputStart, OutputStart ""], Looked c0 (Just cooked) True False] <> d)
+        filter isSend cs3 @?= [SubmitToChild c0 "a", SendChild c0 "\EOT"]
+        -- An unfinished input's too.
+        let (_, cs4) = go (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks more] <> d)
+        filter (== EndSubmissions c0) cs4 @?= [EndSubmissions c0],
       testCase "the host going away ends the session" $
         assertBool "done" (fst (run [HostGone])).done
     ]
   where
     c0 = ChildId 0
+    rawNow = cooked {canonical = False, echo = False}
+    -- From the start, with a child that is to be set up.
+    setUpWith = continue (fst (initialModel testSettings {profile = generic {setup = Just Setup {typing = "one" :| ["two"], within = 5}}} testSize))
+    endsWith cs end = drop (length cs - length end) cs @?= end
     -- A child that is running its first input.
     running = fst (run (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks [OutputStart ""]]))
     -- A command run by a shell that marks no output's start.

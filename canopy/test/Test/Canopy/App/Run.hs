@@ -9,7 +9,7 @@ import Canopy.App.Host (Drawn (..))
 import Canopy.App.Model (ChildState (..), ExitStatus (..), Model (..), Settings (..))
 import Canopy.Child (Sent (..), Step (..))
 import Canopy.Child.Model (Termios (..))
-import Canopy.Profile (Profile (..))
+import Canopy.Profile (Profile (..), Setup (..))
 import Canopy.Profile.Builtin (generic)
 import Canopy.Session.Block (Block (..), BlockStatus (..), content)
 import Canopy.Session.Echo (EchoPolicy (..))
@@ -126,6 +126,18 @@ tests =
         (_, ended') <- play [Write prompt, Expect (Sent "a\r"), Write (outputStart <> long), Exit (Process.Exited ExitSuccess)] [keys "a" <> [enter]]
         whole ended' @?= long
         viaNonEmpty last ended' @?= Just (Live Nothing),
+      testCase "a setup is not shown, what came before it is, and it is if it fails" $ do
+        let p = generic {setup = Just Setup {typing = "marks on" :| [], within = 5}}
+            start = [Change raw, Write "banner\r\nloading\r\nstock> ", Expect (Sent "marks on\r")]
+            echoed' = "marks on\r\n"
+        -- The first empty burst rings the quiet timer, whose look finds the
+        -- terminal raw, and the second the setup's.
+        (m, drawn) <- playAs p (start <> [Write (echoed' <> prompt), Expect (Sent "a\r"), Write (replied "a" "one" prompt)]) [[], keys "a" <> [enter]]
+        stored m @?= [("a", "one", Just Succeeded)]
+        printedOf drawn @?= ["banner\r\nloading", "one"]
+        (_, drawn') <- playAs p (start <> [Write echoed']) [[], []]
+        printedOf drawn' @?= ["banner\r\nloading", "stock> marks on"]
+        notices "setup did not work" drawn' @?= 1,
       testCase "a profile's recogniser reads the whole of a long block" $ do
         let recogniser out = if "line 1\r\n" `T.isPrefixOf` out && "line 40000" `T.isSuffixOf` out then Succeeded else Failed
         (m, _) <- playWith testSettings {profile = generic {recognise = Just recogniser}} testSize (session [[outputStart <> flood <> "\ESC]133;D\a" <> prompt]]) [keys "a" <> [enter]]

@@ -41,7 +41,13 @@ sees only its target, so it names nothing (D48).
   `input\r\n` as a real one does; what does not match stays in the block. `Child.sendUnechoed` is for a profile
   that says `CookedChild`: never clear the echo of a child canopy knows nothing about.
 - **`Canopy.Profile`** (§7.1) gains each field with the step that uses it. A new built-in goes in
-  `Canopy.Profile.Builtin.builtins`; a command selects by its program's name, never by the project.
+  `Canopy.Profile.Builtin.builtins`; a command selects by its program's name, never by the project, and `launch`
+  gives `Nothing` for one that starts no REPL, which `generic` then runs.
+- **The built-in REPLs** (§7.2, M3.9, D56). `Builtin.Ghci`'s `setup` is typed at its own first prompt (`AwaitingEditor`,
+  then `SettingUp`, whose output is hidden unless it fails). `Builtin.Python` is a bootstrap in a `MultilineStrings`
+  literal: a backslash meant for python is written twice, and nothing may raise `KeyboardInterrupt` outside its
+  `during`, or a frame is read in part. `Test.Canopy.Profile.Repls` runs both for real, so the suite needs `python3` and
+  `ghci` on the `PATH`.
 
 - **The child's PTY is `Canopy.Child.Pty`** (§6.2, M3.2), over the C shim in `cbits/canopy_pty.c`
   and `include/canopy_pty.h`; `Canopy.Ffi.Pty` is the only module that marshals its pointers

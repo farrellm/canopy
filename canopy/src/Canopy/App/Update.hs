@@ -15,7 +15,7 @@ import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Model
 import Canopy.Child.Model (ChildEvent (..), ChildFailure (..), ChildId, SpawnError (..), Termios (..))
-import Canopy.Profile (Profile (..))
+import Canopy.Profile (Profile (..), Setup (..))
 import Canopy.Session.Block (Block (..), BlockId, BlockStatus, Piece)
 import Canopy.Session.Block qualified as Block
 import Canopy.Session.Echo (EchoPolicy (CookedChild), Heard (..))
@@ -24,7 +24,7 @@ import Canopy.Session.Frame (Slice (..), cut)
 import Canopy.Session.Frame qualified as Frame
 import Canopy.Session.Store (Store)
 import Canopy.Session.Store qualified as Store
-import Canopy.Session.Submit (Sending (..), SubmitStyle (Bracketed), sending)
+import Canopy.Session.Submit (Sending (..), SubmitStyle (..), sending)
 import Data.ByteString qualified as BS
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
@@ -71,8 +71,10 @@ handle ev m = case ev of
       [CommitDocs [doc [text ("canopy: cannot start " <> toText @String e.program <> ": " <> e.reason)]]]
     )
   Spawned (Right c) -> case m.child of
-    Starting Spawning -> (m & #child .~ Starting (Started c), [])
+    Starting Spawning -> (m & #child .~ Starting (maybe (Started c) (AwaitingEditor c) m.settings.profile.setup), [])
     Starting (Started _) -> (m, [])
+    Starting (AwaitingEditor _ _) -> (m, [])
+    Starting (SettingUp _ _) -> (m, [])
     Ready _ -> (m, [])
     Busy _ _ -> (m, [])
     Continuing _ -> (m, [])
@@ -98,7 +100,11 @@ handle ev m = case ev of
     | n == m.quiets -> wentQuiet m
     | otherwise -> (m, [])
   Looked c set midRow job
+    | Starting (AwaitingEditor _ s) <- m.child -> setUp c s set m
     | liveChild m.child == Just c -> (refocus set midRow job m, [])
+    | otherwise -> (m, [])
+  SetupOverdue c
+    | Starting (SettingUp c' _) <- m.child, c' == c -> (m & #child .~ Starting (Started c), setupOutput m <> [CommitDocs [doc [text "canopy: the setup did not work: no prompt with marks came after it"]]])
     | otherwise -> (m, [])
   -- The answer's own time is not the editor's concern: only typing and
   -- deleting coalesce, and they are host input.
@@ -113,6 +119,28 @@ hostResized told m =
   where
     sz = sizeOr m.hostSize told
 
+-- | A child that is to be set up has gone quiet, with its terminal's settings
+-- as they are now. If it reads keys and echoes none, its own line editor is at a
+-- prompt, and the setup is typed there (§7.2). What it wrote before that prompt,
+-- such as a banner or what it loaded, is printed, and what follows is not shown.
+setUp :: ChildId -> Setup -> Maybe Termios -> Model -> (Model, [Command])
+setUp c s set m
+  | editing = (m & #child .~ Starting (SettingUp c mempty), [CommitAbovePrompt, LimitSetup c s.within, SendChild c (foldMap (\l -> encodeUtf8 l <> "\r") s.typing)])
+  | otherwise = (m, [])
+  where
+    editing = maybe False (\t -> not (t.canonical || t.echo)) (set <|> m.termios)
+
+-- | Print what a child has written since its setup was typed, if it is still
+-- being set up.
+setupOutput :: Model -> [Command]
+setupOutput m = case m.child of
+  Starting (SettingUp _ gone) -> map CommitOutput (toList gone) <> [CommitLoose]
+  Starting _ -> []
+  Ready _ -> []
+  Busy _ _ -> []
+  Continuing _ -> []
+  Exited _ -> []
+
 -- | What a child did. An event of a child that is not the current one is
 -- dropped.
 fromChild :: ChildEvent -> Model -> (Model, [Command])
@@ -125,7 +153,7 @@ fromChild ce m = case ce of
       let (m', cs) = exits
        in (m' & #child .~ Exited (ExitedWith st) & #done .~ True, cs)
   where
-    exits = maybe (m, looseOutput m) (\(sub, m') -> second (<> looseOutput m) (endBlock sub Nothing m')) (listToMaybe (later <> running))
+    exits = maybe (m, setupOutput m <> looseOutput m) (\(sub, m') -> second (<> looseOutput m) (endBlock sub Nothing m')) (listToMaybe (later <> running))
     running = [(sub, m) | Just sub <- [submission m.child]]
     -- At a prompt, it may have exited in a later line of an input of several,
     -- which ran with no mark of its own (regression 129).
@@ -257,8 +285,9 @@ outputTaken c m
         | sub.progress == Finished -> (m, [])
         | focus == TypeAhead -> watchQuiet m
         | otherwise -> second (<> [LookAt c]) (watchQuiet m)
-      Ready _ -> (m, [])
+      Starting (AwaitingEditor _ _) -> watchQuiet m
       Starting _ -> (m, [])
+      Ready _ -> (m, [])
       Continuing _ -> (m, [])
       Exited _ -> (m, [])
 
@@ -296,6 +325,7 @@ wentQuiet m = case m.child of
     Running -> (m, [LookAt sub.childId])
     Finished -> (m, [])
   Ready _ -> andThen settledAt (printHeld m)
+  Starting (AwaitingEditor c _) -> (m, [LookAt c])
   Starting _ -> (m, [])
   Continuing sub
     | heldBack sub m -> asksForMore sub
@@ -475,6 +505,8 @@ promptMark c at step m = case step of
 -- output does (regression 127).
 primaryPrompt :: ChildId -> Place -> Model -> (Model, [Command])
 primaryPrompt c at m = case m.child of
+  -- What its setup has written is not shown.
+  Starting (SettingUp _ _) -> second (MoveWatermark :) (nowAtPrompt c 0 m)
   Starting _ -> atPrompt c 0 m m
   Ready p
     | p.unreadAtPrompt > 0 && at /= NotBelow && not samePrompt -> uncurry ends (laterLine p "" m)
@@ -499,7 +531,11 @@ submissionEnds sub found m = andThen (atPrompt sub.childId (lineRead (sub.ahead 
 
 -- | The child is at a new primary prompt, with so many lines sent and not read.
 atPrompt :: ChildId -> Word -> Model -> Model -> (Model, [Command])
-atPrompt c left found m = second ((looseOutput found <> [MoveWatermark]) <>) (nextQueued c (Ready (PromptInfo c left mempty mempty False)) (m & #expected %~ Echo.atPrompt left))
+atPrompt c left found m = second ((looseOutput found <> [MoveWatermark]) <>) (nowAtPrompt c left m)
+
+-- | The same, with nothing done about what the child wrote before it.
+nowAtPrompt :: ChildId -> Word -> Model -> (Model, [Command])
+nowAtPrompt c left m = nextQueued c (Ready (PromptInfo c left mempty mempty False)) (m & #expected %~ Echo.atPrompt left)
 
 -- | A continuation prompt: the child has read a line and wants more. It wants
 -- it of the user once it has read every line it was sent, and then the oldest
@@ -646,6 +682,7 @@ captured p b rest st = maybe st' (\s -> Store.finish b s st') $ do
 -- say, and so is the rest of it, still on the screen (regression 152).
 scrolled :: Piece -> Model -> (Model, [Command])
 scrolled p m = case m.child of
+  Starting (SettingUp c gone) -> (m & #child .~ Starting (SettingUp c (gone Seq.|> p)), [])
   Starting _ -> loose
   -- It may be a later line's of an input of several, which gets its block only
   -- at the next mark (regression 148).
@@ -705,7 +742,9 @@ nextQueued c prompt m
       -- for the prompt that answers it, or would be taken for more of the same one
       -- (regression 133).
       QueuedEnd Seq.:< rest
-        | Just sub <- submission prompt, end@(_ : _) <- sendEnd m -> endUnfinished sub end (m & #queued .~ rest)
+        | Just sub <- submission prompt, end@(_ : _) <- endAtPrompt m -> endUnfinished sub end (m & #queued .~ rest)
+        -- Nothing is read after the end of the side channel.
+        | onChannel m -> (m & #queued .~ mempty & #child .~ prompt, endAtPrompt m)
         -- The child is still at its prompt until it reads this, and one that
         -- ignores it reads what comes after.
         | otherwise -> second (sendEnd m <>) (nextQueued c prompt (m & #queued .~ rest))
@@ -849,9 +888,11 @@ requests t before (r : more) m = case r of
 -- queued otherwise, also at one that it is taken to be going on from. What the
 -- child wrote at its prompt meanwhile is no part of the input's block. What is
 -- typed for the running program is sent to it at once, as a terminal would, and
--- is no input: the child's terminal echoes it, so it is in its output.
+-- is no input: the child's terminal echoes it, so it is in its output. An input
+-- that the profile refuses is neither sent nor queued (§7.2).
 enterInput :: Text -> Doc -> Model -> (Model, [Command])
 enterInput t shown m
+  | isInput, Just why <- m.settings.profile.refuse t = (m, [CommitDocs [shown, doc [text ("canopy: not sent: " <> why)]]])
   | holdsQueue m.child m = queue
   | otherwise = case m.child of
       -- A child that does not mark its prompt's end has drawn it by now. What
@@ -866,6 +907,7 @@ enterInput t shown m
       Exited _ -> (m, [])
   where
     queue = (m & #queued %~ (Seq.|> QueuedInput t shown), [])
+    isInput = isJust (liveChild m.child) && inputFocus m.child == TypeAhead
 
 -- | Send the running program what was typed for it. It may take that and write
 -- nothing, as one that reads a password does, so the quiet timer is set, to
@@ -875,18 +917,39 @@ answers cs m = second (cs <>) (watchQuiet m)
 
 -- | C-d on an empty input: the child's end-of-file character, as its
 -- terminal would send it (§6.2), at once if it is for the running program, or
--- after the inputs still queued.
+-- after the inputs still queued. A child that is sent its inputs on a side
+-- channel reads no end of them on its terminal, which is the running program's.
+-- So there its channel is closed, once the child is at its prompt.
 endInput :: Model -> (Model, [Command])
 endInput m
   | inputFocus m.child /= TypeAhead = answers (sendEnd m) m
   | Seq.null m.queued = case m.child of
-      Continuing sub | end@(_ : _) <- sendEnd m -> endUnfinished sub end m
+      Continuing sub | end@(_ : _) <- endAtPrompt m -> endUnfinished sub end m
       Continuing _ -> (m, [])
-      Starting _ -> (m, sendEnd m)
-      Ready _ -> (m, sendEnd m)
+      Starting _ -> (m, endAtPrompt m)
+      Ready _ -> (m, endAtPrompt m)
+      Busy _ _ | onChannel m -> queue
       Busy _ _ -> (m, sendEnd m)
-      Exited _ -> (m, sendEnd m)
-  | otherwise = (m & #queued %~ (Seq.|> QueuedEnd), [])
+      Exited _ -> (m, [])
+  | otherwise = queue
+  where
+    queue = (m & #queued %~ (Seq.|> QueuedEnd), [])
+
+-- | What ends the input of a child at its prompt.
+endAtPrompt :: Model -> [Command]
+endAtPrompt m
+  | onChannel m = [EndSubmissions c | Just c <- [liveChild m.child]]
+  | otherwise = sendEnd m
+
+-- | Whether the child is sent its inputs on a side channel.
+onChannel :: Model -> Bool
+onChannel m = case m.settings.profile.submit of
+  Channel -> True
+  Lines -> False
+  Bracketed -> False
+  Wrapped _ _ -> False
+  BlankLineTerminated -> False
+  Custom _ -> False
 
 -- | The child's end-of-file character sent to it, if it has one. One that
 -- has not reported its settings yet has a new terminal's, C-d itself.
@@ -903,8 +966,7 @@ interruptChild :: Model -> (Model, [Command])
 interruptChild m = case m.child of
   Busy sub focus -> interrupted sub focus
   Continuing sub -> interrupted sub TypeAhead
-  Starting (Started c) -> (m & #queued .~ mempty, [InterruptChild c])
-  Starting Spawning -> (m & #queued .~ mempty, [])
+  Starting _ -> (m & #queued .~ mempty, map InterruptChild (maybeToList (liveChild m.child)))
   Ready p
     | p.unreadAtPrompt > 0 -> (m & #queued .~ mempty & #expected .~ Echo.noEchoes & #child .~ Ready (p & #unreadAtPrompt .~ 1), [InterruptChild p.childId])
     | otherwise -> (m, [])

@@ -8,7 +8,6 @@ module Canopy.Session.Submit
   )
 where
 
-import Data.ByteString qualified as BS
 import Data.Text qualified as T
 
 -- | How a profile's child is sent an input.
@@ -24,8 +23,9 @@ data SubmitStyle
   | -- | an input of several lines with a blank one after it, which ends a
     -- compound statement in python's basic REPL
     BlankLineTerminated
-  | -- | these writes to the terminal, for a built-in profile
-    Custom (Text -> [ByteString])
+  | -- | the style that suits the input, and what is sent of it in that style,
+    -- for a built-in profile
+    Custom (Text -> (SubmitStyle, Text))
   | -- | one frame on the side channel (D26)
     Channel
 
@@ -61,13 +61,11 @@ sending style pastes more t = case style of
     | otherwise -> plainly t
   Wrapped before after -> plainly (if several then T.intercalate "\n" [before, t, after] else t)
   BlankLineTerminated -> plainly (if several && not (T.null (T.strip (T.takeWhileEnd (/= '\n') t))) then t <> "\n" else t)
-  Custom f -> let bs = f t in (map Typed bs, typed (BS.concat bs))
+  Custom f -> let (style', t') = f t in sending style' pastes more t'
   Channel -> ([Framed t], [t])
   where
     several = not more && T.isInfixOf "\n" t
     plainly x = ([Typed (typedLines x)], T.splitOn "\n" x)
-    -- What is after the last line's end is no line yet.
-    typed bs = let ls = T.splitOn "\r" (T.replace "\n" "\r" (decodeUtf8 bs)) in if length ls > 1 then take (length ls - 1) ls else ls
 
 -- | A text's lines as they are typed: Enter, a carriage return, after each.
 -- The line discipline makes it a line feed for a child that reads cooked lines.

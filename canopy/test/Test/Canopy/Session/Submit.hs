@@ -3,6 +3,7 @@
 module Test.Canopy.Session.Submit (tests) where
 
 import Canopy.Session.Submit (Sending (..), SubmitStyle (..), sending)
+import Data.Text qualified as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
 
@@ -27,7 +28,9 @@ tests =
         sending BlankLineTerminated False False "if x:\n  y\n" @?= ([Typed "if x:\r  y\r\r"], ["if x:", "  y", ""])
         sending BlankLineTerminated False False "x" @?= ([Typed "x\r"], ["x"])
         sending BlankLineTerminated False True "a\nb" @?= ([Typed "a\rb\r"], ["a", "b"]),
-      testCase "a profile's own writes, and a frame" $ do
-        sending (Custom (\t -> [encodeUtf8 t, "\r"])) True False "a" @?= ([Typed "a", Typed "\r"], ["a"])
+      testCase "a style that a profile chooses by the input, and a frame" $ do
+        let style = Custom (\t -> (if ":" `T.isPrefixOf` t then Lines else Bracketed, t <> "!"))
+        sending style True False ":a\nb" @?= ([Typed ":a\rb!\r"], [":a", "b!"])
+        sending style True False "a\nb" @?= ([Pasted "a\nb!"], ["a\nb!"])
         sending Channel True False "a\nb" @?= ([Framed "a\nb"], ["a\nb"])
     ]

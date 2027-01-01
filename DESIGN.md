@@ -2237,6 +2237,7 @@ data Child :: Effect where
   Send     :: ChildId -> ByteString -> Child m ()   -- to the PTY: keystrokes, or a program's stdin
   SendUnechoed :: ChildId -> ByteString -> Child m ()  -- to a cooked child's PTY, unechoed (§7.4)
   Submit   :: ChildId -> ByteString -> Child m ()   -- one frame on the side channel (§7.5)
+  EndSubmissions :: ChildId -> Child m ()           -- close the side channel after the last (§7.5)
   Interrupt :: ChildId -> Child m ()                -- as Ctrl-C does (§6.2)
   Resize   :: ChildId -> Size -> Child m ()
   Settings :: ChildId -> Child m (Maybe Termios)    -- read now; for a child gone quiet (§6.4)
@@ -2315,6 +2316,7 @@ writer threads.
 ```haskell
 data ChildState
   = Starting  StartupProgress      -- running the profile's setup (§7.2); input is queued
+                                   -- Spawning | Started | AwaitingEditor Setup | SettingUp (held output)
   | Ready     PromptInfo           -- at a prompt; submissions go straight out
   | Querying  HiddenQuery PromptInfo  -- at a prompt, a hidden query out (§9.3); a submission waits
   | Busy      Submission InputFocus   -- evaluating; typed input goes where the focus says
@@ -2442,8 +2444,9 @@ generic.
 data Profile = Profile
   { name         :: ProfileName
   , detect       :: [Detector]            -- which project/file/command selects it
-  , launch       :: Launch                -- argv, env, cwd; project-aware variants
-  , setup        :: [SetupStep]           -- sent once after spawn (§7.2)
+  , launch       :: Launch -> Maybe Launch  -- argv, env, cwd, from what canopy was asked to run
+  , setup        :: Maybe Setup           -- typed once, at the child's own first prompt (§7.2)
+  , refuse       :: Text -> Maybe Text    -- why an input would break the framing (§7.2)
   , framing      :: Framing               -- how prompts and output are delimited (§7.3)
   , echoes       :: EchoPolicy            -- (§7.4)
   , submit       :: SubmitStyle           -- how a multi-line input is sent (§7.5)
@@ -2459,9 +2462,11 @@ data Profile = Profile
 ```
 
 A field arrives with the step that uses it (PLAN.md). M3.5 has the name, `detect`, `launch`, the
-block-status recogniser (§7.3), and `command`; M3.7 adds `submit`, and M3.8 `echoes`. `launch` is a function, `Launch -> Launch`, from what
+block-status recogniser (§7.3), and `command`; M3.7 adds `submit`, M3.8 `echoes`, and M3.9 `setup` and
+`refuse`. `launch` is a function, `Launch -> Maybe Launch`, from what
 canopy's command line asked for to what is started, so that a bootstrap can wrap the user's own
-arguments.
+arguments. `Nothing` says that the command starts no REPL (`python3 script.py`, `cabal build`), and `Generic`
+runs it unchanged (D56).
 
 **A command or a project selects the profile.** `canopy python3 -q` is matched by the program's file
 name, with or without a version after it (`RunsProgram "python"`), and never by the project: a
@@ -2486,8 +2491,8 @@ string be set, and an escape sequence can be part of it:
 
 | REPL | Setup | Status |
 | :--- | :--- | :--- |
-| ghci | `:set prompt "\ESC]133;A\a\ESC]133;B\aghci> "` and `:set prompt-cont` likewise; `:set -fdiagnostics-color=always` | Checked, GHC 9.12.4: ghci emits the marks raw before every prompt, and `:complete repl` and `:type` replies are cleanly between them |
-| python | **A bootstrap, not the stock REPL**: `python3 -q -c '<boot>'` where `<boot>` sets `sys.modules["readline"] = None`, sets `sys.ps1`/`sys.ps2` with the marks (continuation as `133;A;k=s`), installs canopy's introspection helpers, and calls `code.interact(banner="", exitmsg="")` | Checked, CPython 3.14.7: the child stays cooked with echo, and marks frame each prompt. See below for why the stock REPL does not work |
+| ghci | `:set prompt-cont "\ESC]133;A;k=s\a\STXghci\| \ESC]133;B\a\STX"`, then `:set prompt` likewise with `A` | Checked, GHC 9.12.4: ghci emits the marks around every prompt's text, and `:complete repl` and `:type` replies are cleanly between them. haskeline counts what ends in STX as no column, and does not write the STX. Diagnostics are coloured already, on a terminal |
+| python | **A bootstrap, not the stock REPL** (below; the built-in one reads fd 3). First checked as `python3 -q -c '<boot>'` where `<boot>` sets `sys.modules["readline"] = None`, sets `sys.ps1`/`sys.ps2` with the marks (continuation as `133;A;k=s`), installs canopy's introspection helpers, and calls `code.interact(banner="", exitmsg="")` | Checked, CPython 3.14.7: the child stays cooked with echo, and marks frame each prompt. See below for why the stock REPL does not work |
 | node | `repl.start({prompt})` via `-e` bootstrap, or `NODE_REPL_PROMPT`-equivalent options | Not yet checked |
 | julia | `Base.active_repl` prompt functions; or OSC 133 hooks Julia already ships | Not yet checked |
 | anything else | prompt regex fallback (§7.3) | — |
@@ -2503,19 +2508,42 @@ child reads cooked lines. A bootstrap is also where canopy's introspection helpe
 so it is the right shape for any language that allows one.
 
 **A bootstrap reads its submissions from a side channel** (D26, §7.5). The table's row is what was
-checked: `code.interact` reading cooked lines from the terminal. The built-in profile goes one step
-further, not yet checked (M3.9): the console's `raw_input` reads one framed submission from fd 3,
+first checked: `code.interact` reading cooked lines from the terminal. The built-in profile goes one step
+further (M3.9, checked with CPython 3.12 to 3.14): a loop of its own reads one framed submission from fd 3,
 not a line from the terminal, so the terminal's input is the running program's alone (§6.4). The
 bootstrap then knows exactly when an evaluation starts and how it ends, and emits `C` and
 `D;<status>` itself (§7.3). At each prompt it discards terminal input that nobody read
-(`termios.tcflush`). `readline` stays blocked, so that a program's own `input()` reads cooked lines.
+(`termios.tcflush`). `readline` stays blocked, so that a program's own `input()` reads cooked lines. Further:
 
-Setup steps are typed (`SetPrompt`, `SendLine`, `ExpectPrompt Timeout`) and run in the `Starting`
-state; their echo and output are swallowed into a hidden startup block that is shown only if setup
-fails. The child's own prompt text after the marks is kept and rendered by canopy as the prompt.
+- *An input is run as PyREPL runs one*: all of it is compiled first, and only its last statement shows a value.
+  `code`'s console takes one statement at a time, which a pasted input is not.
+- *An unfinished input* (`for i in x:`) gets a continuation prompt, and is then ended as at the basic REPL, by a
+  blank line. One that arrived whole needs none.
+- *`SIGINT` raises only while the bootstrap waits for a frame or runs an input.* Elsewhere it is noted, so that no
+  frame is read in part, after which every later one would be misread, and no output lacks its `D`. A frame that is
+  there when a wait is interrupted was sent before the C-c, and is dropped.
+- *What the bootstrap is asked to run* is what python was: its options, `PYTHONSTARTUP`, the banner, and a script
+  first with `-i`. A command that starts no REPL is not wrapped, nor is `-i` with `-c` or `-m`.
+- *Its limits*: a GUI toolkit's event loop does not turn at the prompt, which python does inside readline; and
+  `import readline` fails.
+
+**A setup is some lines and a time limit** (`Setup`, M3.9, D56), typed at the child's own first prompt in the
+`Starting` state. It was first a list of steps (`SetPrompt`, `SendLine`, `ExpectPrompt`), of which only one order
+makes sense. That prompt has no mark, so it is known by the child having gone quiet (§6.4) with its terminal
+reading keys and echoing none: its own line editor is up. A build that runs first (`cabal repl`) leaves the
+terminal cooked, however long it takes. What the child wrote until then, its banner and what it says of the
+modules it loads, is the user's to see and is printed. What it writes from that prompt's row on, the echo of the
+setup and its output, is hidden, and dropped at the first marked prompt. So the line that sets the
+primary prompt comes last. If no marked prompt comes within the limit (10 s for ghci), or the child exits, what was
+hidden is printed, in the first case with a notice; a marked prompt that comes later is still one.
+The child's own prompt text between the marks is kept and rendered by canopy as the prompt.
+
+ghci could read the same lines from a file with `-ghci-script`, with nothing to hide, but each wrapper (`cabal repl`,
+`stack ghci`) passes options on in its own way, and canopy would have a file to write and remove.
 
 Like ghcitty, canopy then **refuses `:set prompt` (and the profile's equivalents) as user input**:
-it would break framing. This is a profile-declared list of input patterns, checked before submit.
+it would break framing. `refuse` is the profile's, and is asked before an input is sent or queued; what is typed for
+the running program is no input, and is not asked about. ghci takes a command by its start, so `:se prompt` is refused too.
 
 ### 7.3 Framing
 
@@ -2690,7 +2718,7 @@ child-terminal *rows*, not bytes, so colour codes and cursor motion inside a pro
 
 **A block's status** is `Succeeded`, `Failed` or `Unknown` (D32). It is `D`'s status where the child
 sends one. Where `D` is derived there is none, and a profile may declare a recogniser over the
-block's plain text (ghci's `*** Exception:` and `error:` lines); without one the status is
+block's plain text (ghci's `*** Exception:` lines, and `error:` after a place in a source); without one the status is
 `Unknown`, which history ranking (§8.8) and replay (§8.4) treat as success.
 
 ### 7.4 Echo
@@ -2735,8 +2763,8 @@ own editor, so the echo is noise. `EchoPolicy`:
     nothing, unless its first line of output is the input itself.
   - *By a sequence*, where the profile knows one. For ghci (haskeline) this is checked: the echoed input is
     followed by `ESC E` (NEL) and `ESC [?1l ESC >` (keypad mode off) before the output starts, which is an
-    exact boundary. It is needed there: §7.2's prompt marks `B` before its text, which is then in the way of
-    the comparison. Note that haskeline enters raw mode even with `TERM=dumb` (checked), so there is no cooked
+    exact boundary. It is needed where the prompt marks `B` before its text, which is then in the way of
+    the comparison. The built-in profile marks it after (§7.2), and goes by text, which depends on no terminfo entry. Note that haskeline enters raw mode even with `TERM=dumb` (checked), so there is no cooked
     ghci over a PTY, and `TERM=dumb` drops this sequence.
 
 **The end of the echo is a derived `C`** (D55): the watermark goes there (by text, to the start of the row, since a
@@ -2770,7 +2798,7 @@ data SubmitStyle
   | Bracketed                      -- wrap in bracketed paste if the child enabled mode 2004, else Lines
   | Wrapped Text Text              -- e.g. ghci's ":{\n" … "\n:}"
   | BlankLineTerminated            -- python's basic REPL: compound statements need a trailing blank line
-  | Custom (Text -> [ByteString])  -- built-in profiles only
+  | Custom (Text -> (SubmitStyle, Text))  -- built-in profiles only: a style for this input, and what is sent
   | Channel                        -- one frame on the side channel; needs a bootstrap (§7.2)
 ```
 
@@ -2792,6 +2820,16 @@ then the running program's (§6.4), and what the terminal styles work around is 
 suppress (§7.4), no 4095-byte line, no blank line to end a compound statement, no keystroke for the
 child's editor to interpret, and an exact `C` and `D` (§7.3). The other styles are for a child
 canopy cannot bootstrap: ghci, and anything framed by a sentinel or a prompt regex.
+
+ghci's is `Custom` (M3.9): several lines are `Wrapped` in `:{` and `:}`, unless the input has those itself or is all
+commands, of which ghci takes one a line. A tab asks haskeline for completions, so blanks to the next multiple of
+eight columns are sent for it, which is what it means in Haskell.
+
+**C-d at the prompt of such a child closes its side channel** (M3.9, D56), after the submissions sent before it, and
+the bootstrap ends at the end of the file. It does not read its terminal, which is the running program's, so a
+C-d sent there would be discarded. Having the bootstrap watch the terminal too was rejected: a C-d meant for a program
+that had just ended would end the session. While the child is busy, C-d is queued as an input is, unless what is typed goes to the
+program, whose end of file it then is. What is queued behind it is dropped.
 
 ### 7.6 Transport
 
@@ -3723,11 +3761,12 @@ reading the pinned sources. A ✗ changed the design, in the section named.
 | A block's `UNWRAP` capture, fed to a fresh terminal, gives back its cells | ✓ 2026-12-28, 1.0.0, by property in `canopy-test` (styles, links, wide characters, erased backgrounds), once a row that a wide character did not fit is captured without the column left for it: the formatter gives the character with both rows (regression 145) (M3.6) | §7.3 |
 | A feed slice cannot outrun the scrollback | ✓ 2026-12-28, 1.0.0, for text and line breaks, by property (any chunking of up to 3,000 lines) and a probe (16 KiB of newlines at 10 to 1,000 columns); sequences that scroll or repeat can (`CSI S`, `REP`) (M3.6) | §7.3, §12.2 |
 | The line discipline decides the echo at the write, so clearing `ECHO` from the master around it suffices | ✗ 2026-12-31, Linux 7.3: a kernel worker decides it after the write returns. With every CPU busy, 565 of 3,000 texts were echoed; a poll of the slave before the restore, with the line's end held back until after it, left none (M3.8). A child that clears `ECHO` alone in those microseconds, as python's `getpass` does, still has it put back | §7.4 |
+| A python bootstrap can read its submissions from fd 3, and leave the terminal to the running program | ✓ 2026-12-31, CPython 3.12.9, 3.13.15 and 3.14.10: `input()`, `getpass` and C-c work as at the basic REPL, and status, tracebacks and unfinished inputs are marked (M3.9; 3.12 shows no source line in a traceback of an input, as its own REPL does not) | §7.2 |
+| ghci's prompts can hold the marks around their text with no harm to haskeline's columns | ✓ 2026-12-31, GHC 9.12.4, with STX after each (M3.9) | §7.2 |
 | Linux's canonical mode keeps 4095 bytes of a line | ✓ 2026-12-31: 4096 and 5,000 bytes give 4095 and the line's end (M3.8) | §7.4 |
 
 Still open, each to be checked when its milestone starts: the node and julia setups (§7.2); musl
-spawn, by running it, with a replacement for glibc's `addclosefrom_np` (§6.2); python's bootstrap
-reading its submissions from fd 3 (§7.2); Helix's
+spawn, by running it, with a replacement for glibc's `addclosefrom_np` (§6.2); Helix's
 query collection loading under canopy's `inherits` and predicate support (§9.1); HLS type-checking
 a shadow file that is in no component against the project's packages, by a probe before M5 starts
 (§9.2).
@@ -3816,6 +3855,7 @@ input; a per-session toggle hides them.
 | D53 | Output is committed to the host as the VT the formatter captured it as, byte for byte, and not through tendril's cells: it is what the store holds, soft wraps removed so that the host wraps it, and costs one format of each row. A line is committed whole: the start of one that has scrolled away in part is held back until the line ends, or 1 MiB of it waits, since a commit ends in a line break. Going on from the row last printed was rejected: the live region usually fills the screen, so that row is in the host's scrollback, out of reach. The formatter emits only text, styles, links, line breaks, and erasures and movements within a row. What is captured, and when, is decided by the slices (§7.3): they end at the marks (D51), on both sides of an erase, at the start of a hold, and at 16 KiB. So committed output keeps palette indexes, though the child may have changed its palette, where the live region resolves them (M3.6) | §5.8, §7.3, §8.3 |
 | D54 | What canopy holds until the child sends a mark has a way out that needs no mark: 100 ms in which the child writes nothing, by one timer that its output sets again. It ends the wait for an input's later lines, for the prompt that answers a C-d, and for the end of a first prompt whose start may be marked twice, and has the child looked at for the input focus. A rule by marks alone either hangs on a child that does not send them, until C-c, or sends early to one that does; a child slower than the timer gets type-ahead, which is the lesser mistake (M3.7) | §6.4, §7.3 |
 | D55 | The echo of an input is found on the child's terminal, by its text, at the end of each line, or by what a profile says its editor writes; its end stands in for `C`. Comparing the bytes was rejected, since editors redraw, and so was turning the echo off for any child whose terminal reads lines, since a line editor that starts just then would take it for the terminal's own setting. What does not match is output, so a wrong guess shows an echo and never hides output, but for a first line that is the input itself (M3.8) | §7.3, §7.4 |
+| D56 | A profile's setup is the lines to type and a limit, not a list of steps: they are typed when the child is quiet with its terminal in a line editor's mode, hidden until the first marked prompt, and shown if none comes. A profile may decline a command that starts no REPL (`launch` gives `Nothing`), which then runs as any program does, since a bootstrap around `python3 script.py` would be wrong. The end of a side-channel child's input is the closing of that channel, not a C-d on the terminal, which is the running program's (M3.9) | §7.1, §7.2, §7.5 |
 
 ### 15.2 Deferred
 

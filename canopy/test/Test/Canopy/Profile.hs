@@ -1,8 +1,11 @@
 -- | Choosing a profile from a command or a project (DESIGN.md §7.1).
 module Test.Canopy.Profile (tests) where
 
+import Canopy.Child.Model (Launch (..))
 import Canopy.Profile
-import Canopy.Profile.Builtin (generic)
+import Canopy.Profile.Builtin (builtins, generic)
+import Canopy.Profile.Builtin qualified as Builtin
+import Canopy.Session.Submit (Sending (..), sending)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
 
@@ -27,9 +30,36 @@ tests =
         project [["src"], ["x.cabal"], ["pyproject.toml"]] @?= Just ghci.name
         project [["x.cabal", "pyproject.toml"]] @?= Just python.name,
       testCase "a profile with no command of its own is not a project's" $
-        fmap ((.name) . fst) (forProject [python {command = Nothing}, ghci] [["pyproject.toml"], ["x.cabal"]]) @?= Just ghci.name
+        fmap ((.name) . fst) (forProject [python {command = Nothing}, ghci] [["pyproject.toml"], ["x.cabal"]]) @?= Just ghci.name,
+      testCase "the built-in profiles are found by their programs and projects" $ do
+        let chosen = fmap (.name) . forCommand builtins
+        map chosen ["python3.14", "ghci", "cabal", "bash"] @?= map (fmap ProfileName) [Just "python", Just "ghci", Just "ghci", Nothing]
+        fmap snd (forProject builtins [["pyproject.toml"]]) @?= Just ("python3", [])
+        fmap snd (forProject builtins [["cabal.project"]]) @?= Just ("cabal", ["repl"]),
+      testCase "a command that starts no REPL is not a profile's" $ do
+        let starts p prog as = isJust (p.launch (launched prog as))
+        map (starts Builtin.ghci "cabal") [["repl", "x"], ["-v0", "repl"], ["build"], ["run", "repl"], []] @?= [True, True, False, False, False]
+        map (starts Builtin.ghci "ghc") [["--interactive"], ["A.hs"]] @?= [True, False]
+        starts Builtin.ghci "stack" ["ghci"] @?= True
+        starts Builtin.ghci "ghci" ["A.hs"] @?= True
+        map (starts Builtin.python "python3") [[], ["-q"], ["a.py"], ["-i", "a.py"], ["-m", "pdb"], ["-X"]] @?= [True, True, False, True, False, False]
+        starts Builtin.python "python2.7" [] @?= False,
+      testCase "python keeps its options before the bootstrap, and its script after" $ do
+        let l = Builtin.python.launch (launched "python3" ["-qi", "-Wi", "a.py", "-i"])
+        fmap (.sideChannel) l @?= Just True
+        fmap (\x -> (take 3 x.arguments, drop 4 x.arguments)) l @?= Just (["-q", "-Wi", "-c"], ["a.py", "-i"]),
+      testCase "ghci's prompts are not to be set, and its other options are" $
+        map (isJust . Builtin.ghci.refuse) [":set prompt \"x\"", "  :se  prompt-cont x", "1\n:set prompt-function f", ":set -Wall", ":s prompt x", "set prompt"]
+          @?= [True, True, True, False, False, False],
+      testCase "ghci is sent several lines between its brackets, commands as they are, and no tab" $ do
+        let sent = fst . sending Builtin.ghci.submit False False
+        sent "f x\n\t| x = 1\na\tb" @?= [Typed ":{\rf x\r        | x = 1\ra       b\r:}\r"]
+        sent ":t f\n:t g" @?= [Typed ":t f\r:t g\r"]
+        sent ":{\nf\n:}" @?= [Typed ":{\rf\r:}\r"]
+        sent "f" @?= [Typed "f\r"]
     ]
   where
+    launched prog as = Launch {program = prog, arguments = as, environment = [], directory = "/", sideChannel = False}
     project = fmap ((.name) . fst) . forProject [python, ghci]
     python = generic {name = ProfileName "python", detect = [RunsProgram "python", HasFile "pyproject.toml"], command = Just ("python3", [])}
     ghci = generic {name = ProfileName "ghci", detect = [RunsProgram "ghci", HasFile "*.cabal"], command = Just ("cabal", ["repl"])}

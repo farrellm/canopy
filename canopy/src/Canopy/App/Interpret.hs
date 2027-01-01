@@ -22,7 +22,7 @@ where
 import Canopy.App.Command (Command (..))
 import Canopy.App.Event (Event (..), Place (..))
 import Canopy.App.Host (Host, Timer (..), alarm, commit, commitOutput)
-import Canopy.App.View (ChildFrame (..), Showing (..), noChildFrame)
+import Canopy.App.View (ChildFrame (..), Showing (Hidden, ToLast), noChildFrame)
 import Canopy.Child (Child)
 import Canopy.Child qualified as Child
 import Canopy.Session.Block (Piece (..))
@@ -138,6 +138,7 @@ command t = \case
     bs <- encodePaste Bracketed (encodeUtf8 txt)
     [] <$ Child.send c (bs <> "\r")
   SubmitToChild c txt -> [] <$ Child.submit c (encodeUtf8 txt)
+  EndSubmissions c -> [] <$ Child.endSubmissions c
   InterruptChild c -> [] <$ Child.interrupt c
   ResizeChild c sz -> do
     Child.resize c sz
@@ -148,11 +149,14 @@ command t = \case
     tevs <- feed t s.bytes
     traverse_ (startAgain t) s.erased
     fed c tevs
-  ReadEcho c -> one . EchoRead c <$> whenPrimary t Nothing (Just . fromMaybe Piece {vt = "", wraps = False, continues = True} <$> captureRest t False)
+  ReadEcho c -> one . EchoRead c <$> whenPrimary t Nothing (Just . fromMaybe Piece {vt = "", wraps = False, continues = True} <$> captureRest t ToCursor)
   MoveWatermark -> [] <$ whenPrimary t () (moveWatermark t)
   MoveWatermarkToRow -> [] <$ whenPrimary t () (cursorAt t >>= \p -> putWatermark t AtMark (Point 0 p.row))
-  CaptureOutput b -> one . Captured b <$> commitRest t True (const True)
-  CommitLoose -> [] <$ commitRest t False (not . blank)
+  CaptureOutput b -> one . Captured b <$> commitRest t ToCursorOrLast (const True)
+  CommitLoose -> [] <$ commitRest t ToCursor (not . blank)
+  CommitAbovePrompt -> whenPrimary t [] $ do
+    captureRest t ToRowAbove >>= traverse_ (commitPiece t) . mfilter (not . blank)
+    command t MoveWatermarkToRow
   CommitBelowPrompt -> do
     below <- whenPrimary t False (belowWatermark t)
     if below then command t CommitLoose else command t MoveWatermark
@@ -161,6 +165,7 @@ command t = \case
   -- As long as Ghostty lets a program hold its screen.
   LimitHold n -> [] <$ alarm HoldTimer 1_000_000 (HoldExpired n)
   WatchQuiet n -> [] <$ alarm QuietTimer quietAfter (Quiet n)
+  LimitSetup c us -> [] <$ alarm SetupTimer us (SetupOverdue c)
   LookAt c -> do
     -- The group after the settings: were it read first, a program that took
     -- the terminal between the two would pass for the line editor.
@@ -353,26 +358,33 @@ captureScrolled t = whenPrimary t [] $ do
 -- watermark at the cursor; what was captured. In that order, since the rest
 -- may continue the line that is held back, which moving the watermark
 -- releases. So does this on the alternate screen, where it does not move.
-commitRest :: (State (ChildScreen s) :> es, Host :> es, Ghostty :> es) => Terminal s -> Bool -> (Piece -> Bool) -> Eff es (Maybe Piece)
-commitRest t above printed = do
-  found <- whenPrimary t Nothing (captureRest t above)
+commitRest :: (State (ChildScreen s) :> es, Host :> es, Ghostty :> es) => Terminal s -> Extent -> (Piece -> Bool) -> Eff es (Maybe Piece)
+commitRest t to printed = do
+  found <- whenPrimary t Nothing (captureRest t to)
   traverse_ (commitPiece t) (mfilter printed found)
   whenPrimary t () (moveWatermark t)
   found <$ releaseLine t
 
--- | What the primary screen holds from the watermark to its cursor, if
--- anything.
---
--- A program may end with its cursor above the watermark, having erased
--- nothing. If asked, what is captured is then from the watermark to the last
--- row that holds anything: what the program wrote above it is over the output
--- of earlier blocks, which is printed and cannot be changed.
-captureRest :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Bool -> Eff es (Maybe Piece)
-captureRest t above = do
+-- | How far what is captured from the watermark on goes.
+data Extent
+  = -- | to the cursor
+    ToCursor
+  | -- | to the cursor, or if that is above the watermark, to the last row that
+    -- holds anything. A program may end so, having erased nothing: what it wrote
+    -- above the watermark is over the output of earlier blocks, which is printed
+    -- and cannot be changed
+    ToCursorOrLast
+  | -- | to the end of the row above the cursor's
+    ToRowAbove
+  deriving stock (Eq)
+
+-- | What the primary screen holds from the watermark on, if anything.
+captureRest :: (State (ChildScreen s) :> es, Ghostty :> es) => Terminal s -> Extent -> Eff es (Maybe Piece)
+captureRest t to = do
   top <- fromIntegral <$> getT t ScrollbackRows
-  x <- getT t CursorX
+  x <- if to == ToRowAbove then pure 0 else getT t CursorX
   y <- (top +) . fromIntegral <$> getT t CursorY
-  pending <- getT t CursorPendingWrap
+  pending <- if to == ToRowAbove then pure False else getT t CursorPendingWrap
   cols <- getT t Cols
   rows <- getT t Rows
   start <- fromMaybe (Point 0 0) <$> watermarkAt @'Grid
@@ -393,7 +405,7 @@ captureRest t above = do
       -- (regression 178).
       pure (piece vt <$ guard (not (BS.null vt && start.col > 0 && start.row == e.row)))
     _
-      | above && (y, x) < (start.row, start.col) -> do
+      | to == ToCursorOrLast && (y, x) < (start.row, start.col) -> do
           vt <- fromMaybe "" <$> formatRange t (vtOptions {trim = True}) (Span start (Point (cols - 1) (top + fromIntegral rows - 1)))
           let kept = BS.dropWhileEnd (`BS.elem` "\r\n") vt
           pure (if BS.null kept then Nothing else Just (piece kept))

@@ -12,6 +12,7 @@ import Test.Canopy.Child.Paste qualified
 import Test.Canopy.Child.Pty qualified
 import Test.Canopy.Optics qualified
 import Test.Canopy.Profile qualified
+import Test.Canopy.Profile.Repls qualified
 import Test.Canopy.Session.Echo qualified
 import Test.Canopy.Session.Frame qualified
 import Test.Canopy.Session.Submit qualified
@@ -35,6 +36,7 @@ main =
         Test.Canopy.Child.Pty.tests,
         Test.Canopy.Optics.tests,
         Test.Canopy.Profile.tests,
+        Test.Canopy.Profile.Repls.tests,
         Test.Canopy.Session.Echo.tests,
         Test.Canopy.Session.Frame.tests,
         Test.Canopy.Session.Submit.tests,
