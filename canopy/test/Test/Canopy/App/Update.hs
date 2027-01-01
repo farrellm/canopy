@@ -649,6 +649,11 @@ tests =
         waiting m1 @?= mempty
         let (_, cs2) = continue m1 (marks [InputStart, OutputStart ""] : Looked c0 (Just cooked) True False : typed ["bad"])
         filter isSend cs2 @?= [SendChild c0 "bad\r"],
+      testCase "regression 196: an input that the profile refuses is not queued before the child has started" $ do
+        let (m, cs) = runAs generic {refuse = \t -> "no" <$ guard (t == "bad")} (typed ["bad"])
+        waiting m @?= mempty
+        assertBool "said so" (any isCommit cs)
+        filter isSend (snd (continue m atPrompt)) @?= [],
       testCase "C-d closes the side channel of a child at its prompt, and is the program's only if it reads" $ do
         let d = [ctrl 'd']
             (_, cs) = onSideChannel (atPrompt <> d)

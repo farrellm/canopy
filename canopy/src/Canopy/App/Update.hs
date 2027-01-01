@@ -905,7 +905,7 @@ enterInput t shown m
       Exited _ -> (m, [])
   where
     queue = (m & #queued %~ (Seq.|> QueuedInput t shown), [])
-    isInput = isJust (liveChild m.child) && inputFocus m.child == TypeAhead
+    isInput = inputFocus m.child == TypeAhead
 
 -- | Send the running program what was typed for it. It may take that and write
 -- nothing, as one that reads a password does, so the quiet timer is set, to
