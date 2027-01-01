@@ -80,7 +80,9 @@ interpreter = go False []
 -- @SIGINT@ interrupts only a wait for an input or a running one: otherwise it is
 -- noted, so that a frame is never read in part and every output's end is marked.
 -- An input already sent when a wait is interrupted was sent before the C-c, and
--- is dropped.
+-- is dropped, and one that is being compiled is not run. Once the program exits it
+-- interrupts again, since python may wait for its threads. What another signal's
+-- handler raises in a wait is shown, and ends an unfinished input.
 --
 -- @readline@ is blocked, so that a program's @input()@ reads the terminal's own
 -- lines (§6.4); what no program read of them is discarded at each prompt.
@@ -166,6 +168,7 @@ bootstrap =
           try:
               during(lambda: sys.excepthook(type(error), error, tb))
           except SystemExit:
+              release()
               raise
           except BaseException as e:
               hold()
@@ -185,13 +188,13 @@ bootstrap =
                           return True
                       last = compile(source, name, "exec", ast.PyCF_ONLY_AST, True).body[-1:]
                       return not any(hasattr(s, "body") or hasattr(s, "cases") for s in last)
-              except (SyntaxError, ValueError, OverflowError):
+              except Exception:
                   return True
               if not whole:
                   return False
               try:
                   return codeop.compile_command(source + "\\n", name, "exec") is not None
-              except (SyntaxError, ValueError, OverflowError):
+              except Exception:
                   return False
 
       def run(source, name):
@@ -212,12 +215,15 @@ bootstrap =
               return 2
 
           def go():
+              if pressed:
+                  raise KeyboardInterrupt
               for code in codes:
                   exec(code, main)
 
           try:
               during(go)
           except SystemExit:
+              release()
               raise
           except BaseException as e:
               show(e)
@@ -233,15 +239,17 @@ bootstrap =
       if script:
           if not (sys.flags.isolated or getattr(sys.flags, "safe_path", False)):
               sys.path[0] = os.path.dirname(os.path.abspath(script[0]))
-          main["__file__"] = script[0]
       elif not sys.flags.quiet:
           out("Python %s on %s\\n" % (sys.version, sys.platform))
       first = script[0] if script else None if sys.flags.ignore_environment else os.environ.get("PYTHONSTARTUP")
       if first:
+          main["__file__"] = first
           try:
               during(lambda: load(first))
           except BaseException as e:
               show(e)
+          if not script:
+              main.pop("__file__", None)
 
       lines, count = [], 0
       while True:
@@ -266,6 +274,13 @@ bootstrap =
                   if not select.select([3], [], [], 0)[0]:
                       lines = []
                       out("\\nKeyboardInterrupt\\n")
+                      continue
+              except Exception as e:
+                  hold()
+                  out("\\n")
+                  show(e)
+                  if not select.select([3], [], [], 0)[0]:
+                      lines = []
                       continue
               text = frame()
               if text is None:

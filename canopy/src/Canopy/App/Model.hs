@@ -264,6 +264,9 @@ data Model = Model
     quiets :: Word,
     -- | whether the child's line editor takes a bracketed paste (mode 2004)
     pastes :: Bool,
+    -- | whether the child's side channel is closed: it is to exit, and is at no
+    -- prompt though it marked one last
+    inputEnded :: Bool,
     -- | the session's blocks
     store :: Store,
     -- | the line editor (§5.8)
@@ -301,6 +304,7 @@ initialModel s sz =
         holds = 0,
         quiets = 0,
         pastes = False,
+        inputEnded = False,
         store = Store.noBlocks,
         editor = Editor.editor (bind (withCtrl (key (Char 'x')) :| [key (Char 'o')]) (Edit.App ToggleFocus) emacs),
         secret = Nothing,

@@ -665,6 +665,12 @@ tests =
         -- An unfinished input's too.
         let (_, cs4) = go (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [marks more] <> d)
         filter (== EndSubmissions c0) cs4 @?= [EndSubmissions c0],
+      testCase "regression 191: C-c at the prompt interrupts a child whose side channel is closed" $ do
+        let go = continue (fst (initialModel testSettings {profile = generic {submit = Channel, echoes = NoEcho}} testSize))
+            interrupts = filter (== InterruptChild c0) . snd . go
+        interrupts (atPrompt <> [ctrl 'd', ctrl 'c']) @?= [InterruptChild c0]
+        interrupts (atPrompt <> typed ["a"] <> [ctrl 'd', marks [OutputStart "", CommandEnd (Just 0) "", primary], ctrl 'c']) @?= [InterruptChild c0]
+        interrupts (atPrompt <> [ctrl 'c']) @?= [],
       testCase "the host going away ends the session" $
         assertBool "done" (fst (run [HostGone])).done
     ]

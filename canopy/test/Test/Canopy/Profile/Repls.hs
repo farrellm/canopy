@@ -10,6 +10,7 @@ import Canopy.Child.Model (Launch (..))
 import Canopy.Child.Pty (Pty, awaitExit, channel, closeChannel, sendInterrupt, withPty, writeAll, writeChannel)
 import Canopy.Profile (Profile (..))
 import Canopy.Profile.Builtin (python)
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (retry)
 import Control.Exception (finally)
 import Data.ByteString qualified as BS
@@ -72,6 +73,31 @@ tests =
           sendInterrupt p retry
           _ <- upToPrompt p
           submits p "5" ("5\r\n" <> done 0),
+      testCase "regression 189: python: an input too deep to compile is an error, and not the REPL's end" $
+        withPython ["-q"] $ \p -> do
+          shown <- submitted p (BS.intercalate "+" (replicate 200_000 "1"))
+          assertBool (show (BS.takeEnd 200 shown)) (done 2 `BS.isSuffixOf` shown)
+          submits p "6" ("6\r\n" <> done 0),
+      testCase "regression 190: python: an interrupt ends a wait for threads at the exit" $
+        withPython ["-q"] $ \p -> do
+          submits p "import threading, time; threading.Thread(target=time.sleep, args=(1000,)).start()" (done 0)
+          frame p "import atexit, sys; threading._register_atexit(lambda: print('exiting', flush=True)); sys.exit(7)"
+          _ <- readUntil p "exiting\r\n"
+          -- A signal just before python blocks would wait for the next one.
+          threadDelay 200_000
+          sendInterrupt p retry
+          exits p 7,
+      testCase "regression 194: python: what a signal's handler raises at the prompt does not end the REPL" $
+        withPython ["-q"] $ \p -> do
+          submits p "import signal\ndef late(*_): raise TimeoutError('late')\nsignal.signal(signal.SIGALRM, late); _ = signal.setitimer(signal.ITIMER_REAL, 0.3)" (done 0)
+          shown <- upToPrompt p
+          assertBool (show shown) ("TimeoutError: late\r\n" `BS.isSuffixOf` shown)
+          submits p "7" ("7\r\n" <> done 0),
+      testCase "regression 195: python: a startup file has its own name while it runs" $
+        withScript "here = __file__\n" $ \path -> do
+          let name = encodeUtf8 (toText path)
+          withPythonIn [("PYTHONSTARTUP", name)] ["-q"] $ \p ->
+            submits p "here, '__file__' in dir()" ("('" <> name <> "', False)\r\n" <> done 0),
       testCase "python: its names, its exit status and the end of its inputs" $ do
         withPython ["-q"] $ \p -> do
           submits p "'canopy' in dir(), __name__" ("(False, '__main__')\r\n" <> done 0)
@@ -112,8 +138,12 @@ tests =
 
 -- | Run the test with the python profile's child at its first prompt.
 withPython :: [ByteString] -> (Pty -> Assertion) -> Assertion
-withPython args f = do
-  l <- withTestPath (child "python3" args) {environment = [("TERM", "dumb"), ("NO_COLOR", "1")]}
+withPython = withPythonIn []
+
+-- | The same, with these in its environment too.
+withPythonIn :: [(ByteString, ByteString)] -> [ByteString] -> (Pty -> Assertion) -> Assertion
+withPythonIn env args f = do
+  l <- withTestPath (child "python3" args) {environment = [("TERM", "dumb"), ("NO_COLOR", "1")] <> env}
   l' <- maybe (assertFailure "not a REPL's") pure (python.launch l)
   withPty l' size (\p -> upToPrompt p >> f p) >>= either (assertFailure . show) pure
 

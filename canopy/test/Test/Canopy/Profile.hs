@@ -56,7 +56,15 @@ tests =
         sent "f x\n\t| x = 1\na\tb" @?= [Typed ":{\rf x\r        | x = 1\ra       b\r:}\r"]
         sent ":t f\n:t g" @?= [Typed ":t f\r:t g\r"]
         sent ":{\nf\n:}" @?= [Typed ":{\rf\r:}\r"]
-        sent "f" @?= [Typed "f\r"]
+        sent "f" @?= [Typed "f\r"],
+      testCase "regression 192: ghci's brackets are not put around others, nor around the commands before an input" $ do
+        let sent = fst . sending Builtin.ghci.submit False False
+        sent ":set -Wall\n:{\nf\n:}" @?= [Typed ":set -Wall\r:{\rf\r:}\r"]
+        sent ":set -Wall\nf = 1\ng = f" @?= [Typed ":set -Wall\r:{\rf = 1\rg = f\r:}\r"]
+        sent ":set -Wall\nf" @?= [Typed ":set -Wall\rf\r"]
+        sent "x = 1\n  :| []" @?= [Typed ":{\rx = 1\r  :| []\r:}\r"],
+      testCase "regression 193: ghci is not set up when it only evaluates an expression or says its version" $
+        map (isJust . Builtin.ghci.launch . launched "ghci") [["-e", "main"], ["--version"], ["-Wall", "A.hs"]] @?= [False, False, True]
     ]
   where
     launched prog as = Launch {program = prog, arguments = as, environment = [], directory = "/", sideChannel = False}

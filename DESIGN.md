@@ -2521,7 +2521,9 @@ bootstrap then knows exactly when an evaluation starts and how it ends, and emit
   blank line. One that arrived whole needs none.
 - *`SIGINT` raises only while the bootstrap waits for a frame or runs an input.* Elsewhere it is noted, so that no
   frame is read in part, after which every later one would be misread, and no output lacks its `D`. A frame that is
-  there when a wait is interrupted was sent before the C-c, and is dropped.
+  there when a wait is interrupted was sent before the C-c, and is dropped. An input is not run if the C-c came while
+  it was compiled. Once the program exits, `SIGINT` raises again. What the handler of another signal raises in a wait
+  (a `SIGALRM` that comes late) is shown, and the prompt drawn again, as python does.
 - *What the bootstrap is asked to run* is what python was: its options, `PYTHONSTARTUP`, the banner, and a script
   first with `-i`. A command that starts no REPL is not wrapped, nor is `-i` with `-c` or `-m`.
 - *Its limits*: a GUI toolkit's event loop does not turn at the prompt, which python does inside readline; and
@@ -2822,14 +2824,16 @@ child's editor to interpret, and an exact `C` and `D` (§7.3). The other styles 
 canopy cannot bootstrap: ghci, and anything framed by a sentinel or a prompt regex.
 
 ghci's is `Custom` (M3.9): several lines are `Wrapped` in `:{` and `:}`, unless the input has those itself or is all
-commands, of which ghci takes one a line. A tab asks haskeline for completions, so blanks to the next multiple of
+commands, of which ghci takes one a line. Commands before the rest go out as they are, since ghci would take all of a
+bracketed input for the first one's arguments. A tab asks haskeline for completions, so blanks to the next multiple of
 eight columns are sent for it, which is what it means in Haskell.
 
 **C-d at the prompt of such a child closes its side channel** (M3.9, D56), after the submissions sent before it, and
 the bootstrap ends at the end of the file. It does not read its terminal, which is the running program's, so a
 C-d sent there would be discarded. Having the bootstrap watch the terminal too was rejected: a C-d meant for a program
 that had just ended would end the session. While the child is busy, C-d is queued as an input is, unless what is typed goes to the
-program, whose end of file it then is. What is queued behind it is dropped.
+program, whose end of file it then is. What is queued behind it is dropped. C-c then interrupts the child, though it
+marked a prompt last: python waits for its threads before it exits.
 
 ### 7.6 Transport
 

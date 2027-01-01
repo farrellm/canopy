@@ -744,7 +744,7 @@ nextQueued c prompt m
       QueuedEnd Seq.:< rest
         | Just sub <- submission prompt, end@(_ : _) <- endAtPrompt m -> endUnfinished sub end (m & #queued .~ rest)
         -- Nothing is read after the end of the side channel.
-        | onChannel m -> (m & #queued .~ mempty & #child .~ prompt, endAtPrompt m)
+        | onChannel m -> (m & #queued .~ mempty & #child .~ prompt & #inputEnded .~ True, endAtPrompt m)
         -- The child is still at its prompt until it reads this, and one that
         -- ignores it reads what comes after.
         | otherwise -> second (sendEnd m <>) (nextQueued c prompt (m & #queued .~ rest))
@@ -926,14 +926,15 @@ endInput m
   | Seq.null m.queued = case m.child of
       Continuing sub | end@(_ : _) <- endAtPrompt m -> endUnfinished sub end m
       Continuing _ -> (m, [])
-      Starting _ -> (m, endAtPrompt m)
-      Ready _ -> (m, endAtPrompt m)
+      Starting _ -> atOnce
+      Ready _ -> atOnce
       Busy _ _ | onChannel m -> queue
       Busy _ _ -> (m, sendEnd m)
       Exited _ -> (m, [])
   | otherwise = queue
   where
     queue = (m & #queued %~ (Seq.|> QueuedEnd), [])
+    atOnce = (m & #inputEnded %~ (|| onChannel m && isJust (liveChild m.child)), endAtPrompt m)
 
 -- | What ends the input of a child at its prompt.
 endAtPrompt :: Model -> [Command]
@@ -962,6 +963,8 @@ sendEnd m = [SendChild c (one eof) | Just c <- [liveChild m.child], Just eof <- 
 -- cleared the input, and the child is left alone, unless it has lines of an
 -- earlier input still to read, one of which it may be running (regression 161).
 -- That one is still counted, so that its output is in a block (regression 173).
+-- Nor is one left alone whose side channel was closed there: it is exiting, which
+-- its threads may keep it from (regression 191).
 interruptChild :: Model -> (Model, [Command])
 interruptChild m = case m.child of
   Busy sub focus -> interrupted sub focus
@@ -969,6 +972,7 @@ interruptChild m = case m.child of
   Starting _ -> (m & #queued .~ mempty, map InterruptChild (maybeToList (liveChild m.child)))
   Ready p
     | p.unreadAtPrompt > 0 -> (m & #queued .~ mempty & #expected .~ Echo.noEchoes & #child .~ Ready (p & #unreadAtPrompt .~ 1), [InterruptChild p.childId])
+    | m.inputEnded -> (m, [InterruptChild p.childId])
     | otherwise -> (m, [])
   Exited _ -> (m, [])
   where

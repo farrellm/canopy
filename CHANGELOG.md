@@ -57,6 +57,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - A command of such a program that starts no REPL (`python3 script.py`, `cabal build`) runs as any other does.
   - C-d at the prompt of a child with a side channel closes that (`Child`'s `EndSubmissions`).
   - A profile's `Custom` submission style chooses a style by the input.
+  - An input too deep for python to compile no longer ends its REPL (regression 189), and C-c ends its wait for
+    threads at the exit (regression 190), also after C-d (regression 191). C-c while an input is compiled keeps it from
+    running.
+  - Commands before an input of several lines are sent to ghci apart from it, and an input's own `:{` is not put
+    between others (regression 192). `ghci -e` and `ghci --version` are run as any other program (regression 193).
+  - What a python signal handler raises at the prompt is shown, and no longer ends the REPL (regression 194). A
+    `PYTHONSTARTUP` file that uses `__file__` runs (regression 195).
 - Echo suppression (M3.8, DESIGN.md §7.3, §7.4, §14.2, D55):
   - `Canopy.Session.Echo`: a REPL that marks only its prompts, as ghci does, no longer has its echo of each input
     in the input's output, on the screen or in its block. The echo is found by its text on the child's terminal, or

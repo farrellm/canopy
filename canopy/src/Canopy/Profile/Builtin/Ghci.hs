@@ -37,12 +37,13 @@ ghci =
 -- | Whether the command is one that starts ghci: @cabal build@ is not. The
 -- subcommand is the first argument that is no option, so an option before it
 -- that takes the next argument hides it, and the program is run as any other.
+-- Nor is @ghci -e@, whose expression may itself read keys.
 startsGhci :: Launch -> Bool
 startsGhci l
   | isProgram "cabal" l.program = subcommand `elem` map Just ["repl", "v2-repl", "new-repl"]
   | isProgram "stack" l.program = subcommand `elem` map Just ["ghci", "repl"]
   | isProgram "ghc" l.program = "--interactive" `elem` l.arguments
-  | otherwise = True
+  | otherwise = not (any (`elem` ["-e", "--version", "-V", "--numeric-version", "--info", "--help", "-?"]) l.arguments)
   where
     subcommand = find (not . BS.isPrefixOf "-") l.arguments
 
@@ -66,17 +67,23 @@ refused t = "it would take away the prompt that canopy finds this REPL's output 
       _ -> False
 
 -- | An input of several lines is one for ghci between @:{@ and @:}@, unless it
--- has those itself, or is commands, of which ghci takes one a line.
+-- has those itself, which do not nest, or is commands, of which ghci takes one a
+-- line. Commands that come before the rest are not put between them.
 --
 -- A tab asks haskeline for completions, so the blanks up to the next multiple
 -- of eight columns, which it stands for in Haskell, are sent for it.
 styled :: Text -> (SubmitStyle, Text)
-styled t = (if bracketed || commands then Lines else Wrapped ":{" ":}", T.intercalate "\n" (map untabbed ls))
+styled t
+  | ":{" `elem` map T.strip ls || null rest = (Lines, T.intercalate "\n" ls)
+  | all blank commands = (Wrapped ":{" ":}", T.intercalate "\n" ls)
+  | otherwise = (Lines, T.intercalate "\n" (commands <> between))
   where
-    ls = T.splitOn "\n" t
-    written = filter (not . T.null) (map T.strip ls)
-    bracketed = viaNonEmpty head written == Just ":{"
-    commands = all (T.isPrefixOf ":") written
+    ls = map untabbed (T.splitOn "\n" t)
+    (commands, rest) = span (\l -> blank l || ":" `T.isPrefixOf` T.stripStart l) ls
+    between = case rest of
+      [_] -> rest
+      _ -> ":{" : rest <> [":}"]
+    blank = T.null . T.strip
 
 -- | A line with blanks for its tabs.
 untabbed :: Text -> Text
