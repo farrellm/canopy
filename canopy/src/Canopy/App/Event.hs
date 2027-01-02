@@ -68,6 +68,9 @@ data Event
   | -- | The child has written nothing for a while since the quiet timer was
     -- last set, with this number ('Canopy.App.Command.WatchQuiet').
     Quiet Word
+  | -- | The child has marked no prompt in the time its setup may take
+    -- ('Canopy.App.Command.LimitSetup').
+    SetupOverdue ChildId
   | -- | How the child is found to be ('Canopy.App.Command.LookAt'): its
     -- terminal's settings, if they could be read, and whether its cursor is
     -- past the start of a row, and whether another process group has the

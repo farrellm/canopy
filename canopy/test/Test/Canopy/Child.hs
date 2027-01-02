@@ -9,6 +9,7 @@ import Canopy.Child
     Sent (..),
     Step (..),
     channelFrame,
+    endSubmissions,
     foreground,
     interrupt,
     resize,
@@ -79,6 +80,15 @@ pty =
         submit cid "a\nb"
         out <- liftIO (outputUntil q cid (mark "D;0"))
         liftIO $ out `startsWith` (mark "C" <> "=> a\r\n=> b\r\n" <> mark "D;0"),
+    testCase "the end of submissions reaches the child after those sent before it" $
+      withChildren 64 $ \q -> do
+        cid <- spawnOk (fakeRepl ["--channel"]) {sideChannel = True}
+        _ <- liftIO (outputUntil q cid (mark "B"))
+        submit cid "flood 3000"
+        endSubmissions cid
+        endSubmissions cid
+        _ <- liftIO (outputUntil q cid "line 3000\r\n")
+        liftIO (endOf q cid) >>= liftIO . (@?= Just (Exited ExitSuccess)),
     testCase "a submission to a child with no side channel fails" $
       withChildren 64 $ \q -> do
         cid <- spawnOk (fakeRepl [])

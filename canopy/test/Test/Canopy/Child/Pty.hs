@@ -8,6 +8,7 @@ module Test.Canopy.Child.Pty
     child,
     size,
     withTestPath,
+    withSpawn,
     inherited,
     readUntil,
     readAll,

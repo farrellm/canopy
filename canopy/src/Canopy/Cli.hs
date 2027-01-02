@@ -6,7 +6,8 @@
 --
 -- The child gets canopy's whole environment and working directory. The program
 -- selects the profile that drives it (§7.1); one that none knows runs as the
--- generic one, and is at a prompt when it marks one with OSC 133. With no
+-- generic one, and is at a prompt when it marks one with OSC 133. So does a
+-- command of such a program that starts no REPL (@python3 script.py@). With no
 -- program, the files here and in the directories above select the profile, and
 -- it says what to run.
 module Canopy.Cli
@@ -98,8 +99,8 @@ run :: Profile -> FilePath -> [ByteString] -> IO ()
 run p prog as = do
   env <- map variable <$> Raw.getEnvironmentPrim
   dir <- getCurrentDirectory
-  let l = p.launch Launch {program = prog, arguments = as, environment = env, directory = dir, sideChannel = False}
-  runSession (session p l) >>= \case
+  let asked = Launch {program = prog, arguments = as, environment = env, directory = dir, sideChannel = False}
+  runSession (maybe (session generic asked) (session p) (p.launch asked)) >>= \case
     Left mismatch -> do
       hPutStrLn stderr ("canopy: " <> show mismatch)
       exitWith (ExitFailure 1)
@@ -121,6 +122,7 @@ exitCodeOf m = case m.child of
   Exited (ExitedWith (Just (Process.Stopped sig))) -> ExitFailure (128 + fromIntegral sig)
   Exited (ExitedWith Nothing) -> ExitFailure 1
   Starting _ -> ExitSuccess
+  Exiting _ _ -> ExitSuccess
   Ready _ -> ExitSuccess
   Busy _ _ -> ExitSuccess
   Continuing _ -> ExitSuccess

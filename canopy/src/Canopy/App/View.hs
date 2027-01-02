@@ -18,7 +18,7 @@ module Canopy.App.View
   )
 where
 
-import Canopy.App.Model (ChildState (..), Echo (..), InputFocus (..), Model (..), Progress (..), Queued (..), Settings (..), Submission (..), hidesEcho, inputFocus)
+import Canopy.App.Model (ChildState (..), Echo (..), InputFocus (..), Model (..), Progress (..), Queued (..), Settings (..), StartupProgress (..), Submission (..), hidesEcho, inputFocus)
 import Canopy.Session.Frame qualified as Frame
 import Data.List (dropWhileEnd)
 import Data.Text qualified as T
@@ -49,6 +49,7 @@ data Showing
 -- | What to draw of the child's screen.
 showing :: Model -> Showing
 showing m = case m.child of
+  Starting (SettingUp _ _) -> Hidden
   Starting _ -> ToLast
   -- As below, for a later line of an input of several.
   Ready _ -> if hidesEcho m then Hidden else unlessPrompt ToCursor
@@ -59,6 +60,7 @@ showing m = case m.child of
     Running -> ToLast
     Finished -> unlessPrompt ToCursor
   Continuing _ -> Hidden
+  Exiting _ _ -> unlessPrompt ToLast
   Exited _ -> Hidden
   where
     unlessPrompt s = if Frame.drawingPrompt m.marks then Hidden else s
@@ -85,6 +87,7 @@ view :: Model -> ChildFrame -> Maybe Doc
 view m f
   | m.done = Nothing
   | otherwise = case m.child of
+      Exiting _ _ -> shown
       Exited _ -> Nothing
       Starting _ -> shown
       Ready _ -> shown

@@ -31,6 +31,9 @@ data Command
     PasteToChild ChildId Text
   | -- | Send a text on the child's side channel, as one frame (§7.5).
     SubmitToChild ChildId Text
+  | -- | Close the child's side channel after the submissions sent before: the
+    -- user has ended its input (§7.5).
+    EndSubmissions ChildId
   | -- | Interrupt the child, as Ctrl-C does (§6.2).
     InterruptChild ChildId
   | -- | Resize the child's terminal and its emulator; the emulator's report
@@ -61,6 +64,10 @@ data Command
     -- otherwise only put the watermark there: what is on the one row is the
     -- text of a prompt whose end the child does not mark (§7.3).
     CommitBelowPrompt
+  | -- | Print what is from the watermark to the end of the row above the child's
+    -- cursor, if it is not blank, and put the watermark at the start of the
+    -- cursor's row, which has a prompt that is not marked (§7.2).
+    CommitAbovePrompt
   | -- | Print captured output above the live region.
     CommitOutput Piece
   | -- | Report 'Canopy.App.Event.HoldExpired' with this number once a
@@ -71,6 +78,9 @@ data Command
     -- number once nothing has replaced it for as long as a child takes to go
     -- quiet.
     WatchQuiet Word
+  | -- | Report 'Canopy.App.Event.SetupOverdue' once the child's setup has
+    -- taken this many microseconds (§7.2).
+    LimitSetup ChildId Int
   | -- | Read the child's terminal settings now, and where its cursor is;
     -- answered by 'Canopy.App.Event.Looked'.
     LookAt ChildId

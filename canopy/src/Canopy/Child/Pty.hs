@@ -58,6 +58,7 @@ module Canopy.Child.Pty
     Channel,
     channel,
     writeChannel,
+    closeChannel,
   )
 where
 
@@ -118,8 +119,8 @@ data Pty = Pty
 data Unechoed = Unechoed !Int !(Maybe TerminalAttributes)
 
 -- | The write end of a child's side channel (§7.5), under its 'Pty''s
--- guard.
-data Channel = Channel Guard Fd
+-- guard; 'Nothing' once it is closed. A write holds the lock until it ends.
+data Channel = Channel Guard (MVar (Maybe Fd))
 
 -- | What keeps a 'Pty''s descriptors open while they are used: how many
 -- uses are under way, and whether 'close' has begun. 'close' waits for the
@@ -198,12 +199,13 @@ spawn s sz = mask_ $ do
       buffer <- newMVar =<< Ffi.newReadBuffer readSize
       unechoed <- newIORef (Unechoed 0 Nothing)
       paste <- newIORef noPaste
+      side <- traverse (fmap (Channel fds) . newMVar . Just) sp.channel
       pure . Right $
         Pty
           { master = sp.master,
             pid = sp.pid,
             pidfd,
-            side = Channel fds <$> sp.channel,
+            side,
             buffer,
             unechoed,
             paste,
@@ -237,7 +239,7 @@ close p = mask $ \restore -> do
       uninterruptibleMask_ $ do
         atomically $ readTVar p.fds.users >>= \n -> when (n > 0) retry
         closeFdWith closeFd p.master
-        for_ p.side $ \(Channel _ fd) -> closeFdWith closeFd fd
+        for_ p.side $ \(Channel _ lock) -> closeSide lock
       -- No later close would kill the child, so an exception here does.
       done <- restore (timeout hangupGrace (awaitExit p)) `onException` killChild
       case done of
@@ -441,9 +443,20 @@ channel p = p.side
 
 -- | Write all the bytes to the side channel, waiting while the pipe is
 -- full. Throws @EPIPE@ once the child has closed its end, and @EBADF@ once
--- its 'Pty''s 'close' has begun.
+-- 'closeChannel' or its 'Pty''s 'close' has begun.
 writeChannel :: Channel -> ByteString -> IO ()
-writeChannel (Channel g fd) = void . writeFd "writeChannel" g fd retry
+writeChannel (Channel g lock) bytes =
+  withMVar lock $ maybe (throwIO (closed "writeChannel")) (\fd -> void (writeFd "writeChannel" g fd retry bytes))
+
+-- | Close the side channel, once the writes under way have ended: the child
+-- reads what was written and then the end of a file. Nothing is done if it is
+-- closed already.
+closeChannel :: Channel -> IO ()
+closeChannel (Channel g lock) = void (using g (closeSide lock))
+
+-- | Close the descriptor, if it is open.
+closeSide :: MVar (Maybe Fd) -> IO ()
+closeSide lock = modifyMVar_ lock (\fd -> Nothing <$ traverse_ (closeFdWith closeFd) fd)
 
 -- | Write all of the bytes to a nonblocking descriptor under the guard, as
 -- the function named, or those written before the transaction succeeded:

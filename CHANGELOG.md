@@ -48,6 +48,30 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ### M3: canopy
 
+- Setup, and the python and ghci profiles (M3.9, DESIGN.md §7.1, §7.2, §7.5, §14.2, D56):
+  - `canopy python3` runs python on a bootstrap that takes each input whole, on a side channel. The terminal is the
+    running program's, and each input has an exact status. Several statements can be pasted at once.
+  - `canopy ghci`, `canopy cabal repl`, `canopy stack ghci` and `canopy ghc --interactive` set ghci's prompts up, unseen
+    unless that fails. Several lines go between `:{` and `:}`, and `:set prompt` is refused.
+  - `canopy` alone starts `cabal repl` in a cabal project and `python3` in a python one.
+  - A command of such a program that starts no REPL (`python3 script.py`, `cabal build`) runs as any other does.
+  - C-d at the prompt of a child with a side channel closes that (`Child`'s `EndSubmissions`).
+  - A profile's `Custom` submission style chooses a style by the input.
+  - An input too deep for python to compile no longer ends its REPL (regression 189), and C-c ends its wait for
+    threads at the exit (regression 190), also after C-d (regression 191). C-c while an input is compiled keeps it from
+    running.
+  - Commands before an input of several lines are sent to ghci apart from it, and an input's own `:{` is not put
+    between others (regression 192). `ghci -e` and `ghci --version` are run as any other program (regression 193).
+  - What a python signal handler raises at the prompt is shown, and no longer ends the REPL (regression 194). A
+    `PYTHONSTARTUP` file that uses `__file__` runs (regression 195).
+  - An input that the profile refuses is not queued before the child has started either (regression 196).
+  - `:unset prompt` is refused as `:set prompt` is (regression 197). An input after C-d has closed the side channel is
+    said not to be sent, and no write fails (regression 198).
+  - `PYTHONINSPECT` no longer starts python's own REPL after the bootstrap (regression 199).
+  - What a child asks before its first prompt can be answered, as `stack ghci` asks for the main module (regression
+    200), and so can what a python exit handler asks after C-d (regression 201). `ChildState` has `Exiting`, and it and
+    `Starting` carry an input focus. So a program that marks no prompt, such as `canopy python3 script.py`, can be typed
+    to as well.
 - Echo suppression (M3.8, DESIGN.md §7.3, §7.4, §14.2, D55):
   - `Canopy.Session.Echo`: a REPL that marks only its prompts, as ghci does, no longer has its echo of each input
     in the input's output, on the screen or in its block. The echo is found by its text on the child's terminal, or
