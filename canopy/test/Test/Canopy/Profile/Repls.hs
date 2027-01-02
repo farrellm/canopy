@@ -97,6 +97,10 @@ tests =
           let name = encodeUtf8 (toText path)
           withPythonIn [("PYTHONSTARTUP", name)] ["-q"] $ \p ->
             submits p "here, '__file__' in dir()" ("('" <> name <> "', False)\r\n" <> done 0),
+      testCase "regression 199: python: PYTHONINSPECT does not start another REPL at the end" $
+        withPythonIn [("PYTHONINSPECT", "1")] ["-q"] $ \p -> do
+          traverse_ closeChannel (channel p)
+          exitsWith p 0,
       testCase "python: its names, its exit status and the end of its inputs" $ do
         withPython ["-q"] $ \p -> do
           submits p "'canopy' in dir(), __name__" ("(False, '__main__')\r\n" <> done 0)

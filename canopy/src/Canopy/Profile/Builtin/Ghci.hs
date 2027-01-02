@@ -56,15 +56,19 @@ promptMarks =
   ":set prompt-cont \"\\ESC]133;A;k=s\\a\\STXghci| \\ESC]133;B\\a\\STX\""
     :| [":set prompt \"\\ESC]133;A\\a\\STXghci> \\ESC]133;B\\a\\STX\""]
 
--- | Setting a prompt would take the marks out of it. Each line is looked at,
--- since commands are sent a line at a time.
+-- | Setting a prompt, or unsetting it, would take the marks out of it. Each line
+-- is looked at, since commands are sent a line at a time.
 refused :: Text -> Maybe Text
 refused t = "it would take away the prompt that canopy finds this REPL's output by" <$ guard (any (setsPrompt . words) (lines t))
   where
     -- ghci takes a command by the start of its name; @:s@ is another.
     setsPrompt = \case
-      cmd : option : _ -> cmd `elem` [":set", ":se"] && "prompt" `T.isPrefixOf` option
+      cmd : options@(option : _)
+        | cmd `elem` [":set", ":se"] -> isPrompt option
+        -- This one takes several.
+        | cmd `elem` [":unset", ":unse", ":uns"] -> any isPrompt options
       _ -> False
+    isPrompt = T.isPrefixOf "prompt"
 
 -- | An input of several lines is one for ghci between @:{@ and @:}@, unless it
 -- has those itself, which do not nest, or is commands, of which ghci takes one a

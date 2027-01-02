@@ -65,6 +65,9 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - What a python signal handler raises at the prompt is shown, and no longer ends the REPL (regression 194). A
     `PYTHONSTARTUP` file that uses `__file__` runs (regression 195).
   - An input that the profile refuses is not queued before the child has started either (regression 196).
+  - `:unset prompt` is refused as `:set prompt` is (regression 197). An input after C-d has closed the side channel is
+    said not to be sent, and no write fails (regression 198).
+  - `PYTHONINSPECT` no longer starts python's own REPL after the bootstrap (regression 199).
 - Echo suppression (M3.8, DESIGN.md §7.3, §7.4, §14.2, D55):
   - `Canopy.Session.Echo`: a REPL that marks only its prompts, as ghci does, no longer has its echo of each input
     in the input's output, on the screen or in its block. The echo is found by its text on the child's terminal, or

@@ -53,6 +53,8 @@ tests =
       testCase "ghci's prompts are not to be set, and its other options are" $
         map (isJust . Builtin.ghci.refuse) [":set prompt \"x\"", "  :se  prompt-cont x", "1\n:set prompt-function f", ":set -Wall", ":s prompt x", "set prompt"]
           @?= [True, True, True, False, False, False],
+      testCase "regression 197: nor are ghci's prompts to be unset" $
+        map (isJust . Builtin.ghci.refuse) [":unset prompt", ":uns +t prompt-cont", ":unset +t", ":undef prompt"] @?= [True, True, False, False],
       testCase "ghci's output says whether its input failed" $
         map (\out -> ($ out) <$> Builtin.ghci.recognise) ["*** Exception: divide by zero", "<interactive>:1:1: error: [GHC-88464]", "<no location info>: error: x", "an error: x", "1"]
           @?= map Just [Failed, Failed, Failed, Succeeded, Succeeded],

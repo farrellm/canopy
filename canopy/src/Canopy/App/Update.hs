@@ -740,9 +740,8 @@ nextQueued c prompt m
       -- for the prompt that answers it, or would be taken for more of the same one
       -- (regression 133).
       QueuedEnd Seq.:< rest
-        | Just sub <- submission prompt, (m', end@(_ : _)) <- endAtPrompt m -> endUnfinished sub end (m' & #queued .~ rest)
-        -- Nothing is read after the end of the side channel.
-        | onChannel m -> endAtPrompt (m & #queued .~ mempty & #child .~ prompt)
+        | Just sub <- submission prompt, (m', end@(_ : _)) <- endAtPrompt (m & #queued .~ rest) -> endUnfinished sub end m'
+        | onChannel m -> endAtPrompt (m & #child .~ prompt)
         -- The child is still at its prompt until it reads this, and one that
         -- ignores it reads what comes after.
         | otherwise -> second (sendEnd m <>) (nextQueued c prompt (m & #queued .~ rest))
@@ -887,10 +886,12 @@ requests t before (r : more) m = case r of
 -- child wrote at its prompt meanwhile is no part of the input's block. What is
 -- typed for the running program is sent to it at once, as a terminal would, and
 -- is no input: the child's terminal echoes it, so it is in its output. An input
--- that the profile refuses is neither sent nor queued (§7.2).
+-- that the profile refuses is neither sent nor queued (§7.2), nor is one after
+-- the end of the side channel, which is closed (regression 198).
 enterInput :: Text -> Doc -> Model -> (Model, [Command])
 enterInput t shown m
-  | isInput, Just why <- m.settings.profile.refuse t = (m, [CommitDocs [shown, doc [text ("canopy: not sent: " <> why)]]])
+  | isInput, m.inputEnded = notSent "its input was ended, and it is exiting"
+  | isInput, Just why <- m.settings.profile.refuse t = notSent why
   | holdsQueue m.child m = queue
   | otherwise = case m.child of
       -- A child that does not mark its prompt's end has drawn it by now. What
@@ -906,6 +907,7 @@ enterInput t shown m
   where
     queue = (m & #queued %~ (Seq.|> QueuedInput t shown), [])
     isInput = inputFocus m.child == TypeAhead
+    notSent why = (m, [CommitDocs [shown, doc [text ("canopy: not sent: " <> why)]]])
 
 -- | Send the running program what was typed for it. It may take that and write
 -- nothing, as one that reads a password does, so the quiet timer is set, to
@@ -934,10 +936,11 @@ endInput m
     queue = (m & #queued %~ (Seq.|> QueuedEnd), [])
 
 -- | End the input of a child at its prompt: its side channel's, if it has one,
--- or its terminal's.
+-- or its terminal's. Nothing is read after the end of a side channel, so what is
+-- queued is dropped.
 endAtPrompt :: Model -> (Model, [Command])
 endAtPrompt m
-  | onChannel m, Just c <- liveChild m.child = (m & #inputEnded .~ True, [EndSubmissions c])
+  | onChannel m, Just c <- liveChild m.child = (m & #inputEnded .~ True & #queued .~ mempty, [EndSubmissions c])
   | otherwise = (m, sendEnd m)
 
 -- | Whether the child has a side channel, which its inputs are sent on.

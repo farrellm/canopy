@@ -2545,7 +2545,7 @@ ghci could read the same lines from a file with `-ghci-script`, with nothing to 
 
 Like ghcitty, canopy then **refuses `:set prompt` (and the profile's equivalents) as user input**:
 it would break framing. `refuse` is the profile's, and is asked before an input is sent or queued; what is typed for
-the running program is no input, and is not asked about. ghci takes a command by its start, so `:se prompt` is refused too.
+the running program is no input, and is not asked about. ghci takes a command by its start, so `:se prompt` is refused too, and so is `:unset prompt`.
 
 ### 7.3 Framing
 
@@ -2832,7 +2832,7 @@ eight columns are sent for it, which is what it means in Haskell.
 the bootstrap ends at the end of the file. It does not read its terminal, which is the running program's, so a
 C-d sent there would be discarded. Having the bootstrap watch the terminal too was rejected: a C-d meant for a program
 that had just ended would end the session. While the child is busy, C-d is queued as an input is, unless what is typed goes to the
-program, whose end of file it then is. What is queued behind it is dropped. C-c then interrupts the child, though it
+program, whose end of file it then is. What is queued behind it is dropped, and an input entered later is refused. C-c then interrupts the child, though it
 marked a prompt last: python waits for its threads before it exits.
 
 ### 7.6 Transport

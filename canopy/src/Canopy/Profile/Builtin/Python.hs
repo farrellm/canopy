@@ -27,7 +27,10 @@ python =
       launch = \l -> do
         guard (not (isProgram "python2" l.program))
         (options, script) <- interpreter l.arguments
-        pure l {arguments = options <> ["-c", bootstrap] <> script, sideChannel = True},
+        -- It says to start python's own REPL once the bootstrap ends, which
+        -- marks no prompt, and whose end would start it again.
+        let env = filter ((/= "PYTHONINSPECT") . fst) l.environment
+        pure l {arguments = options <> ["-c", bootstrap] <> script, environment = env, sideChannel = True},
       setup = Nothing,
       refuse = const Nothing,
       submit = Channel,

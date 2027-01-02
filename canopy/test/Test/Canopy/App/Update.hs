@@ -674,6 +674,18 @@ tests =
         interrupts (atPrompt <> [ctrl 'd', ctrl 'c']) @?= [InterruptChild c0]
         interrupts (atPrompt <> typed ["a"] <> [ctrl 'd', marks [OutputStart "", CommandEnd (Just 0) "", primary], ctrl 'c']) @?= [InterruptChild c0]
         interrupts (atPrompt <> [ctrl 'c']) @?= [],
+      testCase "regression 198: nothing is sent on a side channel that is closed" $ do
+        let submits made = [t | SubmitToChild _ t <- made]
+            (m, cs) = onSideChannel (atPrompt <> [ctrl 'd'] <> typed ["a"])
+        submits cs @?= []
+        m.child @?= ready
+        assertBool "said so" (any isCommit (snd (continue m (typed ["a"]))))
+        -- Nor before the first prompt, nor what was queued behind the end.
+        submits (snd (onSideChannel ([Spawned (Right c0), ctrl 'd'] <> typed ["a"] <> [marks [primary]]))) @?= []
+        let (m1, cs1) = onSideChannel (atPrompt <> [marks [InputStart]] <> typed ["a"] <> [ctrl 'd'] <> typed ["late"] <> [marks more])
+        submits cs1 @?= ["a"]
+        filter (== EndSubmissions c0) cs1 @?= [EndSubmissions c0]
+        waiting m1 @?= mempty,
       testCase "the host going away ends the session" $
         assertBool "done" (fst (run [HostGone])).done
     ]
