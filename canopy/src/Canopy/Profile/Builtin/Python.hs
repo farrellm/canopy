@@ -86,6 +86,9 @@ interpreter = go False []
 -- interrupts again, since python may wait for its threads. What another signal's
 -- handler raises in a wait is shown, and ends an unfinished input.
 --
+-- At the end of its inputs it ends the prompt's row, and marks what the program
+-- writes at its exit as output: that may be a question (§6.4).
+--
 -- @readline@ is blocked, so that a program's @input()@ reads the terminal's own
 -- lines (§6.4); what no program read of them is discarded at each prompt.
 bootstrap :: ByteString
@@ -286,6 +289,7 @@ bootstrap =
                       continue
               text = frame()
               if text is None:
+                  out("\\n" + mark("C"))
                   break
               if pressed:
                   lines = []

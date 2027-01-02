@@ -60,6 +60,7 @@ showing m = case m.child of
     Running -> ToLast
     Finished -> unlessPrompt ToCursor
   Continuing _ -> Hidden
+  Exiting _ _ -> unlessPrompt ToLast
   Exited _ -> Hidden
   where
     unlessPrompt s = if Frame.drawingPrompt m.marks then Hidden else s
@@ -86,6 +87,7 @@ view :: Model -> ChildFrame -> Maybe Doc
 view m f
   | m.done = Nothing
   | otherwise = case m.child of
+      Exiting _ _ -> shown
       Exited _ -> Nothing
       Starting _ -> shown
       Ready _ -> shown

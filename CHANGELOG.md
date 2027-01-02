@@ -68,6 +68,10 @@ Written as changes land, not at release (DESIGN.md §2.9).
   - `:unset prompt` is refused as `:set prompt` is (regression 197). An input after C-d has closed the side channel is
     said not to be sent, and no write fails (regression 198).
   - `PYTHONINSPECT` no longer starts python's own REPL after the bootstrap (regression 199).
+  - What a child asks before its first prompt can be answered, as `stack ghci` asks for the main module (regression
+    200), and so can what a python exit handler asks after C-d (regression 201). `ChildState` has `Exiting`, and it and
+    `Starting` carry an input focus. So a program that marks no prompt, such as `canopy python3 script.py`, can be typed
+    to as well.
 - Echo suppression (M3.8, DESIGN.md §7.3, §7.4, §14.2, D55):
   - `Canopy.Session.Echo`: a REPL that marks only its prompts, as ghci does, no longer has its echo of each input
     in the input's output, on the screen or in its block. The echo is found by its text on the child's terminal, or

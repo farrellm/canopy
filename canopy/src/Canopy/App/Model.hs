@@ -27,6 +27,8 @@ module Canopy.App.Model
     EndedBy (..),
     Queued (..),
     InputFocus (..),
+    Typing (..),
+    guessing,
     Echo (..),
     Chosen (..),
     ExitStatus (..),
@@ -66,20 +68,6 @@ data Settings = Settings
     -- | how the host measures text (§5.7)
     widthMode :: WidthMode
   }
-
--- | Where the child is in its starting (§7.2).
-data StartupProgress
-  = -- | asked to start, not yet started
-    Spawning
-  | -- | started, with no setup to do or none that worked: waiting for its
-    -- first marked prompt
-    Started ChildId
-  | -- | started, and to be set up once its own line editor has the terminal
-    AwaitingEditor ChildId Setup
-  | -- | its setup is typed: waiting for the first marked prompt, with what has
-    -- scrolled away of its output since, which is shown if none comes
-    SettingUp ChildId (Seq Piece)
-  deriving stock (Eq, Show)
 
 -- | The child at a prompt.
 data PromptInfo = PromptInfo
@@ -204,6 +192,37 @@ data InputFocus
     ToProgram Echo
   deriving stock (Eq, Show)
 
+-- | Where what is typed goes while the child runs something that is no
+-- submission: as it starts, and as it exits (§6.4).
+data Typing = Typing
+  { -- | where
+    focus :: InputFocus,
+    -- | where the user said, if they did
+    chosen :: Maybe Chosen
+  }
+  deriving stock (Eq, Show)
+
+makeFieldLabelsNoPrefix ''Typing
+
+-- | Until the child is looked at, and with nothing said by the user.
+guessing :: Typing
+guessing = Typing {focus = TypeAhead, chosen = Nothing}
+
+-- | Where the child is in its starting (§7.2).
+data StartupProgress
+  = -- | asked to start, not yet started
+    Spawning
+  | -- | started, with no setup to do or none that worked: waiting for its
+    -- first marked prompt
+    Started ChildId Typing
+  | -- | started, and to be set up once its own line editor has the terminal and
+    -- it is quiet; and whether it has been, since it last wrote
+    AwaitingEditor ChildId Setup Bool Typing
+  | -- | its setup is typed: waiting for the first marked prompt, with what has
+    -- scrolled away of its output since, which is shown if none comes
+    SettingUp ChildId (Seq Piece)
+  deriving stock (Eq, Show)
+
 -- | How the child ended.
 data ExitStatus
   = -- | it never started
@@ -225,6 +244,9 @@ data ChildState
   | -- | at a continuation prompt: the submission is unfinished, and the next
     -- input goes straight out as more of it
     Continuing Submission
+  | -- | its side channel is closed, so it reads no more inputs, and it is to
+    -- exit. What it runs at its end may read its terminal
+    Exiting ChildId Typing
   | -- | gone
     Exited ExitStatus
   deriving stock (Eq, Show)
@@ -264,9 +286,6 @@ data Model = Model
     quiets :: Word,
     -- | whether the child's line editor takes a bracketed paste (mode 2004)
     pastes :: Bool,
-    -- | whether the child's side channel is closed: it is to exit, and is at no
-    -- prompt though it marked one last
-    inputEnded :: Bool,
     -- | the session's blocks
     store :: Store,
     -- | the line editor (§5.8)
@@ -304,7 +323,6 @@ initialModel s sz =
         holds = 0,
         quiets = 0,
         pastes = False,
-        inputEnded = False,
         store = Store.noBlocks,
         editor = Editor.editor (bind (withCtrl (key (Char 'x')) :| [key (Char 'o')]) (Edit.App ToggleFocus) emacs),
         secret = Nothing,
@@ -319,21 +337,27 @@ initialModel s sz =
 liveChild :: ChildState -> Maybe ChildId
 liveChild = \case
   Starting Spawning -> Nothing
-  Starting (Started c) -> Just c
-  Starting (AwaitingEditor c _) -> Just c
+  Starting (Started c _) -> Just c
+  Starting (AwaitingEditor c _ _ _) -> Just c
   Starting (SettingUp c _) -> Just c
   Ready p -> Just p.childId
   Busy sub _ -> Just sub.childId
   Continuing sub -> Just sub.childId
+  Exiting c _ -> Just c
   Exited _ -> Nothing
 
--- | Where what is typed goes: to the running program only while one runs.
+-- | Where what is typed goes: to the running program only while one runs, or
+-- while the child starts or exits.
 inputFocus :: ChildState -> InputFocus
 inputFocus = \case
   Busy _ focus -> focus
-  Starting _ -> TypeAhead
+  Starting Spawning -> TypeAhead
+  Starting (Started _ t) -> t.focus
+  Starting (AwaitingEditor _ _ _ t) -> t.focus
+  Starting (SettingUp _ _) -> TypeAhead
   Ready _ -> TypeAhead
   Continuing _ -> TypeAhead
+  Exiting _ t -> t.focus
   Exited _ -> TypeAhead
 
 -- | Whether the child has not said that the submission runs, or ran.
@@ -357,6 +381,7 @@ awaitsEcho m = awaited m.expected && not (drawingPrompt m.marks) && reading
       Continuing sub -> sub.unread > 0
       Ready p -> p.unreadAtPrompt > 0
       Starting _ -> False
+      Exiting _ _ -> False
       Exited _ -> False
 
 -- | Whether what the child has written is kept from view as what may be an
@@ -370,4 +395,5 @@ hidesEcho m = awaitsEcho m && not quiet
       Busy _ _ -> overdue m.expected
       Continuing _ -> overdue m.expected
       Starting _ -> False
+      Exiting _ _ -> False
       Exited _ -> False

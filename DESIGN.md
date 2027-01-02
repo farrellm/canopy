@@ -2316,13 +2316,14 @@ writer threads.
 ```haskell
 data ChildState
   = Starting  StartupProgress      -- running the profile's setup (§7.2); input is queued
-                                   -- Spawning | Started | AwaitingEditor Setup | SettingUp (held output)
+                                   -- Spawning | Started Typing | AwaitingEditor Setup Typing | SettingUp (held output)
   | Ready     PromptInfo           -- at a prompt; submissions go straight out
   | Querying  HiddenQuery PromptInfo  -- at a prompt, a hidden query out (§9.3); a submission waits
   | Busy      Submission InputFocus   -- evaluating; typed input goes where the focus says
   | Continuing Submission          -- at a continuation prompt; the next input goes straight out
   | Paging    Screen               -- child is full-screen or raw; host input passes through (§8.6)
                                    -- Alternate: mirrored; Primary: the display stays inline
+  | Exiting   Typing               -- its side channel is closed (§7.5); an input is refused
   | Exited    ExitStatus           -- offer restart; transcript survives
 
 data InputFocus
@@ -2330,6 +2331,8 @@ data InputFocus
   | ToProgram Echo                 -- the running program's stdin: each line goes to the PTY at once
 
 data Echo = Visible | Masked
+
+data Typing = Typing { focus :: InputFocus, chosen :: Maybe Chosen }  -- while it starts or exits
 ```
 
 Transitions are driven by framing events (§7.3), termios changes (§6.2) and process exit. Sending a
@@ -2425,6 +2428,21 @@ typed input goes (D26):
   it what undo would bring back (regression 164). The kill ring and the registers are then put back as they were
   before any of it was typed, also if it was entered: `C-u` after a mistake is common, and a later yank would show
   the password, and Enter put it in the history (regression 170). While the program asks, a yank still works.
+
+**So may a child that is starting or exiting** (M3.9). `stack ghci` asks which main module to load before ghci runs,
+and python's exit handlers run once its side channel is closed (§7.5). Neither is a submission, so `Started`,
+`AwaitingEditor` and `Exiting` carry a focus of their own, by the same rules, timer and key (regressions 200 and
+201). Two things differ:
+
+- While it starts, a terminal that reads keys with its echo off is taken to be the child's own line editor at a
+  prompt without marks, so what is typed waits, unless the user says otherwise. A star-drawing password prompt
+  there is not masked, as in a shell that marks no `C`.
+- A setup (§7.2) is typed only when the child has been quiet since it last wrote. A look made for the focus, right
+  after an output or `C-x o`, does not start it.
+
+The guess costs more there: a build that stops for 100 ms in the middle of a row, as a progress bar does, looks like
+a question, and a line entered then is left on the terminal, where the REPL reads it ahead of its setup. The prompt
+says `input> ` meanwhile. Nothing typed being able to answer a question was the worse of the two.
 
 A wrong guess is cheap. Where submissions travel on a side channel (§7.5) the two streams cannot
 mix: a line sent to the PTY that no program read is discarded by the bootstrap at the next prompt
@@ -2832,8 +2850,11 @@ eight columns are sent for it, which is what it means in Haskell.
 the bootstrap ends at the end of the file. It does not read its terminal, which is the running program's, so a
 C-d sent there would be discarded. Having the bootstrap watch the terminal too was rejected: a C-d meant for a program
 that had just ended would end the session. While the child is busy, C-d is queued as an input is, unless what is typed goes to the
-program, whose end of file it then is. What is queued behind it is dropped, and an input entered later is refused. C-c then interrupts the child, though it
-marked a prompt last: python waits for its threads before it exits.
+program, whose end of file it then is. What is queued behind it is dropped. The child is then `Exiting` (§6.4): an unfinished input's block ends, an input
+entered later is refused, C-c interrupts the child, since python waits for its threads before it exits, and what an exit
+handler asks can be answered (regression 201). At the end of the file the bootstrap ends the prompt's row and marks a
+`C`. Without that the cursor is left after `>>> `, which looks like a question, and what the program writes at its
+exit would follow the prompt.
 
 ### 7.6 Transport
 

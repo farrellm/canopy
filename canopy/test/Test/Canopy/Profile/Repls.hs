@@ -14,7 +14,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (retry)
 import Control.Exception (finally)
 import Data.ByteString qualified as BS
-import System.Directory (getTemporaryDirectory, removeFile)
+import System.Directory (createDirectory, getPermissions, getTemporaryDirectory, removeDirectoryRecursive, removeFile, setOwnerExecutable, setPermissions)
 import System.IO (hClose, openTempFile)
 import Test.Canopy.App.Session (exitsShowing, exitsWith, waitFor, withCanopy)
 import Test.Canopy.App.Support (ended, outputStart)
@@ -122,6 +122,36 @@ tests =
           waitFor p "input> "
           writeAll p "bob\r"
           exitsWith p 7,
+      testCase "regression 201: what python asks at its exit is answered through canopy" $
+        withCanopy [] ["python3", "-q"] $ \p -> do
+          waitFor p "> "
+          writeAll p "import atexit; _ = atexit.register(lambda: print('got', input('save? ') * 2)); print('set', 'up')\r"
+          waitFor p "set up"
+          -- At the next prompt, or after what runs.
+          writeAll p "\EOT"
+          waitFor p "save?"
+          waitFor p "input> "
+          writeAll p "yes\r"
+          shown <- exitsShowing p 0
+          assertBool (show shown) ("got yesyes" `BS.isInfixOf` shown),
+      testCase "python: the end of its inputs ends the prompt's row, and marks what comes after as output" $
+        withPython ["-q"] $ \p -> do
+          submits p "import atexit; _ = atexit.register(lambda: print('bye'))" (done 0)
+          traverse_ closeChannel (channel p)
+          shown <- readUntil p "bye\r\n"
+          shown @?= "\r\n" <> outputStart <> "bye\r\n",
+      testCase "regression 200: what stack asks before ghci starts is answered through canopy" $ do
+        home <- inherited "HOME"
+        withStack "printf 'Specify main module to use: '; read -r answer; echo \"main $answer\"; exec ghci -ignore-dot-ghci" $ \stack ->
+          withCanopy home [stack, "ghci"] $ \p -> do
+            waitFor p "input> "
+            writeAll p "1\r"
+            waitFor p "main 1"
+            waitFor p "GHCi, version"
+            writeAll p "6 * 7\r"
+            waitFor p "42"
+            writeAll p "\EOT"
+            exitsWith p 0,
       testCase "a session of ghci through canopy" $ do
         home <- inherited "HOME"
         withCanopy home ["ghci", "-ignore-dot-ghci"] $ \p -> do
@@ -184,3 +214,14 @@ withScript text f = do
   dir <- getTemporaryDirectory
   (path, h) <- openTempFile dir "canopy-test.py"
   (BS.hPut h text >> hClose h >> f path) `finally` removeFile path
+
+-- | Run the test with a program called @stack@ that is this shell script.
+withStack :: ByteString -> (ByteString -> Assertion) -> Assertion
+withStack text f = withScript "" $ \path -> do
+  let dir = path <> ".d"
+      stack = dir <> "/stack"
+  createDirectory dir
+  (`finally` removeDirectoryRecursive dir) $ do
+    BS.writeFile stack ("#!/bin/sh\n" <> text <> "\n")
+    getPermissions stack >>= setPermissions stack . setOwnerExecutable True
+    f (encodeUtf8 (toText stack))

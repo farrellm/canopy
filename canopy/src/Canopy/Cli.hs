@@ -122,6 +122,7 @@ exitCodeOf m = case m.child of
   Exited (ExitedWith (Just (Process.Stopped sig))) -> ExitFailure (128 + fromIntegral sig)
   Exited (ExitedWith Nothing) -> ExitFailure 1
   Starting _ -> ExitSuccess
+  Exiting _ _ -> ExitSuccess
   Ready _ -> ExitSuccess
   Busy _ _ -> ExitSuccess
   Continuing _ -> ExitSuccess
